@@ -13,7 +13,7 @@ APP="$TEST_DIR/PreviewSmoke.app"
 mkdir -p "$APP"
 # A rerun must never publish a previous run's frame or receipt.
 frames=(prepare-xray.png outline-clear.png outline-left.png outline-right.png painted-filaments.png cursor-half.png cursor-full.png)
-for result in preview-renderer.json layered-beads.png failure.png "${frames[@]}"; do
+for result in preview-renderer.json layered-beads.png failure.png renderer.out renderer.err lifecycle.log "${frames[@]}"; do
   if [[ -f "$TEST_DIR/$result" ]]; then unlink "$TEST_DIR/$result"; fi
 done
 python3 - "$APP/Info.plist" <<'PYINFO'
@@ -51,8 +51,13 @@ DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke com.apple.CoreSi
 cleanup() {
   test_exit=$?
   rm -rf "$RUNTIME_DIR"
-  ios_test_run 20 xcrun simctl spawn "$DEVICE" log show --last 3m --style compact \
+  ios_test_run 30 xcrun simctl spawn "$DEVICE" log show --last 8m --style compact \
     --predicate 'process == "PreviewSmoke"' > "$TEST_DIR/app.log" 2>&1 || true
+  if [[ -n "${APP_DATA:-}" ]]; then
+    for file in renderer.err renderer.out; do
+      if [[ -f "$APP_DATA/tmp/$file" ]]; then cp "$APP_DATA/tmp/$file" "$TEST_DIR/" || true; fi
+    done
+  fi
   if [[ "$test_exit" != 0 ]]; then
     if [[ -n "${APP_DATA:-}" ]]; then
       for file in preview-renderer.json layered-beads.png "${frames[@]}"; do
@@ -60,6 +65,13 @@ cleanup() {
       done
     fi
     ios_test_run 30 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/failure.png" >/dev/null 2>&1 || true
+    ios_test_run 30 xcrun simctl spawn "$DEVICE" log show --last 8m --style compact \
+      --predicate 'eventMessage CONTAINS[c] "PreviewSmoke" OR eventMessage CONTAINS[c] "com.orcaslicer.preview-smoke"' \
+      > "$TEST_DIR/lifecycle.log" 2>&1 || true
+    for report in "$HOME"/Library/Logs/DiagnosticReports/PreviewSmoke*.ips \
+                  "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data"/Library/Logs/CrashReporter/PreviewSmoke*.ips; do
+      if [[ -f "$report" && "$report" -nt "$APP/PreviewSmoke" ]]; then cp "$report" "$TEST_DIR/" || true; fi
+    done
   fi
   ios_test_run 20 xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
   ios_test_run 20 xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true
@@ -74,15 +86,21 @@ APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcasl
 [[ -d "$APP_DATA" ]]
 SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 SIMCTL_CHILD_ORCA_GRAPHICS_SOURCE="$SOURCE_COMMIT" \
-  ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.preview-smoke | tee "$TEST_DIR/launch.log"
-ios_test_run 135 python3 - "$APP_DATA" "$TEST_DIR" <<'PYRESULT'
+  ios_test_run 90 xcrun simctl launch --stdout="$APP_DATA/tmp/renderer.out" --stderr="$APP_DATA/tmp/renderer.err" \
+    "$DEVICE" com.orcaslicer.preview-smoke | tee "$TEST_DIR/launch.log"
+ios_test_run 255 python3 - "$APP_DATA" "$TEST_DIR" <<'PYRESULT'
 from pathlib import Path
 import json, shutil, sys, time
 source = Path(sys.argv[1]) / 'tmp/preview-renderer.json'
-deadline = time.monotonic() + 120
+deadline = time.monotonic() + 240
+phase = None
 while True:
     try:
-        completed = json.loads(source.read_text()).get('completed') is True
+        receipt = json.loads(source.read_text())
+        if receipt.get('phase') != phase:
+            phase = receipt.get('phase')
+            print(f'Renderer phase: {phase}', flush=True)
+        completed = receipt.get('completed') is True
     except (FileNotFoundError, json.JSONDecodeError):
         completed = False
     if completed:
@@ -90,7 +108,7 @@ while True:
     if time.monotonic() >= deadline:
         if source.is_file():
             shutil.copy2(source, Path(sys.argv[2]) / source.name)
-        raise SystemExit('No completed renderer result within 120 seconds; any partial receipt was preserved')
+        raise SystemExit('No completed renderer result within 240 seconds; any partial receipt was preserved')
     time.sleep(1)
 shutil.copy2(source, Path(sys.argv[2]) / source.name)
 beads = source.with_name('layered-beads.png')

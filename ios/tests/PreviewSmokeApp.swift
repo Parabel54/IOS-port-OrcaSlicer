@@ -10,15 +10,27 @@ import WebKit
 @MainActor
 final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
+    private var started = false
+    private var phase = "launch"
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        writeReceipt([:], diagnostics: [:], completed: false)
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
         self.window = window
-        Task { await runChecks() }
         return true
+    }
+
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        guard !started else { return }
+        started = true
+        // Finish UIKit's launch transaction before loading Python and compiling shaders.
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            await runChecks()
+        }
     }
 
     private func runChecks() async {
@@ -40,11 +52,17 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         ]
         var results: [String: Bool] = [:]
         for (name, check) in checks {
-            results[name] = check()
+            phase = name
+            writeReceipt(results, diagnostics: diagnostics, completed: false)
+            results[name] = autoreleasepool { check() }
             NSLog("%@: %@", results[name] == true ? "PASS" : "FAIL", name)
             writeReceipt(results, diagnostics: diagnostics, completed: false)
+            // Let SceneKit flush deferred resources between expensive snapshots.
+            try? await Task.sleep(for: .milliseconds(35))
         }
         #if ORCA_BUNDLED_PLUGINS
+        phase = "bundled_dock_panel"
+        writeReceipt(results, diagnostics: diagnostics, completed: false)
         let dockFailure = await bundledDockPanelFailure()
         diagnostics["bundled_dock_panel"] = dockFailure
         results["bundled_dock_panel"] = dockFailure == nil
@@ -145,6 +163,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
     private func writeReceipt(_ results: [String: Bool], diagnostics: [String: String], completed: Bool) {
         var receipt: [String: Any] = [
             "source": ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] ?? "unknown",
+            "phase": completed ? "finished" : phase,
             "tests": results, "diagnostics": diagnostics, "completed": completed,
             "passed": completed && results.values.allSatisfy { $0 },
             "scope": "SceneKit camera, geometry, GPU, bundled Python post-processing, and the embedded Dock Panel Demo."
