@@ -21,13 +21,15 @@ on:
       - 'scripts/ios_simulator_helpers.sh'
       - 'scripts/tests/test_ios*.py'
       - '.github/workflows/ios-swift-checks.yml'
-concurrency:
-  group: ios-swift-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   check:
+    # Retain active simulator captures on a new push, and let each SDK
+    # family advance independently when its runner becomes available.
+    concurrency:
+      group: ios-swift-${{ github.event.pull_request.number || github.ref }}-${{ matrix.runner }}
+      cancel-in-progress: false
     # Run the production renderer and both SDK checks on the current iOS
     # family and on the older Intel toolchain used to link the full app.
     strategy:
