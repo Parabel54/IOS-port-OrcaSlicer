@@ -166,6 +166,7 @@
 #include "libslic3r/LifecycleEvents.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Format/DRC.hpp"
+#include "libslic3r/Format/ModelExport.hpp"
 #include "libslic3r/Format/STEP.hpp"
 #include "libslic3r/Format/AMF.hpp"
 //#include "libslic3r/Format/3mf.hpp"
@@ -20167,48 +20168,13 @@ void Plater::export_stl(bool extended, bool selection_only, bool multi_stls, Fil
         if (!selection.is_single_full_object() && !selection.is_multiple_full_object()) return;
     }
 
-    // Following lambda generates a combined mesh for export with normals pointing outwards.
-    auto mesh_to_export_fff_no_boolean = [this](const ModelObject &mo, int instance_id) {
-        TriangleMesh mesh;
-
-        //Prusa export negative parts
-        std::vector<csg::CSGPart> csgmesh;
-        csgmesh.reserve(2 * mo.volumes.size());
-        csg::model_to_csgmesh(mo, Transform3d::Identity(), std::back_inserter(csgmesh),
-                              csg::mpartsPositive | csg::mpartsNegative | csg::mpartsDoSplits);
-
-        auto csgrange = range(csgmesh);
-        if (csg::is_all_positive(csgrange)) {
-            mesh = TriangleMesh{csg::csgmesh_merge_positive_parts(csgrange)};
-        } else if (std::get<2>(csg::check_csgmesh_booleans(csgrange)) == csgrange.end()) {
-            try {
-                auto cgalm = csg::perform_csgmesh_booleans(csgrange);
-                mesh = MeshBoolean::cgal::cgal_to_triangle_mesh(*cgalm);
-            } catch (...) {}
-        }
-
-        if (mesh.empty()) {
+    auto mesh_to_export_fff_no_boolean = [this](const ModelObject &object, int instance) {
+        bool positive_only = false;
+        auto mesh = mesh_for_fff_export(object, instance, positive_only);
+        if (positive_only)
             get_notification_manager()->push_plater_error_notification(
                 _u8L("Unable to perform boolean operation on model meshes. "
                      "Only positive parts will be exported."));
-
-            for (const ModelVolume* v : mo.volumes)
-                if (v->is_model_part()) {
-                    TriangleMesh vol_mesh(v->mesh());
-                    vol_mesh.transform(v->get_matrix(), true);
-                    mesh.merge(vol_mesh);
-                }
-        }
-        if (instance_id == -1) {
-            TriangleMesh vols_mesh(mesh);
-            mesh = TriangleMesh();
-            for (const ModelInstance *i : mo.instances) {
-                TriangleMesh m = vols_mesh;
-                m.transform(i->get_matrix(), true);
-                mesh.merge(m);
-            }
-        } else if (0 <= instance_id && instance_id < int(mo.instances.size()))
-            mesh.transform(mo.instances[instance_id]->get_matrix(), true);
         return mesh;
     };
 #endif
@@ -20299,24 +20265,7 @@ void Plater::export_stl(bool extended, bool selection_only, bool multi_stls, Fil
         case FT_DRC: ext = ".drc"; break;
         }
 
-        // ORCA fix duplicate extensions, hidden files with leading dots ...
-        static const std::vector<std::string> model_exts{   // longest first
-            ".gcode.3mf", ".zip.amf",
-            ".stl", ".3mf", ".obj", ".step", ".stp", ".amf", ".xml", ".drc", ".ply", ".svg", ".oltp",
-            ".gltf", ".glb", ".fbx", ".usd", ".usda", ".usdc", ".usdz", ".abc"
-        };
-        std::string base_name = name;
-        for (bool stripped = true; stripped; ) {           // handles x.stl.stl
-            boost::algorithm::trim_if(base_name, boost::is_any_of(". "));   // leading/trailing dots & spaces
-            stripped = false;
-            for (const auto& e : model_exts)
-                if (boost::algorithm::iends_with(base_name, e)) {
-                    base_name.resize(base_name.size() - e.size());
-                    stripped = true;
-                    break;
-                }
-        }
-        if (base_name.empty()) base_name = "object";       // e.g. name was "..."
+        const std::string base_name = model_export_basename(name);
         auto path = dir + base_name + ext;
         int n = 1;
         while (boost::filesystem::exists(path))

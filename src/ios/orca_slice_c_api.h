@@ -461,6 +461,25 @@ ORCA_API int orca_session_export_object_mesh(
  */
 ORCA_API int orca_session_save_3mf(orca_session_t *s, const char *path);
 
+typedef enum orca_model_export_format {
+    ORCA_MODEL_EXPORT_STL = 0,
+    ORCA_MODEL_EXPORT_STLS,
+    ORCA_MODEL_EXPORT_DRC,
+    ORCA_MODEL_EXPORT_DRCS,
+    ORCA_MODEL_EXPORT_GENERIC_3MF
+} orca_model_export_format_t;
+
+/** Export model geometry from the current and saved plates. The caller
+ * serializes session access and keeps the snapshots available. For multiple
+ * plates, pass a path per inactive plate, or NULL for the active or empty slots.
+ * For just the current plate, pass NULL, 1, 0.
+ * destination must be a new file path, or a new directory for STLs/DRCs.
+ * Returns 0 on success, 1 for the positive-parts fallback, or <0 on failure.
+ */
+ORCA_API int orca_session_export_models(orca_session_t *s, orca_model_export_format_t format,
+                                        const char *const *snapshots, int plate_count, int active_plate,
+                                        const char *destination);
+
 /**
  * Stats from last successful slice (from GCodeProcessorResult).
  * time_sec: estimated print time (normal mode)

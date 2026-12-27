@@ -23,16 +23,34 @@ struct NativeProjectMenu: UIViewRepresentable {
         button.menu = makeMenu(button)
     }
 
-    static func share(_ url: URL, from source: UIView?) {
+    static func share(_ url: URL, from source: UIView?, completion: (() -> Void)? = nil) {
+        share([url], from: source, completion: completion)
+    }
+
+    static func share(_ urls: [URL], from source: UIView?, completion: (() -> Void)? = nil) {
         DispatchQueue.main.async { [weak source] in
+            guard !urls.isEmpty else {
+                completion?()
+                return
+            }
+            let source = source?.window == nil ? nil : source
             let window = source?.window ?? UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .filter { $0.activationState == .foregroundActive }
                 .flatMap(\.windows).first(where: \.isKeyWindow)
-            guard var presenter = window?.rootViewController else { return }
+            guard var presenter = window?.rootViewController else {
+                completion?()
+                return
+            }
             while let presented = presenter.presentedViewController { presenter = presented }
-            guard let anchor = source ?? presenter.viewIfLoaded else { return }
-            let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            guard let anchor = source ?? presenter.viewIfLoaded else {
+                completion?()
+                return
+            }
+            let activity = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+            if let completion {
+                activity.completionWithItemsHandler = { _, _, _, _ in completion() }
+            }
             activity.popoverPresentationController?.sourceView = anchor
             activity.popoverPresentationController?.sourceRect = source?.bounds ??
                 CGRect(x: anchor.bounds.midX, y: anchor.bounds.midY, width: 1, height: 1)

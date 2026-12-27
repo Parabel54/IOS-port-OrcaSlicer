@@ -3179,6 +3179,107 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    enum ModelExportFormat: CaseIterable, Sendable {
+        case stl, stls, drc, drcs, generic3MF
+
+        var title: String {
+            switch self {
+            case .stl: String(localized: "Export all objects as one STL…")
+            case .stls: String(localized: "Export all objects as STLs…")
+            case .drc: String(localized: "Export all objects as one DRC…")
+            case .drcs: String(localized: "Export all objects as DRCs…")
+            case .generic3MF: String(localized: "Export Generic 3MF…")
+            }
+        }
+
+        var fileExtension: String {
+            switch self {
+            case .stl, .stls: "stl"
+            case .drc, .drcs: "drc"
+            case .generic3MF: "3mf"
+            }
+        }
+
+        var separatesObjects: Bool { self == .stls || self == .drcs }
+
+        #if ORCA_LINKED
+        var native: orca_model_export_format_t {
+            switch self {
+            case .stl: ORCA_MODEL_EXPORT_STL
+            case .stls: ORCA_MODEL_EXPORT_STLS
+            case .drc: ORCA_MODEL_EXPORT_DRC
+            case .drcs: ORCA_MODEL_EXPORT_DRCS
+            case .generic3MF: ORCA_MODEL_EXPORT_GENERIC_3MF
+            }
+        }
+        #endif
+    }
+
+    var hasModelsToExport: Bool {
+        hasModel || plates.enumerated().contains {
+            $0.offset != currentPlateIndex && $0.element.snapshot?.pathExtension == "3mf"
+        }
+    }
+
+    @MainActor
+    func exportModels(_ format: ModelExportFormat) async -> (files: [URL], directory: URL, warning: String?)? {
+        guard requireIdleSession() else { return nil }
+        #if ORCA_LINKED
+        guard let session, hasModelsToExport else {
+            lastMessage = String(localized: "Add a model before exporting models.")
+            return nil
+        }
+        let active = currentPlateIndex
+        let snapshots: [URL?] = plates.enumerated().map { index, plate in
+            index != active && plate.snapshot?.pathExtension == "3mf" ? plate.snapshot : nil
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Exporting models…")
+        defer { sessionBusy = false }
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                do {
+                    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let base = directory.appendingPathComponent("Models", isDirectory: format.separatesObjects)
+                    let output = format.separatesObjects ? base : base.appendingPathExtension(format.fileExtension)
+                    let allocated = snapshots.map { $0.flatMap { strdup($0.path) } }
+                    defer { allocated.forEach { free($0) } }
+                    guard zip(snapshots, allocated).allSatisfy({ $0.0 == nil || $0.1 != nil }) else {
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    let pointers: [UnsafePointer<CChar>?] = allocated.map { $0.map { UnsafePointer($0) } }
+                    let worker = OpaquePointer(bitPattern: bits)
+                    let code = pointers.withUnsafeBufferPointer { buffer in
+                        orca_session_export_models(worker, format.native, buffer.baseAddress,
+                                                   Int32(buffer.count), Int32(active), output.path)
+                    }
+                    let message = orca_session_last_error(worker).map { String(cString: $0) }
+                    guard code >= 0 else {
+                        throw SliceError(message: message ?? String(localized: "Could not export the models."))
+                    }
+                    let files = format.separatesObjects
+                        ? try manager.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+                            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                        : [output]
+                    return (files, directory, code > 0 ? message : nil)
+                } catch {
+                    try? manager.removeItem(at: directory)
+                    throw error
+                }
+            }.value
+        } catch {
+            lastMessage = error.localizedDescription
+            return nil
+        }
+        #else
+        lastMessage = "Engine not linked"
+        return nil
+        #endif
+    }
+
     /// Save plate + config as 3MF via official store_3mf.
     func saveProject3MF() -> URL? {
         #if ORCA_LINKED

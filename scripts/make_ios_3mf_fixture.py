@@ -119,6 +119,34 @@ def create_slic3r_fixtures(directory):
                              '; generated for native iOS import tests\n\n; layer_height = 0.09\n; wall_loops = 9\n')
 
 
+def create_model_export_fixture(path):
+    # One 20 mm cube, a partially intersecting negative volume, and a
+    # modifier spaced far away so accidental export changes the bounds.
+    vertices = [(x + dx, y + dy, z + dz)
+                for dx, dy, dz in ((0, 0, 0), (10, 5, -5), (60, 0, 0))
+                for x, y, z in CUBE_VERTICES]
+    triangles = [(a + offset, b + offset, c + offset)
+                 for offset in (0, 8, 16) for a, b, c in CUBE_TRIANGLES]
+    vertex_xml = ''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in vertices)
+    triangle_xml = ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in triangles)
+    model = (f'<model unit="millimeter" xmlns="{CORE_NAMESPACE}">'
+             f'<resources><object id="1" type="model"><mesh><vertices>{vertex_xml}</vertices>'
+             f'<triangles>{triangle_xml}</triangles></mesh></object></resources>'
+             '<build><item objectid="1"/></build></model>')
+    volumes = ''.join(
+        f'<volume firstid="{i * 12}" lastid="{i * 12 + 11}">'
+        f'<metadata type="volume" key="volume_type" value="{kind}"/></volume>'
+        for i, kind in enumerate(("ModelPart", "NegativeVolume", "ParameterModifier"))
+    )
+    with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        write_package_manifest(archive)
+        archive.writestr(MODEL_ENTRY, '<?xml version="1.0"?>' + model)
+        archive.writestr('Metadata/Slic3r_PE_model.config',
+                         '<?xml version="1.0"?><config><object id="1" instances_count="1">'
+                         '<metadata type="object" key="name" value="Export cube.STL"/>'
+                         f'{volumes}</object></config>')
+
+
 def create_preset_fixtures(directory):
     printer = {'name': 'iOS imported printer', 'version': '2.5.1', 'from': 'User', 'type': 'machine',
                'inherits': '', 'printer_settings_id': 'iOS imported printer', 'printer_technology': 'FFF',
@@ -175,4 +203,5 @@ if __name__ == '__main__':
     if arguments.mesh_subdivisions is not None:
         create_dense_mesh_fixture(arguments.path.parent / 'dense-mesh.3mf', arguments.mesh_subdivisions)
     create_slic3r_fixtures(arguments.path.parent)
+    create_model_export_fixture(arguments.path.parent / 'model-export.3mf')
     create_preset_fixtures(arguments.path.parent)

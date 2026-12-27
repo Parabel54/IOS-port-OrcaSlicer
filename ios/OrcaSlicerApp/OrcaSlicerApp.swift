@@ -103,6 +103,7 @@ struct OrcaRootView: View {
     @State private var sidebarVisible = true
     @State private var showCalibration = false
     @State private var exportShareURL: URL?
+    @State private var modelExportWarning: String?
     @State private var projectURL: URL?
     @State private var layerHeight = "0.20"
     @State private var infill = "15"
@@ -2764,6 +2765,15 @@ struct OrcaRootView: View {
                     projectURL = engine.saveProject3MF(); status = engine.lastMessage
                 }
             ]
+            let exportAttributes: UIMenuElement.Attributes = engine.hasModelsToExport &&
+                !engine.sessionBusy && !engine.presetsLoading && !engine.sliceRunning && !isSlicing ? [] : .disabled
+            project.append(UIMenu(title: String(localized: "Export models"),
+                                  image: UIImage(systemName: "square.and.arrow.up"),
+                                  children: OrcaEngine.ModelExportFormat.allCases.map { format in
+                UIAction(title: format.title, attributes: exportAttributes) { [weak button] _ in
+                    exportModels(format, from: button)
+                }
+            }))
             if let url = projectURL {
                 project.append(UIAction(title: "Share project") { [weak button] _ in
                     if let button { NativeProjectMenu.share(url, from: button) }
@@ -2782,7 +2792,13 @@ struct OrcaRootView: View {
             project.append(UIAction(title: "Calibration…") { _ in showCalibration = true })
             return UIMenu(children: sections + [UIMenu(options: .displayInline, children: presets),
                                     UIMenu(options: .displayInline, children: project)])
-        }.frame(width: 44, height: 44))
+        }.frame(width: 44, height: 44)
+            .alert(String(localized: "Model export warning"), isPresented: Binding(
+                get: { modelExportWarning != nil },
+                set: { if !$0 { modelExportWarning = nil } }
+            )) {
+                Button("OK", role: .cancel) { modelExportWarning = nil }
+            } message: { Text(modelExportWarning ?? "") })
     }
 
     private var compactControls: AnyView {
@@ -4796,6 +4812,19 @@ struct OrcaRootView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    private func exportModels(_ format: OrcaEngine.ModelExportFormat, from source: UIView?) {
+        Task { @MainActor in
+            guard let result = await engine.exportModels(format) else {
+                operationError = engine.lastMessage
+                return
+            }
+            NativeProjectMenu.share(result.files, from: source) {
+                try? FileManager.default.removeItem(at: result.directory)
+                modelExportWarning = result.warning
+            }
+        }
     }
 
     private func exportSlicedProject(allPlates: Bool = false, from source: UIView? = nil) {

@@ -221,6 +221,8 @@ set(lisbslic3r_sources
     Format/AssembleList.hpp
     Format/DRC.cpp
     Format/DRC.hpp
+    Format/ModelExport.cpp
+    Format/ModelExport.hpp
     Format/bbs_3mf.cpp
     Format/bbs_3mf.hpp
     Format/ProjectStrategy.hpp

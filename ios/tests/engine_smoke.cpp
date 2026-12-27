@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -72,6 +73,108 @@ static int test_dense_mesh_import(const std::string &directory, const char *reso
     return 0;
 }
 
+static bool test_model_exports(const std::string &directory, const char *resources)
+{
+    namespace fs = std::filesystem;
+    using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
+    Session source(orca_session_create(resources), orca_session_destroy);
+    Session reloaded(orca_session_create(resources), orca_session_destroy);
+    if (!source || !reloaded) return false;
+    auto require = [&](bool condition, const char *label) {
+        if (!condition)
+            std::fprintf(stderr, "Model export %s: %s / %s\n", label,
+                         orca_session_last_error(source.get()), orca_session_last_error(reloaded.get()));
+        return condition;
+    };
+    const std::string fixture = directory + "/model-export.3mf";
+    const fs::path outputs = fs::path(directory) / "model-exports";
+    fs::remove_all(outputs);
+    fs::create_directory(outputs);
+    const fs::path snapshot = outputs / "plate.3mf";
+    if (!require(orca_session_export_models(source.get(), ORCA_MODEL_EXPORT_STL, nullptr, 1, 0,
+                                            (outputs / "empty.stl").c_str()) < 0 &&
+                 !fs::exists(outputs / "empty.stl"), "reject empty export") ||
+        !require(orca_session_load_model(source.get(), fixture.c_str()) == 0 &&
+                 orca_session_object_volume_count(source.get(), 0) == 3 &&
+                 orca_session_model_part_count(source.get(), 0) == 1 &&
+                 orca_session_snapshot(source.get(), snapshot.c_str()) == 0, "load modifier fixture") ||
+        !require(orca_session_scale_object_axes(source.get(), 0, 1.5f, 1, 1) == 0 &&
+                 orca_session_rotate_object_z(source.get(), 0, 90) == 0 &&
+                 orca_session_mirror_object(source.get(), 0, 1) == 0 &&
+                 orca_session_set_object_instances(source.get(), 0, 2) == 0 &&
+                 orca_session_set_option(source.get(), "printhost_apikey", "model-export-private-key") == 0 &&
+                 orca_session_set_option(source.get(), "flashforge_serial_number", "model-export-private-serial") == 0,
+                 "transform repeated copies"))
+        return false;
+
+    const char *saved_plates[] = {nullptr, nullptr, snapshot.c_str()};
+    auto export_models = [&](orca_model_export_format_t format, const fs::path &path) {
+        return orca_session_export_models(source.get(), format, saved_plates, 3, 0, path.c_str());
+    };
+    auto read_mesh = [&](const fs::path &path, float expected_volume) {
+        float volume = 0;
+        return orca_session_load_model(reloaded.get(), path.c_str()) == 0 &&
+            orca_session_model_info(reloaded.get(), nullptr, &volume) == 0 &&
+            std::abs(volume - expected_volume) < 5;
+    };
+    // The negative cube removes 10 × 15 × 15 mm³. The active plate
+    // has two copies scaled by 1.5. The saved plate has one unscaled copy.
+    constexpr float single = 20 * 20 * 20 - 10 * 15 * 15;
+    constexpr float copies = single * 1.5f * 2;
+    for (bool drc : {false, true}) {
+        const char *extension = drc ? ".drc" : ".stl";
+        const fs::path combined = outputs / (std::string("all") + extension);
+        const fs::path separate = outputs / (drc ? "drcs" : "stls");
+        if (!require(export_models(drc ? ORCA_MODEL_EXPORT_DRC : ORCA_MODEL_EXPORT_STL, combined) == 0 &&
+                     read_mesh(combined, single + copies), "combined mesh with copies, negative parts and modifiers") ||
+            !require(export_models(drc ? ORCA_MODEL_EXPORT_DRCS : ORCA_MODEL_EXPORT_STLS, separate) == 0 &&
+                     read_mesh(separate / (std::string("Export cube") + extension), copies) &&
+                     read_mesh(separate / (std::string("Export cube(1)") + extension), single),
+                     "per-object meshes with collision-safe names and copies"))
+            return false;
+    }
+
+    const fs::path generic = outputs / "generic.3mf";
+    const fs::path invalid = outputs / "invalid";
+    const std::string missing = (outputs / "missing.3mf").string();
+    const char *broken_plates[] = {nullptr, missing.c_str()};
+    if (!require(orca_session_export_models(source.get(), ORCA_MODEL_EXPORT_STLS, broken_plates, 2, 0,
+                                            invalid.c_str()) < 0 && !fs::exists(invalid),
+                 "missing plate leaves no partial export") ||
+        !require(export_models(ORCA_MODEL_EXPORT_GENERIC_3MF, generic) == 0 &&
+                 export_models(ORCA_MODEL_EXPORT_GENERIC_3MF, generic) < 0 &&
+                 orca_session_load_model(reloaded.get(), generic.c_str()) == 0 &&
+                 orca_session_object_count(reloaded.get()) == 2 &&
+                 orca_session_object_instance_count(reloaded.get(), 0) == 2 &&
+                 orca_session_object_volume_count(reloaded.get(), 0) == 3 &&
+                 orca_session_object_volume_count(reloaded.get(), 1) == 3,
+                 "generic 3MF preserves copies and modifier types"))
+        return false;
+
+    mz_zip_archive archive{};
+    if (!require(mz_zip_reader_init_file(&archive, generic.c_str(), 0), "read generic archive"))
+        return false;
+    auto entry = [&](const char *name) {
+        size_t size = 0;
+        std::unique_ptr<void, decltype(&mz_free)> bytes(
+            mz_zip_reader_extract_file_to_heap(&archive, name, &size, 0), mz_free);
+        return bytes ? std::string(static_cast<const char *>(bytes.get()), size) : std::string();
+    };
+    const auto geometry = entry("3D/3dmodel.model");
+    const auto settings = entry("Metadata/project_settings.config");
+    mz_zip_reader_end(&archive);
+    char original[128]{};
+    if (!require(!geometry.empty() && geometry.find("requiredextensions=") == std::string::npos &&
+                 !settings.empty() && settings.find("model-export-private-") == std::string::npos &&
+                 orca_session_get_option(source.get(), "printhost_apikey", original, sizeof(original)) == 0 &&
+                 std::string(original) == "model-export-private-key",
+                 "generic core model, scrubbed credentials and preserved editing session"))
+        return false;
+
+    std::printf("PASS: all five model exports, transformed copies, negative parts, modifiers and inactive plates\n");
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
@@ -82,6 +185,8 @@ int main(int argc, char **argv)
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
+    if (!test_model_exports(directory, argv[2]))
+        return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";
     const std::string sliced_3mf = directory + "/cube.gcode.3mf";

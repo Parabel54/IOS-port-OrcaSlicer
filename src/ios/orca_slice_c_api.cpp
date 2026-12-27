@@ -59,6 +59,9 @@
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Format/3mf.hpp"
+#include "libslic3r/Format/DRC.hpp"
+#include "libslic3r/Format/ModelExport.hpp"
+#include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/miniz_extension.hpp"
@@ -3237,6 +3240,147 @@ int orca_session_save_3mf(orca_session_t *s, const char *path)
     } catch (...) {
         s->set_error("save_3mf: unknown error");
         return -4;
+    }
+}
+
+int orca_session_export_models(orca_session_t *s, orca_model_export_format_t format,
+                               const char *const *snapshots, int plate_count, int active_plate,
+                               const char *destination)
+{
+    if (!s || !destination || !*destination || plate_count < 1 ||
+        active_plate < 0 || active_plate >= plate_count || (!snapshots && plate_count != 1))
+        return -1;
+    s->clear_error();
+    if (format < ORCA_MODEL_EXPORT_STL || format > ORCA_MODEL_EXPORT_GENERIC_3MF) {
+        s->set_error(_u8L("Unknown model export format"));
+        return -1;
+    }
+
+    try {
+        const fs::path target = fs::absolute(destination).lexically_normal();
+        if (fs::exists(fs::symlink_status(target)))
+            throw std::runtime_error(_u8L("The model export destination already exists"));
+        const fs::path stage = target.parent_path() / fs::unique_path(".orca-export-%%%%-%%%%-%%%%");
+        if (!fs::create_directory(stage))
+            throw std::runtime_error(_u8L("Could not create a model export directory"));
+        ScopeGuard cleanup([&stage] {
+            boost::system::error_code ignored;
+            fs::remove_all(stage, ignored);
+        });
+        const fs::path staged_file = stage / target.filename();
+        const bool separate = format == ORCA_MODEL_EXPORT_STLS || format == ORCA_MODEL_EXPORT_DRCS;
+        const bool is_3mf = format == ORCA_MODEL_EXPORT_GENERIC_3MF;
+        const bool is_drc = format == ORCA_MODEL_EXPORT_DRC || format == ORCA_MODEL_EXPORT_DRCS;
+        const auto write_mesh = [is_drc](const fs::path &path, TriangleMesh &mesh) {
+            const std::string filename = path.string();
+            if (is_drc) {
+                if (!store_drc(filename.c_str(), &mesh, DRC_BITS_DEFAULT) || fs::file_size(path) <= 5)
+                    throw std::runtime_error(_u8L("Could not write the Draco mesh"));
+            } else {
+                // The STL writer reports success even when the underlying write
+                // fails. Check the header and facet payload have reached disk.
+                if (!store_stl(filename.c_str(), &mesh, true) ||
+                    fs::file_size(path) != 84 + uintmax_t(50) * mesh.its.indices.size())
+                    throw std::runtime_error(_u8L("Could not write the STL mesh"));
+            }
+        };
+
+        const auto strip_connection_options = [](auto &config) {
+            for (const auto &key : config.keys())
+                if (is_printer_connection_option(key))
+                    config.erase(key);
+        };
+
+        TriangleMesh combined;
+        Model archive_model;
+        std::vector<PlateData> plates(size_t(plate_count), PlateData{});
+        bool positive_only = false;
+        size_t objects_written = 0;
+        // Desktop locates plates in a square grid with a fifth of a bed
+        // between neighbors. Mobile snapshots store plate-local coordinates.
+        const int columns = int(std::ceil(std::sqrt(double(plate_count))));
+        float width = 220, depth = 220;
+        if (plate_count > 1 && s->has_config && orca_session_bed_size(s, &width, &depth, nullptr) != 0)
+            throw std::runtime_error(_u8L("Could not read the print bed size for model export"));
+
+        for (int index = 0; index < plate_count; ++index) {
+            auto &plate = plates[size_t(index)];
+            plate.plate_index = index;
+            const Vec3d plate_offset((index % columns) * width * 1.2, -(index / columns) * depth * 1.2, 0);
+            Model snapshot;
+            if (index != active_plate) {
+                if (!snapshots[index]) continue;
+                DynamicPrintConfig unused;
+                ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+                if (!restore_3mf(snapshots[index], unused, substitutions, &snapshot))
+                    throw std::runtime_error(_u8L("Could not read a saved plate for model export"));
+            }
+            const Model &model = index == active_plate ? s->model : snapshot;
+            for (const ModelObject *object : model.objects) {
+                if (is_3mf) {
+                    const int object_index = int(archive_model.objects.size());
+                    ModelObject *copy = archive_model.add_object(*object);
+                    copy->translate_instances(plate_offset);
+                    strip_connection_options(copy->config);
+                    for (auto &[range, config] : copy->layer_config_ranges)
+                        strip_connection_options(config);
+                    for (ModelVolume *volume : copy->volumes)
+                        strip_connection_options(volume->config);
+                    for (size_t instance = 0; instance < copy->instances.size(); ++instance)
+                        plate.objects_and_instances.emplace_back(object_index, int(instance));
+                } else {
+                    bool fallback = false;
+                    TriangleMesh mesh = mesh_for_fff_export(*object, -1, fallback);
+                    if (mesh.empty()) continue;
+                    mesh.translate(plate_offset.cast<float>());
+                    positive_only |= fallback;
+                    if (separate) {
+                        // Match desktop per-object exports' source origin handling.
+                        mesh.translate(-object->origin_translation.cast<float>());
+                        const std::string base = model_export_basename(object->name);
+                        const char *ext = is_drc ? ".drc" : ".stl";
+                        fs::path path = stage / (base + ext);
+                        for (size_t version = 1; fs::exists(path); ++version)
+                            path = stage / (base + "(" + std::to_string(version) + ")" + ext);
+                        write_mesh(path, mesh);
+                    } else {
+                        combined.merge(mesh);
+                    }
+                }
+                ++objects_written;
+            }
+        }
+        if (objects_written == 0)
+            throw std::runtime_error(_u8L("Add a model before exporting models"));
+
+        if (is_3mf) {
+            DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
+            strip_connection_options(config);
+
+            StoreParams params;
+            params.path = staged_file.string();
+            params.model = &archive_model;
+            params.config = &config;
+            for (auto &plate : plates)
+                params.plate_data_list.push_back(&plate);
+            // Desktop Generic 3MF uses one model document without the
+            // Production extension. Silence leaves the project untouched.
+            params.strategy = SaveStrategy::Silence | SaveStrategy::Zip64 | SaveStrategy::SkipAuxiliary;
+            if (!store_bbs_3mf(params))
+                throw std::runtime_error(_u8L("Could not write the generic 3MF archive"));
+        } else if (!separate) {
+            write_mesh(staged_file, combined);
+        }
+        fs::rename(separate ? stage : staged_file, target);
+        if (positive_only)
+            s->set_error(_u8L("Unable to perform boolean operation on model meshes. Only positive parts will be exported."));
+        return positive_only ? 1 : 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not export the models"));
+        return -2;
     }
 }
 
