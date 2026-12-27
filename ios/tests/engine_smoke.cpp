@@ -332,6 +332,102 @@ static bool test_calibration_towers(const std::string &directory, const char *re
     return true;
 }
 
+static bool test_temperature_calibration(const std::string &directory, const char *resources)
+{
+    using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
+    Session session(orca_session_create(resources), orca_session_destroy);
+    if (!session) return false;
+    auto *s = session.get();
+    const auto require = [s](bool success, const char *message) {
+        if (!success)
+            std::fprintf(stderr, "Temperature calibration %s: %s\n", message, orca_session_last_error(s));
+        return success;
+    };
+    const char *options[][2] = {
+        {"gcode_flavor", "marlin2"}, {"nozzle_diameter", "0.4"},
+        {"layer_height", "0.2"}, {"initial_layer_print_height", "0.2"},
+        {"nozzle_temperature", "218"}, {"nozzle_temperature_initial_layer", "220"},
+        {"printable_area", "0x0,220x0,220x220,0x220"}, {"printable_height", "250"}
+    };
+    for (const auto &option : options)
+        if (!require(orca_session_set_option(s, option[0], option[1]) == 0, option[0]))
+            return false;
+
+    const auto height_is = [s](float expected) {
+        float bounds[6]{};
+        return orca_session_model_bounds(s, bounds, bounds + 1, bounds + 2, bounds + 3, bounds + 4, bounds + 5) == 0 &&
+            std::abs(bounds[2]) < 0.05f && std::abs(bounds[5] - expected) < 0.05f;
+    };
+    const auto option_is = [s](const char *key, const char *expected) {
+        char value[64]{};
+        return orca_session_get_option(s, key, value, sizeof(value)) == 0 && std::string(value) == expected;
+    };
+    if (!require(orca_session_add_primitive(s, 0, 5, 5, 5) == 0 &&
+                 orca_session_prepare_temperature_tower(s, 250, 230, 0, 1) < 0 &&
+                 orca_session_prepare_temperature_tower(s, 250, 235, 10, 1) < 0 &&
+                 orca_session_prepare_temperature_tower(s, 251, 229, 11, 1) < 0 &&
+                 orca_session_prepare_temperature_tower(s, 505, 485, 10, 1) < 0 &&
+                 orca_session_prepare_temperature_tower(s, 165, 145, 10, 1) < 0 &&
+                 height_is(5) && option_is("nozzle_temperature", "218") &&
+                 orca_session_get_calib_mode(s) == 0,
+                 "invalid ranges and steps preserve the previous plate and temperatures"))
+        return false;
+    if (!require(orca_session_prepare_temperature_tower(s, 250, 230, 5, 0) == 0 &&
+                 orca_session_object_count(s) == 1 && height_is(50) &&
+                 option_is("nozzle_temperature_initial_layer", "250") &&
+                 option_is("nozzle_temperature", "250") && orca_session_get_calib_mode(s) == 6,
+                 "the standard tower crops to five engraved sections at the requested range"))
+        return false;
+
+    const auto snapshot = directory + "/temperature-tower-snapshot.3mf";
+    if (!require(orca_session_prepare_temperature_tower(s, 250, 230, 10, 1) == 0 &&
+                 orca_session_object_count(s) == 1 && height_is(30) &&
+                 orca_session_snapshot(s, snapshot.c_str()) == 0 && orca_session_clear_calib(s) == 0 &&
+                 orca_session_restore_snapshot(s, snapshot.c_str()) == 0 &&
+                 orca_session_set_calib(s, 6, 250, 230, 10) == 0,
+                 "a 10 °C step keeps three labelled sections through snapshot restore"))
+        return false;
+
+    const auto output = directory + "/temperature-tower.gcode";
+    if (!require(orca_session_slice_to_gcode(s, output.c_str()) == 0, "exports the prepared sweep to G-code"))
+        return false;
+    std::ifstream gcode(output);
+    std::vector<int> temperatures;
+    std::vector<double> heights;
+    double z = 0.0;
+    for (std::string line; std::getline(gcode, line);) {
+        double layer_z;
+        if (std::sscanf(line.c_str(), ";Z:%lf", &layer_z) == 1)
+            z = layer_z;
+        int temperature;
+        if (z > 0 && std::sscanf(line.c_str(), "M104 S%d", &temperature) == 1 && temperature > 0 &&
+            (temperatures.empty() || temperatures.back() != temperature)) {
+            temperatures.push_back(temperature);
+            heights.push_back(z);
+        }
+    }
+    if (!require(temperatures == std::vector<int>{250, 240, 230} && heights[0] < 0.4 &&
+                 std::abs(heights[1] - 10.2) < 0.4 && std::abs(heights[2] - 20.2) < 0.4,
+                 "G-code changes temperature at each engraved section and reaches the requested end"))
+        return false;
+    if (!require(orca_session_set_option(s, "nozzle_diameter", "0.6") == 0 &&
+                 orca_session_prepare_temperature_tower(s, 240, 220, 10, 1) == 0 &&
+                 height_is(45) && option_is("initial_layer_print_height", "0.3"),
+                 "nozzle scaling preserves the section count and uses half the nozzle diameter"))
+        return false;
+    if (!require(orca_session_set_option(s, "belt_printer", "1") == 0 &&
+                 orca_session_set_option(s, "belt_slice_rotation", "x") == 0 &&
+                 orca_session_set_option(s, "belt_slice_rotation_angle", "45") == 0 &&
+                 orca_session_prepare_temperature_tower(s, 250, 230, 10, 0) == 0 &&
+                 orca_session_object_count(s) == 3 && std::string(orca_session_object_name(s, 0)) == "temp_250" &&
+                 std::string(orca_session_object_name(s, 1)) == "temp_240" &&
+                 std::string(orca_session_object_name(s, 2)) == "temp_230" && height_is(10),
+                 "Standard belt calibration produces one native temperature specimen per selected step"))
+        return false;
+    std::printf("PASS: temperature tower validation, resizing, restored step, upright G-code and belt geometry\n");
+    return true;
+}
+
 static bool test_pressure_advance_calibration(const std::string &directory, const char *resources)
 {
     using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
@@ -1258,7 +1354,7 @@ int main(int argc, char **argv)
     if (!test_support_reference(directory, argv[2]) ||
         !test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
         !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
-        !test_pressure_advance_calibration(directory, argv[2]))
+        !test_pressure_advance_calibration(directory, argv[2]) || !test_temperature_calibration(directory, argv[2]))
         return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";

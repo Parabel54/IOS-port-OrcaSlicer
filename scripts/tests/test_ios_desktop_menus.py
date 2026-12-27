@@ -193,7 +193,8 @@ class DesktopMenusTests(unittest.TestCase):
                 '"Overhangs"', '"Outline"', '"Labels"',
             )),
             (app, 'private var calibrationSheet:', (
-                'engine.prepareTempTower(', 'engine.prepareFlowRate(',
+                'temperatureCalibrationSection' if read is read_tree else 'engine.prepareTempTower(',
+                'engine.prepareFlowRate(',
                 'pressureAdvanceSection' if read is read_tree else 'engine.preparePressureAdvance(',
                 'engine.prepareRetraction(',
             )),
@@ -233,6 +234,12 @@ class DesktopMenusTests(unittest.TestCase):
             self.assertIn('PluginManagerView(engine: engine, account: cloudAccount)', app)
             self.assertIn('engine.recentModelPaths', app)
             calibration = code_body(app, 'private var calibrationSheet:')
+            temperature = code_body(app, 'private var temperatureCalibrationSection:')
+            self.assertIn('TemperatureCalibrationMaterial.allCases', temperature)
+            self.assertIn('$temperatureRange.step', temperature)
+            self.assertIn('loadTemperatureCalibration()', temperature)
+            self.assertIn('engine.prepareTemperatureTower(', code_body(app, 'private func loadTemperatureCalibration('))
+            self.assertIn('orca_session_prepare_temperature_tower(', code_body(engine, 'func prepareTemperatureTower('))
             pressure = code_body(app, 'private var pressureAdvanceSection:')
             self.assertIn('loadPressureAdvance(kind)', pressure)
             self.assertIn('engine.preparePressureAdvance(request)', code_body(app, 'private func loadPressureAdvance('))

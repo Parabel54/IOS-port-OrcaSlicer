@@ -6827,7 +6827,21 @@ LayerResult GCode::process_layer(
                 sectioned_temp > 0) {
                 gcode += writer().set_temperature(static_cast<unsigned int>(sectioned_temp), false, tool);
             } else {
-                gcode += writer().set_temperature(this->interpolate_value_across_layers(static_cast<float>(print.calib_params().start), static_cast<float>(print.calib_params().end), 5.0f), false, tool);
+                const auto &params = print.calib_params();
+                // Prepared towers have one engraved block per selected step.
+                // Use physical height to follow the labels even with variable layers.
+                const double tower_height = unscale<double>(layer.object()->height());
+                if (params.temperature_by_block_height && params.step >= 5.0 && tower_height > 0.0 && !m_config.belt_printer.value) {
+                    const int bands = int(std::lround((params.start - params.end) / params.step)) + 1;
+                    const double z = object_layer ? object_layer->slice_z : 0.0;
+                    const double fraction = std::clamp(z / tower_height, 0.0, 1.0);
+                    const int band = std::min(bands - 1, int(fraction * bands));
+                    gcode += writer().set_temperature(static_cast<unsigned int>(params.start - band * params.step), false, tool);
+                } else {
+                    // Preserve the desktop layer-count interpolation for other towers.
+                    gcode += writer().set_temperature(this->interpolate_value_across_layers(
+                        float(params.start), float(params.end), 5.0f), false, tool);
+                }
             }
             break;
         }

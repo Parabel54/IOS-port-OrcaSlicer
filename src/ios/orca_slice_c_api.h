@@ -918,6 +918,12 @@ ORCA_API int orca_session_clear_calib(orca_session_t *s);
 /** Current calib mode (CalibMode int), or 0 if none / null session. */
 ORCA_API int orca_session_get_calib_mode(orca_session_t *s);
 
+/** Build the desktop engraved temperature tower or Standard belt specimens.
+ * Start, end and step are in °C on the official model's 5 °C label grid.
+ * End must be below start by a whole number of steps. Only success replaces the plate.
+ */
+ORCA_API int orca_session_prepare_temperature_tower(orca_session_t *s, int start, int end, int step, int resize);
+
 typedef enum orca_tower_kind {
     ORCA_TOWER_MAX_FLOW = 7,
     ORCA_TOWER_VFA = 8

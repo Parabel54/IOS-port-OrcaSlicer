@@ -55,6 +55,8 @@ struct Calib_Params
     // Scale the calibration model to the nozzle diameter and set the layer height accordingly (temp tower / VFA).
     // When false the 0.4 mm / 0.2 mm reference model is printed as-is.
     bool nozzle_based_resize = true;
+    // Opt in only for towers assembled from one engraved block per temperature.
+    bool temperature_by_block_height = false;
 
     CalibMode mode;
 };

@@ -96,7 +96,7 @@ Both desktop layouts use `MainFrame::run_calibration`. iOS **Files → Calibrati
 
 | Desktop command | Desktop builds | iOS action and gap |
 | --- | --- | --- |
-| `Calibration → Temperature` | All | Partial. The temperature tower accepts start and end temperatures and uses 5 °C steps. Desktop also offers a step field and material defaults. |
+| `Calibration → Temperature` | All | Partial. The temperature test uses the desktop material defaults and engraved model. Set the start, end and step in multiples of 5 °C so the step divides the range exactly. The native slicer matches each section’s temperature to its engraving. The model can scale to the selected nozzle. Mobile supports the upright tower and desktop Standard belt specimens. The belt Overhang model remains open. |
 | `Calibration → Max flowrate` | All | Available. **Calibration → Max flowrate** uses the bundled speed tower. The UI accepts volume per second and the engine converts to wall speed using the selected nozzle and extrusion geometry. |
 | `Calibration → Pressure advance` | All | Partial. **Calibration → Pressure advance** uses the desktop Line, Tower and Pattern generators with direct-drive and Bowden defaults. Pattern accepts speed and acceleration batches that fit on the current plate. Belt profiles offer Tower, and Pattern uses one nozzle. The desktop’s automatic placement across multiple plates remains separate. |
 | `Calibration → Flow ratio` | All | Partial. **Flow rate** loads linear or original pass 1 and pass 2 tests. No desktop flow-rate wizard or surface-pattern selector. |

@@ -69,6 +69,7 @@
 #include "libslic3r/GCode/GCodeStatistics.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/DRC.hpp"
@@ -6727,6 +6728,25 @@ void orca_session_purge_option_caches(orca_session_t *s)
     s->enum_lookup_key.clear();
 }
 
+// The official tower has engraved 5 °C labels on 10 mm blocks, hottest first.
+static constexpr int temp_tower_high = 500;
+static constexpr int temp_tower_low = 155;
+static constexpr int temp_tower_label_step = 5;
+static constexpr double temp_tower_block_height = 10.0;
+
+static bool valid_temperature_tower(double start, double end, double step)
+{
+    return end >= temp_tower_low && start <= temp_tower_high &&
+           step >= temp_tower_label_step && start - end >= step &&
+           std::fmod(start, temp_tower_label_step) == 0 && std::fmod(end, temp_tower_label_step) == 0 &&
+           std::fmod(step, temp_tower_label_step) == 0 && std::fmod(start - end, step) == 0;
+}
+
+static std::string temperature_tower_range_error()
+{
+    return _u8L("Enter temperatures from 155 to 500 °C in multiples of 5. The step must evenly divide the decrease from start to end.");
+}
+
 int orca_session_set_calib(
     orca_session_t *s, int mode, double start, double end, double step)
 {
@@ -6738,11 +6758,16 @@ int orca_session_set_calib(
         s->set_error("invalid calib mode");
         return -2;
     }
+    if (mode == static_cast<int>(CalibMode::Calib_Temp_Tower) && !valid_temperature_tower(start, end, step)) {
+        s->set_error(temperature_tower_range_error());
+        return -2;
+    }
     s->calib_params = Calib_Params();
     s->calib_params.mode = static_cast<CalibMode>(mode);
     s->calib_params.start = start;
     s->calib_params.end = end;
     s->calib_params.step = step;
+    s->calib_params.temperature_by_block_height = s->calib_params.mode == CalibMode::Calib_Temp_Tower;
     // Temp tower / VFA: default nozzle-based resize on (matches desktop)
     s->calib_params.nozzle_based_resize = true;
     s->sliced_plate.reset();
@@ -6865,6 +6890,149 @@ static void commit_calibration_tower(orca_session_t *s, Model &&model, DynamicPr
     s->explode_saved = false;
     s->explode_origin_offsets.clear();
     invalidate_object_slice(s);
+}
+
+static TriangleMesh temperature_tower_section(const TriangleMesh &source, double bottom, double top)
+{
+    const auto box = source.bounding_box();
+    indexed_triangle_set lower, band;
+    const indexed_triangle_set *mesh = &source.its;
+    if (top < box.max.z()) {
+        cut_mesh(*mesh, float(top), nullptr, &lower);
+        mesh = &lower;
+    }
+    if (bottom > box.min.z()) {
+        cut_mesh(*mesh, float(bottom), &band, nullptr);
+        mesh = &band;
+    }
+    if (mesh->indices.empty())
+        throw std::runtime_error(_u8L("Could not trim an engraved temperature block."));
+    if (mesh == &band)
+        return TriangleMesh(std::move(band));
+    if (mesh == &lower)
+        return TriangleMesh(std::move(lower));
+    return TriangleMesh(source);
+}
+
+int orca_session_prepare_temperature_tower(orca_session_t *s, int start, int end, int step, int resize)
+{
+    if (!s) return -1;
+    s->clear_error();
+    if (!valid_temperature_tower(start, end, step)) {
+        s->set_error(temperature_tower_range_error());
+        return -1;
+    }
+
+    try {
+        DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
+        const bool belt = config.opt_bool("belt_printer");
+        const auto *diameters = config.option<ConfigOptionFloats>("nozzle_diameter");
+        const double configured_nozzle = diameters && !diameters->values.empty() ? diameters->values.front() : 0.0;
+        const double nozzle = configured_nozzle > 0.0 && std::isfinite(configured_nozzle) ? configured_nozzle : 0.4;
+        const double scale = resize ? nozzle / 0.4 : 1.0;
+        const int bands = (start - end) / step + 1;
+        const fs::path path = fs::path(s->resources_path) / "calib/temperature_tower/temperature_tower.drc";
+        TriangleMesh source;
+        if (s->resources_path.empty() || !load_drc(path.string().c_str(), &source) || source.empty())
+            throw std::runtime_error(_u8L("Could not load the bundled temperature tower."));
+
+        const auto source_box = source.bounding_box();
+        const auto label_bottom = [&source_box](int temperature) {
+            return source_box.min.z() + (temp_tower_high - temperature) / temp_tower_label_step * temp_tower_block_height;
+        };
+        // First discard geometry outside the requested temperature range. For 5 °C
+        // upright towers this is the same pair of cuts as the desktop calibration.
+        // Keep the full geometric frame when cutting individual blocks below.
+        source = temperature_tower_section(source, label_bottom(start) + (start < temp_tower_high ? EPSILON : 0.0),
+                                           label_bottom(end) + temp_tower_block_height - EPSILON);
+
+        Model model;
+        const std::string title = _u8L("Nozzle temperature test");
+        if (!belt && step == temp_tower_label_step) {
+            model.add_object(title.c_str(), path.string().c_str(), std::move(source));
+        } else {
+            // Larger steps skip engraved labels. Keep the corresponding mesh
+            // sections, gathering every selected band into one printable object
+            // on upright beds and placing separate specimens on conveyor beds.
+            ModelObject *tower = nullptr;
+            for (int band = 0; band < bands; ++band) {
+                const int temperature = start - band * step;
+                const double z = label_bottom(temperature);
+                // Overlap neighbouring upright section caps very slightly so
+                // even a slice plane landing on a joint sees connected material.
+                const double joint = belt ? -EPSILON : 0.01;
+                TriangleMesh section = temperature_tower_section(source, z - joint, z + temp_tower_block_height + joint);
+                if (belt) {
+                    const std::string name = "temp_" + std::to_string(temperature);
+                    model.add_object(name.c_str(), path.string().c_str(), std::move(section));
+                } else {
+                    section.translate(0, 0, float(band * temp_tower_block_height - z));
+                    if (!tower)
+                        tower = model.add_object(title.c_str(), path.string().c_str(), std::move(section));
+                    else
+                        tower->add_volume(std::move(section));
+                }
+            }
+        }
+
+        model.add_default_instances();
+        BoundingBoxf bed;
+        if (const auto *area = config.option<ConfigOptionPoints>("printable_area"); area && !area->values.empty())
+            bed = BoundingBoxf(area->values);
+        const auto *axis = config.option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation");
+        const auto *angle = config.option<ConfigOptionFloat>("belt_slice_rotation_angle");
+        const double slope = belt && axis && angle && (axis->value == BeltRotationAxis::X || axis->value == BeltRotationAxis::Y)
+            ? std::tan(Geometry::deg2rad(std::abs(angle->value))) : 0.0;
+        double cursor = 20.0;
+        for (ModelObject *object : model.objects) {
+            if (std::abs(scale - 1.0) > EPSILON)
+                object->scale(scale, scale, scale);
+            object->ensure_on_bed();
+            if (resize) object->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle / 2));
+            object->config.set_key_value("enable_support", new ConfigOptionBool(false));
+            object->config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+            object->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+            object->config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+            object->config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+            if (!belt) {
+                object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+                object->config.set_key_value("brim_width", new ConfigOptionFloat(5.0));
+                object->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+            }
+            const auto box = object->bounding_box_exact();
+            const double x = bed.defined ? bed.center().x() - box.center().x() : 0.0;
+            if (belt) {
+                object->translate_instances(Vec3d(x, cursor - box.min.y(), 0));
+                cursor += box.size().y() + box.size().z() / std::max(0.1, slope) + 5.0;
+            } else if (bed.defined) {
+                object->translate_instances(Vec3d(x, bed.center().y() - box.center().y(), 0));
+            }
+        }
+
+        config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+        config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+        for (const char *key : {"nozzle_temperature_initial_layer", "nozzle_temperature"}) {
+            if (auto *temperatures = config.option<ConfigOptionInts>(key); temperatures && !temperatures->values.empty())
+                std::fill(temperatures->values.begin(), temperatures->values.end(), start);
+            else
+                config.set_key_value(key, new ConfigOptionInts(1, start));
+        }
+        if (resize) config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle / 2));
+        if (belt) config.set_key_value("skirt_loops", new ConfigOptionInt(0));
+
+        Calib_Params params;
+        params.mode = CalibMode::Calib_Temp_Tower;
+        params.temperature_by_block_height = true;
+        params.start = start;
+        params.end = end;
+        params.step = step;
+        params.nozzle_based_resize = resize != 0;
+        commit_calibration_tower(s, std::move(model), std::move(config), std::move(params));
+        return 0;
+    } catch (const std::exception &error) {
+        s->set_error(error.what());
+        return -1;
+    }
 }
 
 int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kind, double start, double end, double step,

@@ -5988,8 +5988,9 @@ struct OrcaRootView: View {
     @State private var cutPlaneTilt = "0" // degrees from horizontal about X
     @State private var booleanOtherText = ""
     // Calibration sheet fields
-    @State private var calibTempStart = "230"
-    @State private var calibTempEnd = "190"
+    @State private var temperatureMaterial: TemperatureCalibrationMaterial = .pla
+    @State private var temperatureRange = CalibrationTowerRange(start: "230", end: "190", step: "5")
+    @State private var temperatureResize = true
     @State private var calibPAKind: OrcaEngine.PressureAdvanceKind = .line
     @State private var calibPABowden = false
     @State private var calibPANumbered = true
@@ -6008,6 +6009,80 @@ struct OrcaRootView: View {
         var start: String
         var end: String
         var step: String
+    }
+
+    private enum TemperatureCalibrationMaterial: String, CaseIterable {
+        case pla = "PLA"
+        case absAsa = "ABS/ASA"
+        case petg = "PETG"
+        case pctg = "PCTG"
+        case tpu = "TPU"
+        case paCF = "PA-CF"
+        case petCF = "PET-CF"
+        case custom = "Custom"
+
+        var title: String { self == .custom ? String(localized: "Custom") : rawValue }
+
+        var defaults: CalibrationTowerRange {
+            let temperatures: (Int, Int)
+            switch self {
+            case .pla, .custom: temperatures = (230, 190)
+            case .absAsa: temperatures = (270, 230)
+            case .petg: temperatures = (250, 230)
+            case .pctg: temperatures = (280, 240)
+            case .tpu: temperatures = (240, 210)
+            case .paCF, .petCF: temperatures = (320, 280)
+            }
+            return CalibrationTowerRange(start: String(temperatures.0), end: String(temperatures.1), step: "5")
+        }
+    }
+
+    private var temperatureCalibrationSection: some View {
+        Section {
+            Picker("Filament type", selection: $temperatureMaterial) {
+                ForEach(TemperatureCalibrationMaterial.allCases, id: \.self) { material in
+                    Text(material.title).tag(material)
+                }
+            }
+            .accessibilityIdentifier("calibration-temperature-material")
+            .onChange(of: temperatureMaterial) { material in
+                temperatureRange = material.defaults
+                calibrationTowerError = nil
+            }
+            numericField(String(localized: "Start (°C)"), text: $temperatureRange.start)
+            numericField(String(localized: "End (°C)"), text: $temperatureRange.end)
+            numericField(String(localized: "Step (°C)"), text: $temperatureRange.step)
+            Toggle("Auto-scale for nozzle", isOn: $temperatureResize)
+            Button("Load temperature test") { loadTemperatureCalibration() }
+                .accessibilityIdentifier("calibration-temperature")
+        } header: {
+            Text("Temperature tower")
+        } footer: {
+            Text("Use multiples of 5 °C and a step that divides the temperature range evenly. Each section is engraved with its target temperature.")
+        }
+    }
+
+    private func loadTemperatureCalibration() {
+        let range = temperatureRange
+        guard let start = Int32(range.start.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let end = Int32(range.end.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let step = Int32(range.step.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            calibrationTowerError = String(localized: "Enter whole numbers for start, end, and step.")
+            return
+        }
+        let resize = temperatureResize
+        calibrationTowerError = nil
+        Task { @MainActor in
+            if await engine.prepareTemperatureTower(start: start, end: end, step: step, resize: resize) {
+                status = engine.lastMessage
+                showCalibration = false
+                showProcess = false
+                mainTab = .prepare
+                fitCameraRequest = .init()
+            } else {
+                calibrationTowerError = engine.lastMessage
+            }
+        }
     }
 
     private struct CalibrationTowerConfirmation {
@@ -6334,45 +6409,7 @@ struct OrcaRootView: View {
                     }
                 }
 
-                Section {
-                    HStack {
-                        Text("Start °C").foregroundStyle(OrcaTheme.muted)
-                        TextField("230", text: $calibTempStart)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(OrcaTheme.text)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                    HStack {
-                        Text("End °C").foregroundStyle(OrcaTheme.muted)
-                        TextField("190", text: $calibTempEnd)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(OrcaTheme.text)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                    Button {
-                        let s = Double(calibTempStart) ?? 230
-                        let e = Double(calibTempEnd) ?? 190
-                        if engine.prepareTempTower(startC: s, endC: e) {
-                            status = engine.lastMessage
-                            showCalibration = false
-                            showProcess = false
-                            mainTab = .prepare
-                        } else {
-                            status = engine.lastMessage
-                        }
-                    } label: {
-                        Text("Load temp tower + set Calib_Temp_Tower")
-                            .foregroundStyle(OrcaTheme.accent)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                } header: {
-                    Text("Temperature tower")
-                } footer: {
-                    Text("Official temperature_tower.drc · nozzle temp steps −5 °C per block via Print::set_calib_params.")
-                        .font(.system(size: 11))
-                }
+                temperatureCalibrationSection
 
                 Section {
                     Toggle("Linear (YOLO) flow", isOn: $calibFlowLinear)

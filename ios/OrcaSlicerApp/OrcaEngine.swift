@@ -3262,21 +3262,39 @@ final class OrcaEngine: ObservableObject {
         return false
     }
 
-    /// Temp tower: load model + set Calib_Temp_Tower (temps change each 5 °C block).
-    @discardableResult
-    func prepareTempTower(startC: Double = 230, endC: Double = 190) -> Bool {
-        guard loadBundledCalib(relativePath: "temperature_tower/temperature_tower.drc") else {
+    @MainActor
+    func prepareTemperatureTower(start: Int32, end: Int32, step: Int32, resize: Bool) async -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        let snapshot = undoSnapshotURL(prefix: "calibration")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Preparing temperature tower…")
+        defer { sessionBusy = false }
+        let error = await Task.detached(priority: .userInitiated) { () -> String? in
+            let worker = OpaquePointer(bitPattern: bits)!
+            guard Self.writeUndoSnapshot(session: worker, to: snapshot) else {
+                return String(localized: "Could not save an Undo step. Check available storage.")
+            }
+            guard orca_session_prepare_temperature_tower(worker, start, end, step, resize ? 1 : 0) == 0 else {
+                try? FileManager.default.removeItem(at: snapshot)
+                return orca_session_last_error(worker).map { String(cString: $0) } ?? ""
+            }
+            return nil
+        }.value
+        if let error {
+            lastMessage = error.isEmpty ? String(localized: "Could not prepare the temperature tower.") : error
             return false
         }
-        // Brim helps adhesion on tall towers
-        setOption("brim_type", value: "outer_only")
-        setOption("brim_width", value: "5")
-        setOption("enable_support", value: "0")
-        let start = max(endC + 5, min(500, startC))
-        let end = min(start - 5, max(155, endC))
-        setOption("nozzle_temperature", value: String(Int(start)))
-        setOption("nozzle_temperature_initial_layer", value: String(Int(start)))
-        return setCalib(mode: 6, start: start, end: end, step: 5)
+        let title = String(localized: "Temperature tower from \(start) to \(end) °C in \(step) °C steps")
+        let sweep = CalibrationSweep(mode: 6, start: Double(start), end: Double(end), step: Double(step), title: title)
+        finishCalibrationTower(sweep, snapshot: snapshot, name: String(localized: "Nozzle temperature test"))
+        return true
+        #else
+        lastMessage = "Engine not linked"
+        return false
+        #endif
     }
 
     /// Flow rate pass 1 or 2 (official multi-object 3MF with per-object flow modifiers).
