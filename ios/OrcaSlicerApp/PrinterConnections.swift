@@ -16,12 +16,14 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     var serialNumber: String? = nil
     var queueSlug: String? = nil
     var obicoPrinterID: String? = nil
+    var printerOSAccount: String? = nil
     var prusaLink: PrusaLinkPreferences? = nil
     var remoteAddress: String? = nil
     var useRemote: Bool? = nil
     var connectionAddress: String {
         guard useRemote == true, let remoteAddress else { return address }
         if kind == ObicoClient.kind, !ObicoClient.allowsRoute(from: address, to: remoteAddress) { return address }
+        if kind == PrinterOSClient.kind, !PrinterOSClient.allowsRoute(from: address, to: remoteAddress) { return address }
         return remoteAddress
     }
 
@@ -61,6 +63,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     static func validatedAddress(_ address: String, kind: String) -> URL? {
         if kind == "Flashforge TCP" { return validatedTCPURL(address) }
         if kind == ObicoClient.kind { return ObicoClient.validatedEndpoint(address) }
+        if kind == PrinterOSClient.kind { return PrinterOSClient.validatedEndpoint(address) }
         guard bareAddressKinds.contains(kind) else { return validatedURL(address) }
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         return validatedURL(text.contains("://") ? text : "http://" + text)
@@ -71,7 +74,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     }
 
     static func savedRemoteAddress(_ address: String, validated: URL?, kind: String) -> String? {
-        if bareAddressKinds.contains(kind) || kind == ObicoClient.kind { return validated?.absoluteString }
+        if bareAddressKinds.contains(kind) || kind == ObicoClient.kind || kind == PrinterOSClient.kind { return validated?.absoluteString }
         return address.isEmpty ? nil : address
     }
 }
@@ -207,7 +210,8 @@ final class PrinterConnections: ObservableObject {
     }
 
     func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil,
-              queueSlug: String? = nil, obicoPrinterID: String? = nil, prusaLink: PrusaLinkConnectionOptions? = nil) {
+              queueSlug: String? = nil, obicoPrinterID: String? = nil, printerOSAccount: String? = nil,
+              prusaLink: PrusaLinkConnectionOptions? = nil) {
         guard canSave else { return }
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -223,11 +227,21 @@ final class PrinterConnections: ObservableObject {
             let queue = kind == RepetierClient.kind ? queueSlug : nil
             if kind == RepetierClient.kind, !RepetierClient.validQueueSlug(queue ?? "") { throw RepetierError.queue }
             let obicoID = kind == ObicoClient.kind ? obicoPrinterID : nil
-            let key = kind == ObicoClient.kind ? try ObicoClient.validatedToken(apiKey) : apiKey
+            let printerOSID = kind == PrinterOSClient.kind ? printerOSAccount : nil
+            let key: String
+            switch kind {
+            case ObicoClient.kind: key = try ObicoClient.validatedToken(apiKey)
+            case PrinterOSClient.kind:
+                guard let printerOSID, !printerOSID.isEmpty, printerOSID.utf8.count <= 512,
+                      printerOSID.rangeOfCharacter(from: .controlCharacters) == nil else { throw PrinterOSError.invalidSession }
+                key = try PrinterOSClient.validatedSession(apiKey)
+            default: key = apiKey
+            }
             if kind == ObicoClient.kind, !ObicoPrinter.validID(obicoID ?? "") { throw ObicoError.printer }
             let prusaOptions = kind == PrusaLinkClient.kind ? prusaLink : nil
             let existing = printers.firstIndex {
                 $0.address == address && $0.kind == kind && $0.queueSlug == queue && $0.obicoPrinterID == obicoID
+                    && $0.printerOSAccount?.lowercased() == printerOSID?.lowercased()
             }
             let printer = PrinterConnection(id: existing.map { printers[$0].id } ?? UUID(),
                                             name: name, address: address, kind: kind,
@@ -235,6 +249,7 @@ final class PrinterConnections: ObservableObject {
                                             serialNumber: serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
                                             queueSlug: queue,
                                             obicoPrinterID: obicoID,
+                                            printerOSAccount: printerOSID,
                                             prusaLink: prusaOptions.map { PrusaLinkPreferences(mode: $0.authentication.mode, storage: $0.storage) },
                                             remoteAddress: existing.flatMap { printers[$0].remoteAddress },
                                             useRemote: existing.flatMap { printers[$0].useRemote })
@@ -266,6 +281,10 @@ final class PrinterConnections: ObservableObject {
             if printer.kind == ObicoClient.kind, let route,
                !ObicoClient.allowsRoute(from: printer.address, to: route.absoluteString) {
                 throw ObicoError.route
+            }
+            if printer.kind == PrinterOSClient.kind, let route,
+               !PrinterOSClient.allowsRoute(from: printer.address, to: route.absoluteString) {
+                throw PrinterOSError.route
             }
             var updated = printers
             updated[index].remoteAddress = PrinterConnection.savedRemoteAddress(trimmed, validated: route, kind: printer.kind)
@@ -300,6 +319,18 @@ final class PrinterConnections: ObservableObject {
     func apiKey(for printer: PrinterConnection) throws -> String {
         guard PrinterConnection.hasCredential(kind: printer.kind) else { return "" }
         return try credentials.read(printer.id)
+    }
+
+    func clearPrinterOSSession(address: String, account: String?, token: String) throws {
+        guard !token.isEmpty else { return }
+        for printer in printers where printer.kind == PrinterOSClient.kind
+            && PrinterOSClient.allowsRoute(from: address, to: printer.address) {
+            if let account, printer.printerOSAccount?.lowercased() == account.lowercased() {
+                try credentials.remove(printer.id)
+            } else if try credentials.read(printer.id) == token {
+                try credentials.remove(printer.id)
+            }
+        }
     }
 
     func prusaLinkOptions(for printer: PrinterConnection) throws -> PrusaLinkConnectionOptions {
@@ -1819,4 +1850,285 @@ final class PrusaLinkClient {
         do { return try JSONDecoder().decode(type, from: data) }
         catch { throw PrusaLinkError.invalidResponse }
     }
+}
+
+enum PrinterOSError: LocalizedError {
+    case invalidSession, failedLogin, loginTimedOut, response, rejected, destination, route, staleJob
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidSession: return String(localized: "Sign in to 3DPrinterOS again to continue.")
+        case .failedLogin: return String(localized: "3DPrinterOS could not authorize this sign-in.")
+        case .loginTimedOut: return String(localized: "The 3DPrinterOS sign-in expired. Start a new sign-in.")
+        case .response: return String(localized: "Could not read the 3DPrinterOS server response.")
+        case .rejected: return String(localized: "3DPrinterOS declined the request.")
+        case .destination: return String(localized: "Choose an available printer type and upload destination.")
+        case .route: return String(localized: "Use the same HTTPS service address as the saved 3DPrinterOS account.")
+        case .staleJob: return String(localized: "Upload the current G-code to this 3DPrinterOS account before opening Quick Print.")
+        }
+    }
+}
+
+struct PrinterOSLogin: Identifiable, Sendable {
+    let id = UUID()
+    let endpoint: URL
+    let browserURL: URL
+    fileprivate let token: String
+}
+
+struct PrinterOSSession: Sendable {
+    let token: String
+    let email: String
+}
+
+struct PrinterOSCatalog: Sendable {
+    struct Item: Identifiable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    let projects: [Item]
+    let printerTypes: [Item]
+}
+
+enum PrinterOSDestination: Equatable, Sendable {
+    case singleFile
+    case project(String)
+    case newProject(String)
+
+    static func validProjectName(_ text: String) -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && name.utf8.count <= 255 && name.rangeOfCharacter(from: .controlCharacters) == nil ? name : nil
+    }
+}
+
+struct PrinterOSUploadedJob: Sendable {
+    let id = UUID()
+    let filename: String
+    let fileID: String
+    let printerTypeAssigned: Bool
+    let endpoint: URL
+    let source: URL
+    fileprivate let authenticatedSession: String
+    fileprivate let sourceVersion: PrinterHostHTTP.FileVersion
+
+    func matches(endpoint: URL?, source: URL?) -> Bool { self.endpoint == endpoint && self.source == source }
+
+    var canOpenQuickPrint: Bool { printerTypeAssigned }
+}
+
+struct PrinterOSClient: Sendable {
+    static let kind = "3DPrinterOS"
+    static let defaultAddress = "https://cloud.3dprinteros.com"
+    let endpoint: URL
+    private let sessionToken: String?
+    private let session: URLSession
+
+    init(address: String, sessionToken: String? = nil, session: URLSession = PrinterHostHTTP.session,
+         allowLoopbackHTTP: Bool = false) throws {
+        guard let endpoint = Self.validatedEndpoint(address, allowLoopbackHTTP: allowLoopbackHTTP) else {
+            throw PrinterOSError.route
+        }
+        self.endpoint = endpoint
+        self.sessionToken = try sessionToken.map(Self.validatedSession)
+        self.session = session
+    }
+
+    static func validatedEndpoint(_ address: String, allowLoopbackHTTP: Bool = false) -> URL? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalid = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        guard !text.contains("\\"), text.rangeOfCharacter(from: invalid) == nil,
+              let url = PrinterConnection.validatedURL(text.contains("://") ? text : "https://" + text),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased(),
+              host.rangeOfCharacter(from: invalid.union(CharacterSet(charactersIn: "%@/\\"))) == nil,
+              scheme == "https" || (allowLoopbackHTTP && scheme == "http" && host == "127.0.0.1") else { return nil }
+        guard parts.percentEncodedPath.split(separator: "/").allSatisfy({ segment in
+            guard let decoded = segment.removingPercentEncoding else { return false }
+            return decoded != "." && decoded != ".." && !decoded.contains("/") && !decoded.contains("\\")
+                && decoded.rangeOfCharacter(from: .controlCharacters) == nil
+        }) else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        if scheme == "https", parts.port == 443 { parts.port = nil }
+        while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+        return parts.url
+    }
+
+    static func allowsRoute(from address: String, to remote: String) -> Bool {
+        guard let original = validatedEndpoint(address) else { return false }
+        return original == validatedEndpoint(remote)
+    }
+
+    static func validatedSession(_ text: String) throws -> String {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, token.utf8.count <= 4096, token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw PrinterOSError.invalidSession
+        }
+        return token
+    }
+
+    func beginLogin() async throws -> PrinterOSLogin {
+        let reply = try await form("generate_login_token", fields: [("app_type", "plugin"), ("app_name", "OrcaSlicer")])
+        guard let token = reply as? String, let valid = try? Self.validatedSession(token), valid == token,
+              valid != ".", valid != ".." else { throw PrinterOSError.failedLogin }
+        let browserURL = url("noauth/apiglobal_login_with_token/" + Self.encode(token))
+        return PrinterOSLogin(endpoint: endpoint, browserURL: browserURL, token: token)
+    }
+
+    func completeLogin(_ login: PrinterOSLogin) async throws -> PrinterOSSession {
+        guard login.endpoint == endpoint else { throw PrinterOSError.failedLogin }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(180))
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            let remaining = clock.now.duration(to: deadline).components.seconds
+            let reply = try await form("login_with_token", fields: [("token", login.token)],
+                                       timeout: min(60, max(1, TimeInterval(remaining))))
+            if let account = reply as? [String: Any], let token = account["session"] as? String {
+                guard let email = account["email"] as? String, Self.validLabel(email) else { throw PrinterOSError.response }
+                return PrinterOSSession(token: try Self.validatedSession(token), email: email)
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw PrinterOSError.loginTimedOut
+    }
+
+    func checkSession() async throws {
+        guard let sessionToken else { throw PrinterOSError.invalidSession }
+        do { _ = try await form("check_session", fields: [("session", sessionToken)]) }
+        catch PrinterOSError.rejected { throw PrinterOSError.invalidSession }
+    }
+
+    func catalog(printerModel: String) async throws -> PrinterOSCatalog {
+        guard let sessionToken else { throw PrinterOSError.invalidSession }
+        try await checkSession()
+        let projects = try Self.items(await form("get_projects", fields: [("session", sessionToken)]), label: "name")
+        var fields = [("session", sessionToken)]
+        if !printerModel.isEmpty { fields += [("description", printerModel), ("software_version", "OrcaSlicer")] }
+        let matching = try Self.items(await form("get_printer_types", fields: fields), label: "description")
+        let types = matching.isEmpty && !printerModel.isEmpty
+            ? try Self.items(await form("get_printer_types", fields: [("session", sessionToken)]), label: "description")
+            : matching
+        return PrinterOSCatalog(projects: projects, printerTypes: types)
+    }
+
+    func upload(source: URL, to destination: PrinterOSDestination, printerType: String,
+                printerModel: String) async throws -> PrinterOSUploadedJob {
+        guard let sessionToken else { throw PrinterOSError.invalidSession }
+        let version = try PrinterHostHTTP.FileVersion(source)
+        let catalog = try await catalog(printerModel: printerModel)
+        guard catalog.printerTypes.contains(where: { $0.id == printerType }) else { throw PrinterOSError.destination }
+        var fields = [("session", sessionToken), ("upload_type_id", "7"), ("upload_soft_name", "OrcaSlicer"), ("zip", "false")]
+        switch destination {
+        case .singleFile: break
+        case .project(let id):
+            guard catalog.projects.contains(where: { $0.id == id }) else { throw PrinterOSError.destination }
+            fields.append(("project_id", id))
+        case .newProject(let text):
+            guard let name = PrinterOSDestination.validProjectName(text) else { throw PrinterOSError.destination }
+            fields += [("project_name", name), ("project_color", "grey")]
+        }
+        let multipart = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: fields)
+        defer { try? FileManager.default.removeItem(at: multipart.url) }
+        guard try PrinterHostHTTP.FileVersion(source) == version else { throw PrinterOSError.staleJob }
+        var request = request("upload", timeout: 180)
+        request.setValue("multipart/form-data; boundary=\(multipart.boundary)", forHTTPHeaderField: "Content-Type")
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: multipart.url)
+        guard let reply = try Self.success(data) as? [String: Any],
+              let fileID = Self.identifier(reply["file_id"]) else { throw PrinterOSError.response }
+
+        var assigned = false
+        do {
+            _ = try await form("file_update", fields: [
+                ("session", sessionToken), ("updates[\(fileID)][ptype]", printerType),
+                ("updates[\(fileID)][gtype]", "OrcaSlicer"), ("updates[\(fileID)][zip]", "false")
+            ])
+            assigned = true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The upload exists even if its separate metadata update failed.
+            try Task.checkCancellation()
+        }
+        guard try PrinterHostHTTP.FileVersion(source) == version else {
+            throw PrinterOSError.staleJob
+        }
+        return PrinterOSUploadedJob(filename: multipart.filename, fileID: fileID, printerTypeAssigned: assigned,
+                                    endpoint: endpoint, source: source, authenticatedSession: sessionToken,
+                                    sourceVersion: version)
+    }
+
+    func quickPrintURL(for job: PrinterOSUploadedJob, source: URL) throws -> URL {
+        guard job.canOpenQuickPrint, job.authenticatedSession == sessionToken,
+              job.matches(endpoint: endpoint, source: source),
+              try PrinterHostHTTP.FileVersion(source) == job.sourceVersion else { throw PrinterOSError.staleJob }
+        var parts = URLComponents(url: url("quickprint"), resolvingAgainstBaseURL: false)
+        parts?.queryItems = [URLQueryItem(name: "file_id", value: job.fileID)]
+        guard let url = parts?.url else { throw PrinterOSError.response }
+        return url
+    }
+
+    private func url(_ path: String) -> URL {
+        var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
+        parts.percentEncodedPath += "/" + path
+        return parts.url!
+    }
+
+    private func request(_ path: String, timeout: TimeInterval = 15) -> URLRequest {
+        var request = URLRequest(url: url("apiglobal/" + path), timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    private func form(_ path: String, fields: [(String, String)], timeout: TimeInterval = 15) async throws -> Any? {
+        var request = request(path, timeout: timeout)
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(fields.map { "\(Self.encode($0.0))=\(Self.encode($0.1))" }.joined(separator: "&").utf8)
+        return try Self.success(await PrinterHostHTTP.performTransfer(request, session: session))
+    }
+
+    private static func success(_ data: Data) throws -> Any? {
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let result = reply["result"] as? Bool else { throw PrinterOSError.response }
+        guard result else { throw PrinterOSError.rejected }
+        return reply["message"]
+    }
+
+    private static func encode(_ text: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: unreserved)!
+    }
+
+    private static func items(_ reply: Any?, label: String) throws -> [PrinterOSCatalog.Item] {
+        let rows: [[String: Any]]
+        if let array = reply as? [[String: Any]] {
+            rows = array
+        } else if let indexed = reply as? [String: [String: Any]] {
+            rows = indexed.keys.sorted().compactMap { indexed[$0] }
+        } else {
+            throw PrinterOSError.response
+        }
+        let items = try rows.map { row -> PrinterOSCatalog.Item in
+            guard let id = identifier(row["id"]), let name = row[label] as? String, validLabel(name) else {
+                throw PrinterOSError.response
+            }
+            return PrinterOSCatalog.Item(id: id, name: name)
+        }
+        guard Set(items.map(\.id)).count == items.count else { throw PrinterOSError.response }
+        return items
+    }
+
+    private static func identifier(_ value: Any?) -> String? {
+        let id = value as? String ?? (value as? Int).map(String.init) ?? ""
+        let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"
+        return !id.isEmpty && id.utf8.count <= 128 && id.allSatisfy({ allowed.contains($0) }) ? id : nil
+    }
+
+    private static func validLabel(_ label: String) -> Bool {
+        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && label.utf8.count <= 512
+            && label.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
 }

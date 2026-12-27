@@ -22,6 +22,7 @@ struct PrinterConnectionsPanel: View {
     let serialNumber: String?
     var queueSlug: String? = nil
     var obicoPrinterID: String? = nil
+    var printerOSAccount: String? = nil
     var prusaLink: PrusaLinkConnectionOptions? = nil
     let onOpenPresets: () -> Void
     let onSelect: (PrinterConnection) -> Void
@@ -58,6 +59,7 @@ struct PrinterConnectionsPanel: View {
                             Text("\(printer.kind) · \(printer.connectionAddress)").font(.caption)
                             if let queue = printer.queueSlug { Text("Printer queue: \(queue)").font(.caption) }
                             if let id = printer.obicoPrinterID { Text("Obico printer: \(id)").font(.caption) }
+                            if let account = printer.printerOSAccount { Text(account).font(.caption) }
                             if let storage = printer.prusaLink?.storage { Text("Storage: \(storage)").font(.caption) }
                         }
                     }
@@ -74,7 +76,8 @@ struct PrinterConnectionsPanel: View {
                 .textFieldStyle(.roundedBorder)
             Button("Save current connection") {
                 connections.save(name: name, address: address, kind: kind, apiKey: apiKey,
-                                 serialNumber: serialNumber, queueSlug: queueSlug, obicoPrinterID: obicoPrinterID, prusaLink: prusaLink)
+                                 serialNumber: serialNumber, queueSlug: queueSlug, obicoPrinterID: obicoPrinterID,
+                                 printerOSAccount: printerOSAccount, prusaLink: prusaLink)
             }
             if !connections.message.isEmpty {
                 Text(connections.message).font(.caption)
@@ -124,6 +127,8 @@ struct RemotePrinterRoutePanel: View {
                         Text("Use a direct printer address on your VPN for WebSocket starts on port 3030. HTTPS relay routes support uploads.")
                     } else if printer.kind == SerialPrintHostKind.mks.rawValue {
                         Text("Use an address that reaches both the printer's HTTP server and TCP port 8080, such as its address on your VPN.")
+                    } else if printer.kind == PrinterOSClient.kind {
+                        Text("A saved 3DPrinterOS session uses its original HTTPS service address.")
                     } else if printer.kind == ObicoClient.kind {
                         Text("Use a route with the same scheme, host and port as the saved Obico server.")
                     } else {

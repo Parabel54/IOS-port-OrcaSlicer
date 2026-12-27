@@ -377,6 +377,21 @@ struct OrcaRootView: View {
                 Task { await completeObicoLogin(login, result: result) }
             }
         }
+        .sheet(item: $printerOSLogin) { login in
+            NavigationStack {
+                Form {
+                    ProgressView("Waiting for you to approve sign-in in the browser.")
+                    Button("Open approval page") { UIApplication.shared.open(login.browserURL) }
+                }
+                .navigationTitle("3DPrinterOS sign-in")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { printerOSLogin = nil }
+                    }
+                }
+            }
+            .task { await finishPrinterOSLogin(login) }
+        }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
         .sheet(isPresented: $showDockPanel) {
             BundledDockPanel(plate: { engine.pluginPlate() }, dismiss: { showDockPanel = false })
@@ -533,6 +548,7 @@ struct OrcaRootView: View {
             }
             if let job = crealityPrintUploadedJob, job.source != source { invalidateCrealityPrintUpload() }
             if let job = elegooUploadedJob, job.source != source { invalidateElegooUpload() }
+            if let job = printerOSUploadedJob, job.source != source { invalidatePrinterOSUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { loading in
@@ -663,6 +679,7 @@ struct OrcaRootView: View {
         case duet = "Duet"
         case repetier = "Repetier Server"
         case obico = "Obico"
+        case printerOS = "3DPrinterOS"
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
         case crealityPrint = "Creality Print"
@@ -682,6 +699,7 @@ struct OrcaRootView: View {
             case .duet: return "Duet / RepRapFirmware host"
             case .repetier: return "Repetier Server host"
             case .obico: return "Obico server"
+            case .printerOS: return "3DPrinterOS server"
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
             case .crealityPrint: return "Creality Print host"
@@ -702,6 +720,7 @@ struct OrcaRootView: View {
             case .duet: return "duet.local"
             case .repetier: return "http://repetier.local:3344"
             case .obico: return ObicoClient.defaultAddress
+            case .printerOS: return PrinterOSClient.defaultAddress
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
             case .crealityPrint: return "creality.local"
@@ -757,6 +776,15 @@ struct OrcaRootView: View {
     @State private var obicoPrinterID = ""
     @State private var obicoLogin: ObicoLogin?
     @State private var obicoPrintRequest: ObicoPrintRequest?
+    @State private var printerOSAccount: String?
+    @State private var printerOSLogin: PrinterOSLogin?
+    @State private var printerOSCatalog: PrinterOSCatalog?
+    @State private var printerOSCatalogModel: String?
+    @State private var printerOSTypeID: String?
+    @State private var printerOSDestinationChoice: PrinterOSDestination = .singleFile
+    @State private var printerOSProjectName = ""
+    @State private var printerOSUploadedJob: PrinterOSUploadedJob?
+    @State private var printerOSConfirmedJobID: UUID?
     @State private var uploadFolder = ""
     @State private var astroBoxPrintRequest: AstroBoxPrintRequest?
     @State private var confirmHostStart = false
@@ -858,6 +886,7 @@ struct OrcaRootView: View {
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
                                         obicoPrinterID: hostType == .obico ? obicoPrinterID : nil,
+                                        printerOSAccount: hostType == .printerOS ? printerOSAccount : nil,
                                         prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil,
                                         onOpenPresets: { showProcess = true }) { printer in
                     selectPrinterConnection(printer)
@@ -973,6 +1002,7 @@ struct OrcaRootView: View {
                     if type == .obico { printerHost = ObicoClient.defaultAddress }
                     else if hostType == .obico { printerHost = "" }
                     hostType = type
+                    if type == .printerOS { printerHost = PrinterOSClient.defaultAddress }
                 })) {
                     ForEach(PrinterHostType.allCases) { t in
                         Text(t.rawValue).tag(t)
@@ -1004,7 +1034,8 @@ struct OrcaRootView: View {
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if hostType == .prusalink { prusaLinkAuthFields }
-                    if hostType.hasCredential, PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
+                    if hostType.hasCredential, hostType != .printerOS,
+                       PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
                             hostType == .prusalink && prusaLinkAuthMode == .digest ? "PrusaLink password" : hostType.credentialLabel,
                             text: Binding(get: { octoApiKey }, set: { resetPrinterConnection(); octoApiKey = $0 })
@@ -1028,6 +1059,7 @@ struct OrcaRootView: View {
                 }
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .obico { obicoConnectionOptions }
+                if hostType == .printerOS { printerOSOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
                 if [.astrobox, .flashair, .obico, .crealityPrint].contains(hostType) { storageHostOptions }
                 if hostType == .mks {
@@ -1105,7 +1137,7 @@ struct OrcaRootView: View {
                         } label: {
                             HStack {
                                 if isJobBusy { ProgressView().tint(.white) }
-                                Text("Start print")
+                                Text(printerOSStartLabel)
                                     .fontWeight(.bold)
                             }
                             .frame(maxWidth: .infinity)
@@ -1116,8 +1148,8 @@ struct OrcaRootView: View {
                         }
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
-                        .confirmationDialog("Start this print?", isPresented: $confirmHostStart, titleVisibility: .visible) {
-                            Button("Start print") {
+                        .confirmationDialog(hostStartConfirmationTitle, isPresented: $confirmHostStart, titleVisibility: .visible) {
+                            Button(printerOSStartLabel) {
                                 Task { await startConfirmedHostPrint() }
                             }
                         } message: {
@@ -1133,6 +1165,8 @@ struct OrcaRootView: View {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             } else if let job = elegooUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
+                            } else if let job = printerOSUploadedJob {
+                                Text("Open \(job.filename) in 3DPrinterOS to choose a printer and start in the browser?")
                             }
                         }
                         .sheet(item: $crealityPrintStartPlan) { plan in
@@ -1239,6 +1273,11 @@ struct OrcaRootView: View {
 
     private var canStartPrint: Bool {
         if hostType == .flashair || hostType == .elegooLinkCC2 { return false }
+        if hostType == .printerOS {
+            let endpoint = PrinterOSClient.validatedEndpoint(printerHost)
+            return !octoApiKey.isEmpty && printerOSUploadedJob?.canOpenQuickPrint == true
+                && printerOSUploadedJob?.matches(endpoint: endpoint, source: engine.gcodeURL) == true
+        }
         if hostType == .elegooLink {
             let endpoint = PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue)
             return ElegooLinkClient.webSocketURL(for: endpoint) != nil
@@ -1272,6 +1311,18 @@ struct OrcaRootView: View {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
         if hostType == .obico { return selectedObicoPrinter != nil }
+        if hostType == .printerOS {
+            guard !octoApiKey.isEmpty, printerOSCatalogModel == printerOSModel,
+                  let catalog = printerOSCatalog,
+                  catalog.printerTypes.contains(where: { $0.id == printerOSTypeID }) else { return false }
+            if case .project(let id) = printerOSDestination {
+                return catalog.projects.contains(where: { $0.id == id })
+            }
+            if case .newProject(let name) = printerOSDestination {
+                return PrinterOSDestination.validProjectName(name) != nil
+            }
+            return true
+        }
         if [.astrobox, .flashair, .crealityPrint, .elegooLink, .elegooLinkCC2].contains(hostType) || hostType.serialKind != nil {
             return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
         }
@@ -1327,6 +1378,15 @@ struct OrcaRootView: View {
         obicoPrinterID = ""
         obicoLogin = nil
         obicoPrintRequest = nil
+        printerOSAccount = nil
+        printerOSLogin = nil
+        printerOSCatalog = nil
+        printerOSCatalogModel = nil
+        printerOSTypeID = nil
+        printerOSDestinationChoice = .singleFile
+        printerOSProjectName = ""
+        printerOSUploadedJob = nil
+        printerOSConfirmedJobID = nil
         uploadFolder = ""
         astroBoxPrintRequest = nil
         confirmHostStart = false
@@ -1362,6 +1422,7 @@ struct OrcaRootView: View {
             flashforgeSerial = printer.serialNumber ?? ""
             repetierQueueSlug = printer.queueSlug ?? ""
             obicoPrinterID = printer.obicoPrinterID ?? ""
+            printerOSAccount = printer.printerOSAccount
             printerStatus = "Selected \(printer.name)"
         } catch { connections.message = error.localizedDescription }
     }
@@ -1379,6 +1440,7 @@ struct OrcaRootView: View {
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
+        case .printerOS: await refreshPrinterOSCatalog()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
@@ -1398,6 +1460,7 @@ struct OrcaRootView: View {
         case .duet: await uploadGCodeToDuet()
         case .repetier: await sendRepetierGCode(.store)
         case .obico: await sendObicoGCode()
+        case .printerOS: await uploadGCodeToPrinterOS()
         case .astrobox, .flashair: await transferStorageHostGCode()
         case .crealityPrint: await uploadGCodeToCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await uploadGCodeToElegoo()
@@ -1436,6 +1499,10 @@ struct OrcaRootView: View {
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
         case .crealityPrint: await prepareCrealityPrintStart()
+        case .printerOS:
+            guard canStartPrint, let job = printerOSUploadedJob else { return }
+            printerOSConfirmedJobID = job.id
+            confirmHostStart = true
         case .elegooLinkCC2: return
         case .elegooLink:
             guard canStartPrint, let job = elegooUploadedJob else { return }
@@ -1455,7 +1522,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1468,6 +1535,7 @@ struct OrcaRootView: View {
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
+        case .printerOS: await refreshPrinterOSCatalog()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
@@ -1787,6 +1855,8 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
+        } else if hostType == .printerOS {
+            openPrinterOSQuickPrint()
         } else if hostType == .elegooLink {
             await startElegooPrint()
         } else if hostType.serialKind != nil {
@@ -1819,6 +1889,163 @@ struct OrcaRootView: View {
 
     private var selectedObicoPrinter: ObicoPrinter? {
         obicoPrinters.first { $0.id == obicoPrinterID }
+    }
+
+    private var printerOSStartLabel: LocalizedStringKey {
+        hostType == .printerOS ? "Open Quick Print" : "Start print"
+    }
+
+    private var hostStartConfirmationTitle: LocalizedStringKey {
+        hostType == .printerOS ? "Open Quick Print?" : "Start this print?"
+    }
+
+    private var printerOSModel: String { engine.getOption("printer_model") ?? "" }
+
+    private var printerOSDestination: PrinterOSDestination {
+        if case .newProject = printerOSDestinationChoice { return .newProject(printerOSProjectName) }
+        return printerOSDestinationChoice
+    }
+
+    private var printerOSOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if octoApiKey.isEmpty {
+                Button("Sign in to 3DPrinterOS") { Task { await beginPrinterOSLogin() } }
+                    .disabled(PrinterOSClient.validatedEndpoint(printerHost) == nil || printerOSLogin != nil)
+            } else {
+                if let printerOSAccount { Text(printerOSAccount).font(.caption) }
+                Button("Sign out of 3DPrinterOS") { signOutPrinterOS() }
+                if let catalog = printerOSCatalog, printerOSCatalogModel == printerOSModel {
+                    Picker("Printer type", selection: $printerOSTypeID) {
+                        Text("Select printer type").tag(nil as String?)
+                        ForEach(catalog.printerTypes) { type in Text(type.name).tag(Optional(type.id)) }
+                    }
+                    Picker("Destination", selection: $printerOSDestinationChoice) {
+                        Text("Single file").tag(PrinterOSDestination.singleFile)
+                        ForEach(catalog.projects) { project in
+                            Text(project.name).tag(PrinterOSDestination.project(project.id))
+                        }
+                        Text("New project").tag(PrinterOSDestination.newProject(""))
+                    }
+                    if case .newProject = printerOSDestinationChoice {
+                        TextField("Project name", text: $printerOSProjectName).textFieldStyle(.roundedBorder)
+                    }
+                } else {
+                    Text("Connect to load projects and printer types for this preset.").font(.caption)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isConnecting || isJobBusy)
+    }
+
+    private func beginPrinterOSLogin() async {
+        guard hostType == .printerOS, !isConnecting, !isJobBusy, printerOSLogin == nil else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try PrinterOSClient(address: printerHost)
+            let login = try await client.beginLogin()
+            guard hostType == .printerOS, PrinterOSClient.validatedEndpoint(printerHost) == login.endpoint else { return }
+            printerOSLogin = login
+            UIApplication.shared.open(login.browserURL)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func finishPrinterOSLogin(_ login: PrinterOSLogin) async {
+        do {
+            let client = try PrinterOSClient(address: login.endpoint.absoluteString)
+            let account = try await client.completeLogin(login)
+            guard !Task.isCancelled, printerOSLogin?.id == login.id, hostType == .printerOS,
+                  PrinterOSClient.validatedEndpoint(printerHost) == login.endpoint else { return }
+            printerOSAccount = account.email
+            octoApiKey = account.token
+            printerOSLogin = nil
+            // Dismissing the approval sheet cancels its task, so refresh from a separate task.
+            Task { await refreshPrinterOSCatalog() }
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, printerOSLogin?.id == login.id else { return }
+            printerOSLogin = nil
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func signOutPrinterOS() {
+        do {
+            try connections.clearPrinterOSSession(address: printerHost, account: printerOSAccount, token: octoApiKey)
+            resetPrinterConnection()
+            octoApiKey = ""
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func refreshPrinterOSCatalog() async {
+        guard !isConnecting, !isJobBusy else { return }
+        guard !octoApiKey.isEmpty else { return await beginPrinterOSLogin() }
+        isConnecting = true
+        defer { isConnecting = false }
+        let model = printerOSModel
+        do {
+            let client = try PrinterOSClient(address: printerHost, sessionToken: octoApiKey)
+            let catalog = try await client.catalog(printerModel: model)
+            guard hostType == .printerOS, PrinterOSClient.validatedEndpoint(printerHost) == client.endpoint,
+                  printerOSModel == model else { return }
+            printerOSCatalog = catalog
+            printerOSCatalogModel = model
+            if !catalog.printerTypes.contains(where: { $0.id == printerOSTypeID }) {
+                printerOSTypeID = catalog.printerTypes.count == 1 ? catalog.printerTypes.first?.id : nil
+            }
+            if case .project(let id) = printerOSDestinationChoice,
+               !catalog.projects.contains(where: { $0.id == id }) {
+                printerOSDestinationChoice = .singleFile
+            }
+            printerStatus = catalog.printerTypes.isEmpty
+                ? String(localized: "3DPrinterOS did not list any printer types.")
+                : String(localized: "Connected to 3DPrinterOS")
+        } catch {
+            printerOSCatalog = nil
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func invalidatePrinterOSUpload() {
+        printerOSUploadedJob = nil
+        printerOSConfirmedJobID = nil
+        confirmHostStart = false
+        lastUploadedFilename = nil
+    }
+
+    private func uploadGCodeToPrinterOS() async {
+        guard canUploadGCode, let source = engine.gcodeURL, let type = printerOSTypeID else { return }
+        isJobBusy = true
+        invalidatePrinterOSUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try PrinterOSClient(address: printerHost, sessionToken: octoApiKey)
+            let job = try await client.upload(source: source, to: printerOSDestination,
+                                              printerType: type, printerModel: printerOSModel)
+            guard hostType == .printerOS,
+                  job.matches(endpoint: PrinterOSClient.validatedEndpoint(printerHost), source: engine.gcodeURL) else {
+                throw PrinterOSError.staleJob
+            }
+            printerOSUploadedJob = job
+            lastUploadedFilename = job.filename
+            if job.printerTypeAssigned {
+                printerStatus = String(localized: "Uploaded \(job.filename) to 3DPrinterOS.")
+            } else {
+                printerStatus = String(localized: "The upload is in 3DPrinterOS. Set its printer type on the website before printing.")
+            }
+            engine.recordHostJob(host: job.endpoint.absoluteString, file: job.filename, hostType: PrinterOSClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func openPrinterOSQuickPrint() {
+        guard !isConnecting, !isJobBusy, canStartPrint, let job = printerOSUploadedJob,
+              printerOSConfirmedJobID == job.id, let source = engine.gcodeURL else { return }
+        printerOSConfirmedJobID = nil
+        do {
+            let client = try PrinterOSClient(address: printerHost, sessionToken: octoApiKey)
+            UIApplication.shared.open(try client.quickPrintURL(for: job, source: source))
+        } catch { printerStatus = error.localizedDescription }
     }
 
     private var obicoConnectionOptions: some View {
@@ -2571,7 +2798,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

@@ -88,6 +88,12 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 "$TEST_DIR/elegoo-link" "$ROOT/ios/tests/elegoo_link_server.py"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/tests/printer_os_smoke.swift" -o "$TEST_DIR/printer-os"
+"$TEST_DIR/printer-os" "$ROOT/ios/tests/printer_os_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/tests/startup_recovery_smoke.swift" -o "$TEST_DIR/startup-recovery"
 "$TEST_DIR/startup-recovery"
