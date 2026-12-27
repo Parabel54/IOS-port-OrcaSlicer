@@ -288,8 +288,8 @@ final class OrcaCloudAccount: ObservableObject {
 
     /// Explicit upload preserves the server version on HTTP 409. Local and
     /// cloud presets with the same name are never silently merged/force-pushed.
-    func uploadLocalProfiles(_ local: [OrcaCloudProfile]) async {
-        guard !busy, var session = cloudSession else { return }
+    func uploadLocalProfiles(_ local: [OrcaCloudProfile], owner: String) async {
+        guard !busy, !owner.isEmpty, var session = cloudSession, session.user.id == owner else { return }
         busy = true
         let current = generation
         defer { if generation == current { busy = false } }

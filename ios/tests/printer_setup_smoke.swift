@@ -9,7 +9,7 @@ struct PrinterSetupSmoke {
     static func main() {
         do {
             try check()
-            print("PASS: installed printer variants, independent preferences and current/saved printer visibility")
+            print("PASS: installed variants, printer visibility and independent saved selections through restore and account changes")
         } catch {
             FileHandle.standardError.write(Data("Setup Wizard fixture failed: \(error)\n".utf8))
             exit(1)
@@ -70,6 +70,24 @@ struct PrinterSetupSmoke {
                    PresetSelection.read(owner: "one", from: reopened) == account &&
                    PresetSelection.read(owner: "two", from: reopened) == other,
                    "Signed-out and signed-in selections must survive reopening independently")
+        PresetSelection.remember(nil, for: .printer, owner: "one", to: reopened)
+        PresetSelection.remember(nil, for: .process, owner: "one", to: reopened)
+        PresetSelection.remember(nil, for: .filament, owner: "one", to: reopened)
+        try expect(PresetSelection.read(owner: "one", from: reopened) == account,
+                   "Selecting runtime defaults during restore cannot overwrite remembered choices")
+        PresetSelection.remember("", for: .printer, owner: "one", to: reopened)
+        PresetSelection.remember("", for: .filament, owner: "one", to: reopened)
+        PresetSelection.remember("New process", for: .process, owner: "one", to: reopened)
+        try expect(PresetSelection.read(owner: "one", from: reopened) ==
+                   PresetSelection(printer: account.printer, process: "New process", filament: account.filament),
+                   "A process choice after an owner change preserves detached printer and material choices")
+        PresetSelection.remember("New printer", for: .printer, owner: "one", to: reopened)
+        PresetSelection.remember("New material", for: .filament, owner: "one", to: reopened)
+        try expect(PresetSelection.read(owner: "one", from: reopened) ==
+                   PresetSelection(printer: "New printer", process: "New process", filament: "New material") &&
+                   PresetSelection.read(owner: "two", from: reopened) == other &&
+                   PresetSelection.read(owner: "", from: reopened) == local,
+                   "Explicit choices write only their own field and account")
         try expect(InstalledPrinterVariants.read(from: defaults) == nil, "Vendor preferences must not implicitly install variants")
         InstalledPrinterVariants.write(selected, to: defaults)
         try expect(InstalledPrinterVariants.read(from: defaults) == selected, "Saved variant failed to round-trip")

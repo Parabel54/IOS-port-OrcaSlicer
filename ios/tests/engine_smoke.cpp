@@ -3665,6 +3665,23 @@ int main(int argc, char **argv)
     diagnostic_session = session.get();
     if (!require(orca_session_import_cloud_presets(session.get(), other_owner_presets.c_str(), "another-fixture-owner") == 1,
                  "seed a second offline account in the shared desktop catalog")) return 17;
+    const std::string inherited_local = directory + "/local-cloud-descendant.json";
+    const std::string adopt_inherited_local = directory + "/adopt-local-cloud-descendant.json";
+    {
+        std::ofstream output(inherited_local);
+        output << R"({"name":"iOS inherited local process","type":"process","version":"2.5.1",
+                      "inherits":"iOS cloud process","layer_height":"0.26",
+                      "print_settings_id":"iOS inherited local process"})";
+    }
+    {
+        std::ofstream output(adopt_inherited_local);
+        output << R"([{"id":"00000000-0000-4000-8000-000000000007","updated_time":45,"adopt_local":true,
+                        "content":{"name":"iOS inherited local process","type":"process","version":"2.5.1",
+                                   "layer_height":"0.29","print_settings_id":"iOS inherited local process"}}])";
+    }
+    if (!require(orca_session_import_preset_catalog(session.get(), inherited_local.c_str()) == 1 &&
+                 orca_session_preset_origin(session.get(), 0, "iOS inherited local process") == 1,
+                 "seed a pre-scope local process with a Cloud-owned inherited parent")) return 17;
     std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
         reopened(orca_session_create(argv[2]), orca_session_destroy);
     diagnostic_session = reopened.get();
@@ -3685,6 +3702,8 @@ int main(int argc, char **argv)
     if (!std::filesystem::exists(cloud_process_file))
         cloud_process_file = cloud_process_dir / "base/iOS cloud process.json";
     const std::string original_cloud_process = read_preset_fixture(cloud_process_file);
+    const auto inherited_local_file = cloud_process_dir / "iOS inherited local process.json";
+    const std::string original_inherited_local = read_preset_fixture(inherited_local_file);
     const std::filesystem::path conflict_import = std::filesystem::path(directory) / "iOS cloud process.json";
     const std::string scoped_export = directory + "/scoped-profiles.json";
     // Simulate a filesystem alias even on case-sensitive fixture volumes.
@@ -3701,6 +3720,8 @@ int main(int argc, char **argv)
                      "print_settings_id":"iOS cloud process","layer_height":"0.41"})";
     }
     if (!require(!original_cloud_process.empty(), "Cloud comparison fixture contains the original preset") ||
+        !require(original_inherited_local.find("iOS cloud process") != std::string::npos,
+                 "the persisted local process still references its Cloud-owned parent") ||
         !require(orca_session_set_catalog_owner(reopened.get(), "") == 0 &&
                  orca_session_set_data_dir(reopened.get(), data_dir.c_str()) == 0 &&
                  orca_session_load_all_presets(reopened.get()) == 0 &&
@@ -3713,8 +3734,9 @@ int main(int argc, char **argv)
                  "cold signed-out catalog keeps local choices and hides previously cached cloud presets and shadows") ||
         !require(orca_session_export_user_profiles(reopened.get(), scoped_export.c_str()) > 0 &&
                  read_preset_fixture(scoped_export).find("fixture-owner") == std::string::npos &&
-                 read_preset_fixture(scoped_export).find("Existing Legacy Process") == std::string::npos,
-                 "signed-out export excludes cloud ownership and same-name legacy shadows") ||
+                 read_preset_fixture(scoped_export).find("Existing Legacy Process") == std::string::npos &&
+                 read_preset_fixture(scoped_export).find("iOS inherited local process") == std::string::npos,
+                 "signed-out export excludes cloud presets, dependent local presets and legacy shadows") ||
         !require(orca_session_set_catalog_owner(reopened.get(), "fixture-owner") == 0 &&
                  std::string_view(orca_session_selected_process(reopened.get())) == "Mobile_ Fine" &&
                  orca_session_select_printer(reopened.get(), "iOS cloud printer") == 0 &&
@@ -3724,7 +3746,8 @@ int main(int argc, char **argv)
                  orca_session_apply_presets(reopened.get()) == 0 &&
                  orca_session_set_option(reopened.get(), "layer_height", "0.18") == 0 &&
                  orca_session_export_user_profiles(reopened.get(), scoped_export.c_str()) > 0 &&
-                 read_preset_fixture(scoped_export).find("fixture-owner") != std::string::npos,
+                 read_preset_fixture(scoped_export).find("fixture-owner") != std::string::npos &&
+                 read_preset_fixture(scoped_export).find("iOS inherited local process") != std::string::npos,
                  "matching offline account reuses owned presets and preserves authorized existing selections")) return 17;
     std::filesystem::create_hard_link(cloud_process_file, cloud_alias);
     char scoped_value[256]{};
@@ -3753,7 +3776,14 @@ int main(int argc, char **argv)
                  orca_session_import_cloud_presets(reopened.get(), (directory + "/cloud-presets.json").c_str(), "fixture-owner") < 0 &&
                  read_preset_fixture(cloud_process_file) == original_cloud_process,
                  "foreign names refuse save, direct import and Cloud import without altering cached files") ||
+        !require(orca_session_preset_origin(reopened.get(), 0, "iOS inherited local process") == -1 &&
+                 orca_session_export_user_profiles(reopened.get(), scoped_export.c_str()) > 0 &&
+                 read_preset_fixture(scoped_export).find("iOS inherited local process") == std::string::npos &&
+                 orca_session_import_cloud_presets(reopened.get(), adopt_inherited_local.c_str(), "another-fixture-owner") < 0 &&
+                 read_preset_fixture(inherited_local_file) == original_inherited_local,
+                 "Cloud adoption cannot claim or export a local process by omitting its foreign inherited parent") ||
         !require(orca_session_set_catalog_owner(reopened.get(), nullptr) == 0 &&
+                 orca_session_preset_origin(reopened.get(), 0, "iOS inherited local process") == 1 &&
                  orca_session_preset_origin(reopened.get(), 2, "Saved Mobile Printer") == 2 &&
                  orca_session_select_printer(reopened.get(), "Saved Mobile Printer") == 0 &&
                  orca_session_select_process(reopened.get(), "Mobile_ Fine") == 0 &&

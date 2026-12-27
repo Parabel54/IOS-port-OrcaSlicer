@@ -21,9 +21,10 @@ struct CloudAccountPanel: View {
                     Button("Sign out", role: .destructive) { Task { await account.signOut() } }
                 }
                 Button("Upload local presets to Orca Cloud") {
+                    guard let owner = account.ownerID else { return }
                     do {
-                        let profiles = try engine.exportLocalCloudProfiles()
-                        Task { await account.uploadLocalProfiles(profiles) }
+                        let profiles = try engine.exportLocalCloudProfiles(owner: owner)
+                        Task { await account.uploadLocalProfiles(profiles, owner: owner) }
                     } catch { account.message = error.localizedDescription }
                 }.disabled(account.busy || engine.sessionBusy || engine.presetsLoading)
                 Text("Cloud presets: \(account.profiles.filter { $0.kind == "printer" }.count) printers · \(account.profiles.filter { $0.kind == "filament" }.count) filaments · \(account.profiles.filter { $0.kind == "print" }.count) processes")

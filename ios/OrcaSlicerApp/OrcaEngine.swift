@@ -780,12 +780,12 @@ final class OrcaEngine: ObservableObject {
             compatibleOnly = UserDefaults.standard.bool(forKey: prefsCompatKey)
             setCompatibleOnly(compatibleOnly)
         }
-        // Restore last selection if still present; else prefer known printers
+        // Apply available saved profiles or runtime defaults without replacing saved names.
         let saved = PresetSelection.read(owner: catalogOwner)
         let savedPrinter = saved.printer
         var picked = false
         if !savedPrinter.isEmpty, printerNames.contains(savedPrinter) {
-            picked = selectPrinter(savedPrinter)
+            picked = selectPrinter(savedPrinter, rememberSelection: false)
         }
         if !picked {
             let preferred = [
@@ -795,18 +795,18 @@ final class OrcaEngine: ObservableObject {
                 "Generic Klipper Printer 0.4 nozzle",
             ]
             for name in preferred where printerNames.contains(name) {
-                if selectPrinter(name) { picked = true; break }
+                if selectPrinter(name, rememberSelection: false) { picked = true; break }
             }
         }
         if !picked, let first = printerNames.first {
-            _ = selectPrinter(first)
+            _ = selectPrinter(first, rememberSelection: false)
         }
         // Restore process/filament if still in (filtered) lists
         if !saved.process.isEmpty, processNames.contains(saved.process) || userProcessNames.contains(saved.process) {
-            _ = selectProcess(saved.process)
+            _ = selectProcess(saved.process, rememberSelection: false)
         }
         if !saved.filament.isEmpty, filamentNames.contains(saved.filament) || userFilamentNames.contains(saved.filament) {
-            _ = selectFilament(saved.filament)
+            _ = selectFilament(saved.filament, rememberSelection: false)
         }
         let mem = reportMemoryMB()
         lastMessage = String(
@@ -917,7 +917,7 @@ final class OrcaEngine: ObservableObject {
     #endif
 
     @discardableResult
-    func selectPrinter(_ name: String) -> Bool {
+    func selectPrinter(_ name: String, rememberSelection: Bool = true) -> Bool {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let s = session, presetsLoaded else { return false }
@@ -946,7 +946,7 @@ final class OrcaEngine: ObservableObject {
         }
         readBedSize()
         refreshCoverAndBedTexture()
-        persistSelection()
+        PresetSelection.remember(rememberSelection ? selectedPrinter : nil, for: .printer, owner: catalogOwner)
         lastMessage = String(
             format: "Printer: %@ · bed %d×%d · %d process · %d filament",
             name, Int(bedSize.x), Int(bedSize.y), processNames.count, filamentNames.count
@@ -958,7 +958,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     @discardableResult
-    func selectProcess(_ name: String) -> Bool {
+    func selectProcess(_ name: String, rememberSelection: Bool = true) -> Bool {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let s = session, presetsLoaded else { return false }
@@ -977,7 +977,7 @@ final class OrcaEngine: ObservableObject {
         activeProcessProfile = name
         refreshPresetLists()
         readBedSize()
-        persistSelection()
+        PresetSelection.remember(rememberSelection ? selectedProcess : nil, for: .process, owner: catalogOwner)
         lastMessage = "Process: \(name)"
         return true
         #else
@@ -986,7 +986,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     @discardableResult
-    func selectFilament(_ name: String) -> Bool {
+    func selectFilament(_ name: String, rememberSelection: Bool = true) -> Bool {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let s = session, presetsLoaded else { return false }
@@ -1003,7 +1003,7 @@ final class OrcaEngine: ObservableObject {
         invalidateSlice()
         selectedFilament = name
         refreshObjectFilamentColors()
-        persistSelection()
+        PresetSelection.remember(rememberSelection ? selectedFilament : nil, for: .filament, owner: catalogOwner)
         lastMessage = "Filament: \(name)"
         return true
         #else
@@ -1045,7 +1045,7 @@ final class OrcaEngine: ObservableObject {
         refreshPresetLists()
         readBedSize()
         refreshCoverAndBedTexture()
-        persistSelection()
+        PresetSelection.remember(selectedPrinter, for: .printer, owner: catalogOwner)
         lastMessage = String(localized: "Saved printer preset “\(selectedPrinter)”.")
         return true
         #else
@@ -1072,7 +1072,7 @@ final class OrcaEngine: ObservableObject {
         invalidateSlice()
         refreshPresetLists()
         activeProcessProfile = selectedProcess
-        persistSelection()
+        PresetSelection.remember(selectedProcess, for: .process, owner: catalogOwner)
         lastMessage = "Saved user process “\(trimmed)”"
         return true
         #else
@@ -1098,7 +1098,7 @@ final class OrcaEngine: ObservableObject {
         }
         invalidateSlice()
         refreshPresetLists()
-        persistSelection()
+        PresetSelection.remember(selectedFilament, for: .filament, owner: catalogOwner)
         lastMessage = "Saved user filament “\(trimmed)”"
         return true
         #else
@@ -1183,9 +1183,10 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    func exportLocalCloudProfiles() throws -> [OrcaCloudProfile] {
+    func exportLocalCloudProfiles(owner: String) throws -> [OrcaCloudProfile] {
         #if ORCA_LINKED
-        guard let session, !sessionBusy, !presetsLoading, !sliceRunning else { throw OrcaCloudError.unavailable }
+        guard !owner.isEmpty, owner == catalogOwner,
+              let session, !sessionBusy, !presetsLoading, !sliceRunning else { throw OrcaCloudError.unavailable }
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: path) }
         guard path.path.withCString({ orca_session_export_user_profiles(session, $0) }) >= 0,
@@ -1235,10 +1236,11 @@ final class OrcaEngine: ObservableObject {
                 if kind == 0, let selected = orca_session_selected_process(s) {
                     selectedProcess = String(cString: selected)
                     activeProcessProfile = selectedProcess
-                } else if let selected = orca_session_selected_filament(s) {
+                    PresetSelection.remember(selectedProcess, for: .process, owner: catalogOwner)
+                } else if kind == 1, let selected = orca_session_selected_filament(s) {
                     selectedFilament = String(cString: selected)
+                    PresetSelection.remember(selectedFilament, for: .filament, owner: catalogOwner)
                 }
-                persistSelection()
                 lastMessage = String(localized: "Imported user preset from \(url.lastPathComponent).")
             } else {
                 invalidateSlice()
@@ -1327,6 +1329,7 @@ final class OrcaEngine: ObservableObject {
         }
         #endif
         catalogOwner = owner
+        filamentNameReadCache.removeAll()
         #if ORCA_LINKED
         if presetsLoaded {
             // Do not reapply unrelated print settings to a project already on the bed.
@@ -1341,11 +1344,6 @@ final class OrcaEngine: ObservableObject {
     func saveInstalledPrinterVariants(_ keys: Set<PrinterVariantKey>?) {
         InstalledPrinterVariants.write(keys)
         installedPrinterVariants = keys
-    }
-
-    private func persistSelection() {
-        PresetSelection(printer: selectedPrinter, process: selectedProcess,
-                        filament: selectedFilament).write(owner: catalogOwner)
     }
 
     /// Printers for a vendor (empty vendor = all). Optional search filter.
@@ -2631,7 +2629,7 @@ final class OrcaEngine: ObservableObject {
             if slot == 0 { selectedFilament = name }
             invalidateSlice()
             refreshPresetLists()
-            if slot == 0 { persistSelection() }
+            if slot == 0 { PresetSelection.remember(selectedFilament, for: .filament, owner: catalogOwner) }
             lastMessage = "Slot \(slot + 1): \(name)"
             return true
         }

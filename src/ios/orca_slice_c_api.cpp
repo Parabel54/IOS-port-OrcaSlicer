@@ -6445,7 +6445,10 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
                  (collection == &bundle.filaments && fs::is_regular_file(s->user_filament_dir() / (name + ".json"))));
             if (shadows_legacy)
                 throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
-            if (existing && (!existing->is_user() || existing->name != name ||
+            // An incoming record can omit inherits. Check the existing ancestry
+            // before a Cloud upload identity is allowed to adopt a local preset.
+            if (existing && (!s->allows_catalog_preset(*collection, existing) ||
+                             !existing->is_user() || existing->name != name ||
                              (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
                 throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
             if (s->catalog_owner && !existing &&

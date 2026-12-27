@@ -110,6 +110,8 @@ enum InstalledPrinterVariants {
 /// Keep the last matching set together. Legacy names are only candidates
 /// for restoration and must still be present in the visible native catalog.
 struct PresetSelection: Equatable {
+    enum Kind { case printer, process, filament }
+
     let printer: String
     let process: String
     let filament: String
@@ -130,6 +132,16 @@ struct PresetSelection: Equatable {
         return Self(printer: defaults.string(forKey: "orca.lastPrinter") ?? "",
                     process: defaults.string(forKey: "orca.lastProcess") ?? "",
                     filament: defaults.string(forKey: "orca.lastFilament") ?? "")
+    }
+
+    /// Remember an explicit choice without replacing the other saved names.
+    /// An absent or empty name can be a fallback or a detached project selection.
+    static func remember(_ name: String?, for kind: Kind, owner: String, to defaults: UserDefaults = .standard) {
+        guard let name, !name.isEmpty else { return }
+        let saved = read(owner: owner, from: defaults)
+        Self(printer: kind == .printer ? name : saved.printer,
+             process: kind == .process ? name : saved.process,
+             filament: kind == .filament ? name : saved.filament).write(owner: owner, to: defaults)
     }
 
     func write(owner: String, to defaults: UserDefaults = .standard) {
