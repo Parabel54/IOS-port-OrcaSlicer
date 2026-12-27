@@ -1486,8 +1486,36 @@ final class OrcaEngine: ObservableObject {
     }
 
     @Published private(set) var meshRevision = 0
+    private var prepareObjectLabelCache: [PrepareObjectLabel]?
+
+    var prepareObjectLabels: [PrepareObjectLabel] {
+        if let prepareObjectLabelCache { return prepareObjectLabelCache }
+        #if ORCA_LINKED
+        guard let session, hasModel, !sessionBusy, !sliceRunning, !presetsLoading else { return [] }
+        var labels: [PrepareObjectLabel] = []
+        var xyz = [Float](repeating: 0, count: 3)
+        for (objectIndex, name) in objectNames.enumerated() {
+            guard objectMeshes.indices.contains(objectIndex), objectMeshes[objectIndex].vertexCount > 0,
+                  objectInstanceCounts.indices.contains(objectIndex) else { continue }
+            let copies = objectInstanceCounts[objectIndex]
+            for instanceIndex in 0..<copies {
+                guard orca_session_object_instance_center(session, Int32(objectIndex), Int32(instanceIndex), &xyz) == 0 else { continue }
+                let title = copies > 1
+                    ? String(localized: "\(name) (\(instanceIndex + 1))", comment: "Name and copy number of a model on the plate")
+                    : name
+                labels.append(PrepareObjectLabel(objectIndex: objectIndex, instanceIndex: instanceIndex,
+                    title: title, center: SIMD3(xyz[0], xyz[1], xyz[2])))
+            }
+        }
+        prepareObjectLabelCache = labels
+        return labels
+        #else
+        return []
+        #endif
+    }
 
     func refreshMesh() {
+        prepareObjectLabelCache = nil
         meshRevision += 1
         invalidateSlice()
         // Imported projects, undo, mesh edits and instance transforms can all

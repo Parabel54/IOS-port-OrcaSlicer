@@ -143,6 +143,7 @@ struct OrcaRootView: View {
     @AppStorage("orca.showPlateAxes") private var showPlateAxes = true
     @AppStorage("orca.showPlateGridlines") private var showPlateGridlines = true
     @AppStorage("orca.showZoomButton") private var showZoomButton = true
+    @AppStorage("orca.showPrepareLabels") private var showPrepareLabels = false
     @AppStorage("orca.showPrepareOverhangs") private var showPrepareOverhangs = false
     @AppStorage("orca.showPrepareOutline") private var showPrepareOutline = false
     @State private var showPrepareWireframe = false
@@ -3029,6 +3030,8 @@ struct OrcaRootView: View {
                 show3DNavigator: show3DNavigator,
                 showAxes: showPlateAxes,
                 showGridlines: showPlateGridlines,
+                objectLabels: mainTab == .prepare && showPrepareLabels && gizmoMode == .select && !moveMode
+                    ? engine.prepareObjectLabels : [],
                 showOutline: mainTab == .prepare && showPrepareOutline,
                 showWireframe: mainTab == .prepare && showPrepareWireframe,
                 showXRay: mainTab == .prepare && showPrepareXRay,
@@ -3249,6 +3252,7 @@ struct OrcaRootView: View {
             Toggle("Outline", isOn: $showPrepareOutline)
             Toggle("Wireframe", isOn: $showPrepareWireframe)
             Toggle("X-Ray", isOn: $showPrepareXRay)
+            Toggle("Labels", isOn: $showPrepareLabels)
         }
         .disabled(mainTab != .prepare)
         Section {

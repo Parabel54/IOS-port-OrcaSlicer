@@ -208,6 +208,12 @@ class DesktopInventoryTests(unittest.TestCase):
         stage = code_body(app, 'private var plateStage:')
         self.assertIn('showOutline: mainTab == .prepare && showPrepareOutline', stage)
 
+        self.assertIn('Toggle("Labels", isOn: $showPrepareLabels)', controls)
+        self.assertEqual(preferences['orca.showPrepareLabels'], 'showPrepareLabels')
+        self.assertRegex(app, r'@AppStorage\("orca\.showPrepareLabels"\)\s+private var showPrepareLabels = false')
+        self.assertRegex(stage, r'objectLabels: mainTab == \.prepare && showPrepareLabels && gizmoMode == \.select && !moveMode\s*\? engine\.prepareObjectLabels : \[\]')
+        self.assertIn('orca_session_object_instance_center(', code_body(read_tree(MOBILE_ENGINE), 'var prepareObjectLabels:'))
+
 
 if __name__ == '__main__':
     unittest.main()

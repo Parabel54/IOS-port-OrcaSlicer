@@ -413,6 +413,12 @@ ORCA_API int orca_session_duplicate_object(orca_session_t *s, int index);
 /** Number of instances of one object, or <0 for an invalid object. */
 ORCA_API int orca_session_object_instance_count(orca_session_t *s, int index);
 
+/** Center of one copy's transformed solid volume boxes in viewport (Z-up) coordinates.
+ * out_center_xyz has room for three floats. Returns 0 on success, <0 for an invalid
+ * object, instance or empty volume box. This uses cached mesh bounds. */
+ORCA_API int orca_session_object_instance_center(
+    orca_session_t *s, int object_index, int instance_index, float *out_center_xyz);
+
 /**
  * Set the selected object's total instances (desktop Copies, 0..1000).
  * Zero removes the object. Added instances share its mesh, settings and paint,

@@ -322,6 +322,24 @@ int main(int argc, char **argv)
             !require(!single_paint.first.empty() && triple_paint.first.size() == single_paint.first.size() * 3 &&
                      triple_paint.second.size() == single_paint.second.size() * 3,
                      "painted colors render on every instance")) return 4;
+        std::array<float, 3> center{};
+        if (!require(orca_session_object_instance_center(copies.get(), 0, 3, center.data()) < 0 &&
+                     orca_session_object_instance_center(copies.get(), 0, 0, nullptr) < 0,
+                     "label anchors reject invalid instance indices and output buffers")) return 4;
+        for (size_t instance = 0; instance < 3; ++instance) {
+            if (!require(orca_session_object_instance_center(copies.get(), 0, int(instance), center.data()) == 0,
+                         "each copy has a label anchor")) return 4;
+            for (size_t axis = 0; axis < center.size(); ++axis) {
+                float lo = std::numeric_limits<float>::max(), hi = -lo;
+                for (size_t i = axis; i < single.first.size(); i += 3) {
+                    const float point = triple.first[instance * single.first.size() + i];
+                    lo = std::min(lo, point);
+                    hi = std::max(hi, point);
+                }
+                if (!require(std::fabs(center[axis] - (lo + hi) / 2) < 0.001f,
+                             "copy label center agrees with its transformed box geometry")) return 4;
+            }
+        }
         for (size_t instance = 0; instance < 3; ++instance)
             for (size_t i = 0; i < single.first.size(); ++i) {
                 const float offset = i % 3 == 2 ? 0 : float(instance) * 10;

@@ -2937,6 +2937,30 @@ int orca_session_set_object_instances(orca_session_t *s, int index, int count)
     }
 }
 
+int orca_session_object_instance_center(
+    orca_session_t *s, int object_index, int instance_index, float *out_center_xyz)
+{
+    if (!s || !s->has_model || !out_center_xyz || object_index < 0 ||
+        size_t(object_index) >= s->model.objects.size() || instance_index < 0)
+        return -1;
+    const ModelObject *object = s->model.objects[size_t(object_index)];
+    if (!object || size_t(instance_index) >= object->instances.size() || !object->instances[size_t(instance_index)])
+        return -1;
+    const Transform3d instance = object->instances[size_t(instance_index)]->get_matrix();
+    BoundingBoxf3 bounds;
+    for (const ModelVolume *volume : object->volumes) {
+        if (volume && volume->is_model_part() && !volume->mesh().empty())
+            bounds.merge(volume->mesh().bounding_box().transformed(instance * volume->get_matrix()));
+    }
+    if (!bounds.defined)
+        return -2;
+    const Vec3f center = bounds.center().cast<float>();
+    if (!center.allFinite())
+        return -2;
+    std::copy_n(center.data(), 3, out_center_xyz);
+    return 0;
+}
+
 int orca_session_export_object_mesh(
     orca_session_t *s,
     int index,

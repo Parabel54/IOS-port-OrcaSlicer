@@ -47,7 +47,7 @@ This table follows `CanvasToolbarMenu` in `GLCanvas3D::_render_canvas_toolbar`. 
 | `Axes` | `cameraViewMenuItems` persists `showPlateAxes`. `PlateSceneView.makeAxesNode` displays the desktop axis colors at the plate's origin. |
 | `Gridlines` | `cameraViewMenuItems` persists `showPlateGridlines`. `PlateSceneView.updateBedVisibility` toggles the grid independently of axes and plate surface. |
 | `Focus mode` | Missing desktop focus rendering that hides inactive plates. The mobile workspace already displays one active plate. |
-| `Labels` | Missing floating desktop object/plate labels. The inspector shows object names. |
+| `Labels` | The Prepare View toggle persists and defaults off. Object names are projected from the active plate's transformed solid volume bounds. Copies are numbered and selected objects take priority when labels overlap. Labels hide while a gizmo is active. The desktop sequential print order annotation is still missing. |
 | `Center of mass` | `previewControlsPanel` shows finished plate mass and a second marker through the displayed upper layer, using the desktop extrusion moments including support, brim and raft. Display filters leave the physical mass unchanged. The model-only estimate remains available for files without native mass data. Prepare mesh and individual object, body and support markers are missing. |
 | `Show raw G-code (belt only)` | Missing desktop switch between designed and raw machine-frame toolpaths for belt printers. |
 

@@ -39,11 +39,111 @@ struct PaintedFilamentRegion {
     var mesh: MeshGeometry
 }
 
+struct PrepareObjectLabel: Equatable {
+    let objectIndex: Int
+    let instanceIndex: Int
+    let title: String
+    let center: SIMD3<Float>
+}
+
+private final class PrepareLabelOverlay: UIView {
+    private final class Chip: UILabel {
+        override func drawText(in rect: CGRect) { super.drawText(in: rect.insetBy(dx: 6, dy: 2)) }
+    }
+
+    private var labels: [PrepareObjectLabel] = []
+    private var widths: [CGFloat] = []
+    private var chips: [Chip] = []
+    private var font = UIFont.preferredFont(forTextStyle: .caption1)
+    private var selection = -1
+
+    func update(_ labels: [PrepareObjectLabel], selection: Int) -> Bool {
+        let changed = self.labels != labels
+        let selectionChanged = self.selection != selection
+        self.selection = selection
+        if changed {
+            self.labels = labels
+            widths.removeAll()
+        }
+        return changed || selectionChanged
+    }
+
+    func project(in view: SCNView) {
+        guard let camera = view.pointOfView, let lens = camera.camera,
+              let content = view.scene?.rootNode.childNode(withName: "content", recursively: false),
+              bounds.width > 20, bounds.height > 20 else {
+            chips.forEach { $0.isHidden = true }
+            return
+        }
+        let preferredFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: view.traitCollection)
+        if widths.isEmpty || font != preferredFont {
+            font = preferredFont
+            widths = labels.map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) + 12 }
+        }
+
+        // The camera uses SceneKit's vertical field of view. Read model transforms
+        // so layout follows the current gesture even before SceneKit commits its frame.
+        let plateToEye = camera.simdWorldTransform.inverse * content.simdWorldTransform
+        let orthographic = lens.usesOrthographicProjection
+        let scale = orthographic ? Float(lens.orthographicScale)
+            : tan(Float(lens.fieldOfView) * .pi / 360)
+        let pointsPerUnitAtDepthOne = Float(bounds.height) / (2 * scale)
+        let near = Float(lens.zNear), far = Float(lens.zFar)
+        let maxWidth = min(300, bounds.width * 0.65)
+        let chipHeight = min(ceil(font.lineHeight) + 4, bounds.height - 8)
+        let visible = labels.enumerated().compactMap { index, label -> (index: Int, center: CGPoint, depth: Float, selected: Bool)? in
+            let eye = plateToEye * SIMD4(label.center, 1)
+            let depth = -eye.z
+            guard depth >= near, depth <= far else { return nil }
+            let pointsPerUnit = orthographic ? pointsPerUnitAtDepthOne : pointsPerUnitAtDepthOne / depth
+            let center = CGPoint(x: bounds.midX + CGFloat(eye.x * pointsPerUnit),
+                                 y: bounds.midY - CGFloat(eye.y * pointsPerUnit))
+            guard bounds.contains(center) else { return nil }
+            return (index, center, depth, label.objectIndex == selection)
+        }.sorted { lhs, rhs in
+            if lhs.selected != rhs.selected { return lhs.selected }
+            return lhs.depth == rhs.depth ? lhs.index < rhs.index : lhs.depth < rhs.depth
+        }
+        var frames: [CGRect] = []
+        for item in visible {
+            let width = min(maxWidth, widths[item.index])
+            let x = min(max(item.center.x - width / 2, 4), bounds.width - width - 4)
+            let y = min(max(item.center.y - chipHeight / 2, 4), bounds.height - chipHeight - 4)
+            let frame = CGRect(x: x, y: y, width: width, height: chipHeight).integral
+            // Give the selected object and the nearest copies first claim on overlapping space.
+            guard !frames.contains(where: { $0.intersects(frame.insetBy(dx: -2, dy: -2)) }) else { continue }
+            if chips.count == frames.count {
+                let chip = Chip()
+                chip.textAlignment = .center
+                chip.lineBreakMode = .byTruncatingMiddle
+                chip.textColor = .white
+                chip.backgroundColor = UIColor(white: 0.10, alpha: 0.92)
+                chip.layer.cornerRadius = 4
+                chip.clipsToBounds = true
+                chip.isAccessibilityElement = true
+                addSubview(chip)
+                chips.append(chip)
+            }
+            let chip = chips[frames.count]
+            let label = labels[item.index]
+            if chip.text != label.title { chip.text = label.title }
+            if chip.font != font { chip.font = font }
+            chip.accessibilityIdentifier = "prepare-label-\(label.objectIndex)-\(label.instanceIndex)"
+            chip.layer.borderWidth = item.selected ? 2 : 1
+            chip.layer.borderColor = (item.selected ? UIColor.systemOrange : UIColor(white: 0.75, alpha: 1)).cgColor
+            chip.frame = frame
+            chip.isHidden = false
+            frames.append(frame)
+        }
+        chips.dropFirst(frames.count).forEach { $0.isHidden = true }
+    }
+}
 
 /// Pause display work without tearing down GPU resources during background/exit.
 /// The scene is released only when the representable is actually dismantled.
 private final class PlateSCNView: SCNView {
     private var observers: [NSObjectProtocol] = []
+    private var labelOverlay: PrepareLabelOverlay?
     weak var outlineMaterial: SCNMaterial? {
         didSet {
             if outlineMaterial !== oldValue { updateOutlineWidth() }
@@ -72,11 +172,43 @@ private final class PlateSCNView: SCNView {
     func setRenderingActive(_ active: Bool) {
         isPlaying = active
         scene?.isPaused = !active
+        if active { invalidateLabelProjection() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         updateOutlineWidth()
+        if let labelOverlay {
+            labelOverlay.frame = bounds
+            labelOverlay.project(in: self)
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            invalidateLabelProjection()
+        }
+    }
+
+    func setObjectLabels(_ labels: [PrepareObjectLabel], selection: Int, navigator: UIView?) {
+        guard !labels.isEmpty else {
+            labelOverlay?.removeFromSuperview()
+            labelOverlay = nil
+            return
+        }
+        if labelOverlay == nil {
+            let overlay = PrepareLabelOverlay(frame: bounds)
+            overlay.isUserInteractionEnabled = false
+            if let navigator { insertSubview(overlay, belowSubview: navigator) }
+            else { addSubview(overlay) }
+            labelOverlay = overlay
+        }
+        if labelOverlay?.update(labels, selection: selection) == true { setNeedsLayout() }
+    }
+
+    func invalidateLabelProjection() {
+        if labelOverlay != nil { setNeedsLayout() }
     }
 
     private func updateOutlineWidth() {
@@ -398,6 +530,7 @@ struct PlateSceneView: UIViewRepresentable {
     var show3DNavigator = true
     var showAxes = true
     var showGridlines = true
+    var objectLabels: [PrepareObjectLabel] = []
     var showOutline = false
     var showWireframe = false
     var showXRay = false
@@ -646,9 +779,59 @@ struct PlateSceneView: UIViewRepresentable {
             guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
         }
         guard prepareModesSmokeTest(fail: fail) else { return false }
+        guard prepareLabelsSmokeTest(fail: fail) else { return false }
         guard prepareOutlineSmokeTest() else { return fail("Prepare selection outline") }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
+    }
+
+    private static func prepareLabelsSmokeTest(fail: (String, Int) -> Bool) -> Bool {
+        let view = PlateSCNView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        view.scene = PlateSceneView().makeScene()
+        view.pointOfView = view.scene?.rootNode.childNode(withName: "camera", recursively: false)
+        let coordinator = Coordinator()
+        coordinator.frameCamera(view: view, minimum: SIMD3(30, 30, 0), maximum: SIMD3(120, 70, 20), preset: .top)
+        let labels = [
+            PrepareObjectLabel(objectIndex: 0, instanceIndex: 0, title: "Model (1)", center: SIMD3(50, 50, 10)),
+            PrepareObjectLabel(objectIndex: 0, instanceIndex: 1, title: "Model (2)", center: SIMD3(100, 50, 10)),
+            PrepareObjectLabel(objectIndex: 1, instanceIndex: 0, title: "Selected", center: SIMD3(50, 50, 10)),
+            PrepareObjectLabel(objectIndex: 2, instanceIndex: 0, title: "Offscreen", center: SIMD3(-1000, 50, 10)),
+            PrepareObjectLabel(objectIndex: 3, instanceIndex: 0, title: "Behind camera", center: SIMD3(75, 50, 2000))
+        ]
+        func visibleChips() -> [UILabel] {
+            view.subviews.compactMap { $0 as? PrepareLabelOverlay }.flatMap { overlay in
+                overlay.subviews.compactMap { $0 as? UILabel }.filter { !$0.isHidden }
+            }
+        }
+        for projection in [CameraProjection.perspective, .orthographic] {
+            coordinator.setProjection(projection, view: view)
+            view.setObjectLabels(labels, selection: 0, navigator: nil)
+            SCNTransaction.flush()
+            view.layoutIfNeeded()
+            let chips = visibleChips()
+            guard chips.compactMap(\.text) == ["Model (1)", "Model (2)"] else {
+                return fail("Prepare labels do not distinguish visible copies in \(projection)", #line)
+            }
+            let expected = view.projectPoint(SCNVector3(50, 10, -50))
+            guard abs(chips[0].center.x - CGFloat(expected.x)) < 2,
+                  abs(chips[0].center.y - CGFloat(expected.y)) < 2,
+                  let overlay = chips[0].superview,
+                  let hit = view.hitTest(chips[0].center, with: nil),
+                  !hit.isDescendant(of: overlay) else {
+                return fail("Prepare label projection or touch passthrough in \(projection)", #line)
+            }
+        }
+        view.setObjectLabels(labels, selection: 1, navigator: nil)
+        view.layoutIfNeeded()
+        guard visibleChips().compactMap(\.text) == ["Selected", "Model (2)"],
+              let before = visibleChips().first?.center else { return fail("Prepare label selection priority", #line) }
+        coordinator.cameraDrag(delta: CGPoint(x: 24, y: 20), view: view, mode: .pan)
+        SCNTransaction.flush()
+        view.layoutIfNeeded()
+        guard let after = visibleChips().first?.center, abs(after.x - before.x - 24) < 2,
+              abs(after.y - before.y - 20) < 2 else { return fail("Prepare labels follow camera pan", #line) }
+        view.setObjectLabels([], selection: -1, navigator: nil)
+        return visibleChips().isEmpty || fail("Prepare labels are removed when hidden", #line)
     }
 
     private static func prepareModesSmokeTest(fail: (String, Int) -> Bool) -> Bool {
@@ -1035,6 +1218,8 @@ struct PlateSceneView: UIViewRepresentable {
             model.isHidden = showGCode && !showShell
             model.opacity = showGCode ? 0.15 : 1
         }
+        (view as? PlateSCNView)?.setObjectLabels(showGCode ? [] : objectLabels,
+            selection: selectedObjectIndex, navigator: context.coordinator.navigationCube)
 
         // Paint overlay (support/seam/mmu/fuzzy facets)
         content.childNode(withName: "paintOverlay", recursively: false)?.removeFromParentNode()
@@ -1701,6 +1886,7 @@ struct PlateSceneView: UIViewRepresentable {
                 lens.zFar = max(lens.zFar, Double(distance * ratio) * 3)
             }
             controller.target = SCNVector3(nextTarget.x, nextTarget.y, nextTarget.z)
+            (view as? PlateSCNView)?.invalidateLabelProjection()
         }
 
         /// Match the visible span at the current target; changing projection
@@ -1725,6 +1911,7 @@ struct PlateSceneView: UIViewRepresentable {
                 lens.zFar = max(lens.zFar, Double(nextDistance) * 3)
             }
             lens.usesOrthographicProjection = orthographic
+            (view as? PlateSCNView)?.invalidateLabelProjection()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -1856,6 +2043,7 @@ struct PlateSceneView: UIViewRepresentable {
                 let next = target + shift
                 controller.target = SCNVector3(next.x, next.y, next.z)
             }
+            (view as? PlateSCNView)?.invalidateLabelProjection()
         }
 
         private func transformObject(_ gesture: UIPanGestureRecognizer, view: SCNView, parent: PlateSceneView) {
@@ -2185,6 +2373,7 @@ struct PlateSceneView: UIViewRepresentable {
             view.defaultCameraController.target = target
             cam.simdPosition = SIMD3(target.x, target.y, target.z) + preset.direction * dist
             cam.simdOrientation = preset.orientation
+            (view as? PlateSCNView)?.invalidateLabelProjection()
             updateNavigationCube()
         }
     }
