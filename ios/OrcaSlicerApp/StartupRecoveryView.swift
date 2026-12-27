@@ -11,7 +11,9 @@ struct StartupRecoveryView: View {
     var body: some View {
         Group {
             if let loadProfiles {
-                OrcaRootView(loadSystemProfiles: loadProfiles, documents: documents)
+                WorkspaceShortcutHost {
+                    OrcaRootView(loadSystemProfiles: loadProfiles, documents: documents)
+                }
             } else {
                 VStack(spacing: 20) {
                     Text(needsRecovery ? "Startup recovery" : "Starting OrcaSlicer")

@@ -482,8 +482,23 @@ struct OrcaRootView: View {
         .sheet(isPresented: $showShortcuts) {
             NavigationStack {
                 List {
+                    ForEach(WorkspaceShortcut.Scope.allCases, id: \.self) { scope in
+                        Section {
+                            ForEach(WorkspaceShortcut.defaults.filter { $0.scope == scope }, id: \.chord) { shortcut in
+                                if let action = workspaceActions.first(where: { $0.id == shortcut.actionID }) {
+                                    labeled(action.title, shortcut.chord.label)
+                                }
+                            }
+                        } header: {
+                            Text(shortcutSectionTitle(scope))
+                        }
+                    }
+                    Section {
+                        Text("Connect a hardware keyboard to use these shortcuts. Text editing, sheets, and system navigation keep their own keys.")
+                            .foregroundStyle(OrcaTheme.muted)
+                    }
                     Section("Prepare") {
-                        labeled("Speed Dial", "⌘K · tap the search icon")
+                        labeled("Speed Dial", "Tap the search icon")
                         labeled("Open", "Folder → Open model")
                         labeled("Slice", "Slice plate button")
                         labeled("Undo / Redo", "Header ↩ / ↪")
@@ -541,6 +556,12 @@ struct OrcaRootView: View {
 
     var body: some View {
         auxiliaryPresentations
+        .background {
+            WorkspaceShortcutRegistration(registration: shortcutRegistration)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
         .onAppear {
             if !OrcaEngine.wizardCompleted {
                 showWizard = true
@@ -693,16 +714,61 @@ struct OrcaRootView: View {
         selectCameraView(.home)
     }
 
+    private var workspaceActionBusy: Bool {
+        engine.sessionBusy || engine.presetsLoading || engine.sliceRunning || isSlicing
+    }
+
+    @MainActor
+    private func runWorkspaceAction(_ id: String) -> Bool {
+        guard !workspaceActionBusy,
+              let action = workspaceActions.first(where: { $0.id == id && $0.enabled }) else { return false }
+        action.run()
+        return true
+    }
+
     @MainActor
     private func runSpeedDialAction() {
         guard let id = pendingAction else { return }
         pendingAction = nil
-        guard !engine.sessionBusy, !engine.presetsLoading, !engine.sliceRunning, !isSlicing,
-              let action = workspaceActions.first(where: { $0.id == id && $0.enabled }) else {
+        if !runWorkspaceAction(id) {
             operationError = String(localized: "This action is no longer available.")
-            return
         }
-        action.run()
+    }
+
+    private var shortcutModalPresented: Bool {
+        editingModalPresented || showSceneBenchmark || showPublish3MF || showMMUPalette || showLayerJump ||
+            confirmPlateDeletion || confirmHostStart || obicoLogin != nil || printerOSLogin != nil ||
+            crealityPrintStartPlan != nil || recentUnavailable || operationError != nil ||
+            modelExportWarning != nil || !documents.errorMessage.isEmpty
+    }
+
+    private func shortcutSectionTitle(_ scope: WorkspaceShortcut.Scope) -> String {
+        switch scope {
+        case .workspace: String(localized: "Hardware keyboard")
+        case .canvas: String(localized: "Prepare and Preview")
+        case .prepare: String(localized: "Prepare keyboard shortcuts")
+        case .preview: String(localized: "Preview keyboard shortcuts")
+        }
+    }
+
+    private var shortcutRegistration: WorkspaceShortcutRegistrationData {
+        let stage: WorkspaceShortcutStage
+        switch mainTab {
+        case .prepare: stage = .prepare
+        case .preview: stage = .preview
+        case .device: stage = .device
+        }
+        let canCopy = engine.objectNames.indices.contains(engine.selectedObjectIndex)
+        let available = workspaceActions.filter { $0.enabled && ($0.id != "copy" || canCopy) }.map { ($0.id, $0.title) }
+        return WorkspaceShortcutRegistrationData(stage: stage,
+            active: scenePhase == .active && engine.startupFinished, modal: shortcutModalPresented,
+            busy: workspaceActionBusy || isJobBusy || processingDocument || documents.receiving > 0,
+            allowsPlainKeys: !isPaintGizmo && gizmoMode != .measure,
+            actions: Dictionary(uniqueKeysWithValues: available)) { id in
+                guard scenePhase == .active, engine.startupFinished, !shortcutModalPresented,
+                      !isJobBusy, !processingDocument, documents.receiving == 0 else { return }
+                _ = runWorkspaceAction(id)
+            }
     }
 
     private var workspaceActions: [WorkspaceAction] {
@@ -731,6 +797,8 @@ struct OrcaRootView: View {
         add("publish-3mf", String(localized: "Publish 3MF"), file, "publish embedded settings material export Files",
             enabled: engine.canPublish3MF) { showPublish3MF = true }
         add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
+        add("export-sliced", String(localized: "Export sliced file"), file,
+            enabled: engine.gcodeURL != nil && !engine.previewFromFile) { exportSlicedProject() }
         add("undo", String(localized: "Undo"), edit, enabled: engine.canUndo) { engine.undo(); status = engine.lastMessage }
         add("redo", String(localized: "Redo"), edit, enabled: engine.canRedo) { engine.redo(); status = engine.lastMessage }
         add("cut", String(localized: "Cut"), edit, "clipboard", enabled: model) { selectWorkspace(.prepare); editModelClipboard(.cut, target: transformTarget) }
@@ -759,6 +827,28 @@ struct OrcaRootView: View {
                 selectCameraView(angle)
             }
         }
+        add("camera.fitPlate", String(localized: "Fit plate"), view) { selectCameraView(.plate, fitting: .plate) }
+        add("view.labels", String(localized: "Object labels"), view) { showPrepareLabels.toggle() }
+        add("view.collisionVolumes", String(localized: "Collision volumes"), view) { showCollisionVolumes.toggle() }
+        add("view.wireframe", String(localized: "Wireframe"), view) { showPrepareWireframe.toggle() }
+        add("preview.source", String(localized: "G-code source"), view, enabled: engine.previewSource != nil) {
+            selectWorkspace(.preview)
+            let show = !showPreviewControls || !showGCodeSource
+            showPreviewControls = show
+            showGCodeSource = show
+        }
+        add("preview.singleLayer", String(localized: "Single layer"), view, enabled: !engine.previewLayerHeights.isEmpty) {
+            selectWorkspace(.preview)
+            engine.changePreviewLayers { $0.showOne(!$0.isolated) }
+        }
+        add("preview.beltRaw", String(localized: "Show raw G-code (belt only)"), view,
+            enabled: engine.gcodeGeometry?.beltFrame != nil) {
+            selectWorkspace(.preview)
+            engine.previewShowsRawBelt.toggle()
+        }
+        add("preview.jumpToLayer", String(localized: "Jump to layer"), view, enabled: mainTab == .preview && !engine.previewLayerHeights.isEmpty) {
+            presentLayerJump()
+        }
         add("layout", String(localized: "Reset window layout"), view, "sidebar navigator home") { resetWorkspaceLayout() }
         add("settings", String(localized: "Print settings"), settings, "process printer filament global") { showProcess = true }
         add("object", String(localized: "Object settings"), settings, "overrides", enabled: selected) { showObjectSettings = true }
@@ -766,6 +856,7 @@ struct OrcaRootView: View {
         add("calibration", String(localized: "Calibration"), settings, "temperature flow") { showCalibration = true }
         add("wizard", String(localized: "Setup wizard"), settings, "printers") { showWizard = true }
         add("preferences", String(localized: "Preferences"), settings) { showPreferences = true }
+        add("speed-dial", String(localized: "Speed Dial"), String(localized: "Workspace")) { showSpeedDial = true }
         add("shortcuts", String(localized: "Keyboard shortcuts"), String(localized: "Help")) { showShortcuts = true }
         add("diagnostics", String(localized: "Open Network Test"), String(localized: "Help"), "printer VPN route") { networkHelp = .networkTest }
         add("troubleshoot", String(localized: "Troubleshoot Center"), String(localized: "Help"), "support report") { networkHelp = .troubleshoot }
@@ -794,7 +885,6 @@ struct OrcaRootView: View {
                 .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("k", modifiers: .command)
             .accessibilityLabel("Open Speed Dial")
             .accessibilityIdentifier("speed-dial")
             Spacer(minLength: 8)
@@ -4878,13 +4968,17 @@ struct OrcaRootView: View {
         })
     }
 
+    private func presentLayerJump() {
+        layerJumpText = ""
+        showLayerJump = true
+    }
+
     private var previewLayerBar: some View {
         VStack(spacing: 2) {
             HStack {
                 Button {
                     engine.pauseToolheadPlayback()
-                    layerJumpText = ""
-                    showLayerJump = true
+                    presentLayerJump()
                 } label: {
                     Label("Layer \(upperPreviewLayer + 1) / \(engine.previewLayerHeights.count)", systemImage: "number")
                 }

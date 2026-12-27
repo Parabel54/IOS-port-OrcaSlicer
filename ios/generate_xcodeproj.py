@@ -46,7 +46,7 @@ def uid(key):
 IDs = {k: uid(k) for k in [
     "project", "target", "sources", "resources", "frameworks", "product",
     "swift_app", "swift_engine", "swift_preview_data", "swift_toolpath_obj", "swift_measure", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
-    "swift_creality_print", "swift_elegoo_link", "swift_network_diagnostics", "swift_desktop_help", "swift_scene_benchmark", "swift_publish_3mf", "swift_printer_setup", "desktop_tips", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
+    "swift_creality_print", "swift_elegoo_link", "swift_network_diagnostics", "swift_desktop_help", "swift_scene_benchmark", "swift_workspace_shortcuts", "swift_publish_3mf", "swift_printer_setup", "desktop_tips", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
     "config_list_proj", "config_list_tgt",
     "debug_proj", "release_proj", "debug_tgt", "release_tgt",
     "group_main", "group_app", "group_products",
@@ -279,6 +279,7 @@ pbx = f'''// !$*UTF8*$!
 		{IDs["swift_network_diagnostics"]} /* NetworkDiagnostics.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */; }};
 		{IDs["swift_desktop_help"]} /* DesktopHelp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */; }};
 		{IDs["swift_scene_benchmark"]} /* SceneBenchmark.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F47C0109012A574694C95417 /* SceneBenchmark.swift */; }};
+		{IDs["swift_workspace_shortcuts"]} /* WorkspaceShortcuts.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 604E2952F4BE5A6790A1DAC8 /* WorkspaceShortcuts.swift */; }};
 		{IDs["swift_publish_3mf"]} /* Publish3MF.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 6DB69B926C66558689D926A4 /* Publish3MF.swift */; }};
 		{IDs["swift_printer_setup"]} /* PrinterSetup.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 9944E2BAB6215C35B245D270 /* PrinterSetup.swift */; }};
 		{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; }};
@@ -322,6 +323,7 @@ pbx = f'''// !$*UTF8*$!
 		2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnostics.swift; sourceTree = "<group>"; }};
 		AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopHelp.swift; sourceTree = "<group>"; }};
 		F47C0109012A574694C95417 /* SceneBenchmark.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneBenchmark.swift; sourceTree = "<group>"; }};
+		604E2952F4BE5A6790A1DAC8 /* WorkspaceShortcuts.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceShortcuts.swift; sourceTree = "<group>"; }};
 		6DB69B926C66558689D926A4 /* Publish3MF.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Publish3MF.swift; sourceTree = "<group>"; }};
 		9944E2BAB6215C35B245D270 /* PrinterSetup.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterSetup.swift; sourceTree = "<group>"; }};
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; }};
@@ -369,6 +371,7 @@ pbx = f'''// !$*UTF8*$!
 				2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */,
 				AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */,
 				F47C0109012A574694C95417 /* SceneBenchmark.swift */,
+				604E2952F4BE5A6790A1DAC8 /* WorkspaceShortcuts.swift */,
 				6DB69B926C66558689D926A4 /* Publish3MF.swift */,
 				9944E2BAB6215C35B245D270 /* PrinterSetup.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
@@ -498,6 +501,7 @@ pbx = f'''// !$*UTF8*$!
 				{IDs["swift_network_diagnostics"]} /* NetworkDiagnostics.swift in Sources */,
 				{IDs["swift_desktop_help"]} /* DesktopHelp.swift in Sources */,
 				{IDs["swift_scene_benchmark"]} /* SceneBenchmark.swift in Sources */,
+				{IDs["swift_workspace_shortcuts"]} /* WorkspaceShortcuts.swift in Sources */,
 				{IDs["swift_publish_3mf"]} /* Publish3MF.swift in Sources */,
 				{IDs["swift_printer_setup"]} /* PrinterSetup.swift in Sources */,
 				{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */,

@@ -20,6 +20,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/ToolpathOBJExport.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \
+  "$ROOT/ios/OrcaSlicerApp/WorkspaceShortcuts.swift" \
   "$ROOT/ios/OrcaSlicerApp/SceneBenchmark.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
@@ -89,6 +90,11 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/Publish3MF.swift" \
   "$ROOT/ios/tests/publish_3mf_smoke.swift" -o "$TEST_DIR/publish-3mf"
 "$TEST_DIR/publish-3mf"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/WorkspaceShortcuts.swift" \
+  "$ROOT/ios/tests/workspace_shortcuts_smoke.swift" -o "$TEST_DIR/workspace-shortcuts"
+"$TEST_DIR/workspace-shortcuts"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \
