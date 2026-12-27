@@ -104,6 +104,17 @@ struct FlashforgeTCPSmoke {
         do { _ = try await changed.upload(source: source, klipper: false); preconditionFailure("Truncated source accepted") }
         catch FlashforgeTCPError.fileChanged { precondition(shrinkTransfer.closed && shrinking.opened == 2) }
 
+        enum ReviewChanged: Error { case route }
+        let reviewedControl = FixtureChannel(["ok\n", "ok\n", "ok\n", "ok\n"])
+        let reviewed = FixtureConnections([reviewedControl])
+        let reviewedClient = try FlashforgeTCPClient(address: "printer.local", makeChannel: { reviewed.next() })
+        do {
+            _ = try await reviewedClient.upload(source: source, klipper: false, beforeUpload: { throw ReviewChanged.route })
+            preconditionFailure("Unconfirmed TCP upload started")
+        } catch ReviewChanged.route {
+            precondition(reviewedControl.closed && reviewed.opened == 1)
+        }
+
         let cancelChannel = FixtureChannel(["ok\n"])
         cancelChannel.beforeWrite = { _ in withUnsafeCurrentTask { $0?.cancel() } }
         let canceled = try FlashforgeTCPClient(address: "printer.local", makeChannel: { cancelChannel })

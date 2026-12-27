@@ -208,6 +208,7 @@ struct PrinterConnectionsSmoke {
         try await testDuet(address: remoteDuet.connectionAddress, password: duetKey)
         try await testRepetier(address: remoteRepetier.connectionAddress, apiKey: remoteRepetierKey)
         try await testPrintHostTransfers()
+        try await testSlicedPlateUploads()
         try await testPrusaLink(address: remotePrusa.connectionAddress, options: restoredOptions)
         try await testPrusaConnect()
         try await testAstroBox(address: savedAstro.connectionAddress, key: persistedAstroKey)
@@ -536,6 +537,91 @@ struct PrinterConnectionsSmoke {
             precondition(contents.contains("name=\"file\"; filename=\"\(source.lastPathComponent)\""))
         }
         print("PASS: failed transfers never start a prior file, and explicit starts address only the current upload")
+    }
+
+    @MainActor
+    static func testSlicedPlateUploads() async throws {
+        typealias Batch = SlicedPlateUploadBatch
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrinterFixtureProtocol.self]
+        let session = PrinterHostHTTP.makeSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            PrinterFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let items = try [0, 2, 4, 5].map { id in
+            let source = dir.appendingPathComponent("plate_\(id + 1).gcode")
+            try Data("; Plate \(id + 1)\nG90\n".utf8).write(to: source)
+            return try Batch.Item(id: id, source: source, printerModel: "Flashforge AD5X", gcodeFlavor: "klipper")
+        }
+        let selection: Set<Int> = [0, 4, 5]
+        let endpoint = URL(string: "https://batch-fixture.test/gateway")!
+        for (api, path) in [(PrinterFileTransfer.API.moonraker, "/gateway/server/files/upload"),
+                            (.octoPrint, "/gateway/api/files/local")] {
+            let client = PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: "batch-key", session: session)
+            let form = try client.prepareUpload(source: items[0].source, start: false)
+            defer { try? FileManager.default.removeItem(at: form.url) }
+            let multipart = try String(contentsOf: form.url, encoding: .utf8)
+            precondition(multipart.contains("name=\"print\"\r\n\r\nfalse\r\n"))
+            precondition(multipart.contains("filename=\"plate_1.gcode\""))
+
+            var requests = 0
+            PrinterFixtureProtocol.handler = { request in
+                precondition(request.url?.host == "batch-fixture.test" && request.url?.path == path)
+                precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField: "X-Api-Key") == "batch-key")
+                requests += 1
+                if requests == 2 { return (503, "") }
+                let remote = "received_\(requests).gcode"
+                return api == .moonraker
+                    ? (201, #"{"result":{"item":{"path":"\#(remote)","root":"gcodes"}}}"#)
+                    : (201, #"{"files":{"local":{"path":"\#(remote)"}}}"#)
+            }
+
+            var outcomes: [Int: Batch.Outcome] = [:]
+            var attempted: [Int] = []
+            let upload: (Batch.Item, Batch.Validation) async throws -> String = { item, validate in
+                attempted.append(item.id)
+                return try await client.send(source: item.source, start: false, beforeUpload: validate)
+            }
+            func report(_ item: Batch.Item, _ outcome: Batch.Outcome) {
+                outcomes[item.id] = outcome
+            }
+
+            let first = Batch.pending(items, selected: selection, outcomes: outcomes)
+            let completed = await Batch.run(first, isCurrent: { true }, upload: upload, report: report)
+            precondition(completed && attempted == [0, 4, 5] && requests == 3)
+            precondition(outcomes[0] == .uploaded("received_1.gcode") && outcomes[5] == .uploaded("received_3.gcode"))
+            guard case .failed? = outcomes[4] else { preconditionFailure("Missing failure for plate 5") }
+            let retry = Batch.pending(items, selected: selection, outcomes: outcomes)
+            let retried = await Batch.run(retry, isCurrent: { true }, upload: upload, report: report)
+            precondition(retried && attempted == [0, 4, 5, 4] && requests == 4)
+            precondition(outcomes[4] == .uploaded("received_4.gcode"))
+            precondition(Batch.pending(items, selected: selection, outcomes: outcomes).isEmpty)
+
+            var current = true
+            let stopped = await Batch.run(first, isCurrent: { current }, upload: upload) { item, outcome in
+                report(item, outcome)
+                current = false
+            }
+            precondition(!stopped && requests == 5 && attempted == [0, 4, 5, 4, 0])
+            current = true
+            let blocked = await Batch.run(first, isCurrent: { current }, upload: { item, validate in
+                current = false
+                return try await client.send(source: item.source, start: false, beforeUpload: validate)
+            }, report: { _, _ in preconditionFailure("A changed route must prevent the staged request") })
+            precondition(!blocked && requests == 5)
+        }
+
+        try Data("; File modified after review\nG90\n".utf8).write(to: items[0].source, options: .atomic)
+        let stale = await Batch.run(items, isCurrent: { true }, upload: { _, _ in
+            preconditionFailure("The reviewed file was replaced")
+        }, report: { _, _ in preconditionFailure("No request was sent") })
+        precondition(!stale)
+        print("PASS: sliced-plate selection, upload-only multipart, ordered results, retry, route changes and replaced files")
     }
 
     static func testPrusaLink(address: String, options: PrusaLinkConnectionOptions) async throws {

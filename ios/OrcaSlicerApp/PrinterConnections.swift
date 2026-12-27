@@ -1231,6 +1231,69 @@ enum PrinterFileTransferError: LocalizedError {
     }
 }
 
+enum SlicedPlateUploadBatch {
+    struct Item: Identifiable {
+        let id: Int
+        let source: URL
+        let printerModel: String
+        let gcodeFlavor: String
+        private let version: PrinterHostHTTP.FileVersion
+
+        init(id: Int, source: URL, printerModel: String, gcodeFlavor: String) throws {
+            self.id = id
+            self.source = source
+            self.printerModel = printerModel
+            self.gcodeFlavor = gcodeFlavor
+            version = try PrinterHostHTTP.FileVersion(source)
+        }
+
+        var isUnchanged: Bool { (try? PrinterHostHTTP.FileVersion(source)) == version }
+        var size: Int { version.size }
+    }
+
+    enum Outcome: Equatable {
+        case uploaded(String)
+        case failed(String)
+
+        var succeeded: Bool {
+            if case .uploaded = self { return true }
+            return false
+        }
+    }
+
+    typealias Validation = @MainActor () throws -> Void
+    private struct StaleReview: Error {}
+
+    static func pending(_ items: [Item], selected: Set<Int>, outcomes: [Int: Outcome]) -> [Item] {
+        items.filter { selected.contains($0.id) && outcomes[$0.id]?.succeeded != true }
+    }
+
+    /// Returns false when the reviewed source or destination changed and a new review is required.
+    @MainActor
+    static func run(_ items: [Item], isCurrent: @escaping () -> Bool,
+                    upload: (Item, Validation) async throws -> String,
+                    report: (Item, Outcome) -> Void) async -> Bool {
+        guard items.allSatisfy(\.isUnchanged) else { return false }
+        for item in items {
+            let validate: Validation = {
+                try Task.checkCancellation()
+                guard isCurrent(), item.isUnchanged else { throw StaleReview() }
+            }
+            do {
+                try validate()
+                let filename = try await upload(item, validate)
+                report(item, .uploaded(filename))
+            } catch is StaleReview {
+                return false
+            } catch {
+                report(item, .failed(error.localizedDescription))
+                if Task.isCancelled { return false }
+            }
+        }
+        return isCurrent()
+    }
+}
+
 struct PrinterFileTransfer {
     enum API { case moonraker, octoPrint }
 
@@ -1251,12 +1314,13 @@ struct PrinterFileTransfer {
         return try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: fields)
     }
 
-    func send(source: URL, start: Bool) async throws -> String {
+    func send(source: URL, start: Bool, beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
         let upload = try prepareUpload(source: source, start: start)
         defer { try? FileManager.default.removeItem(at: upload.url) }
         let uploadPath = api == .moonraker ? "server/files/upload" : "api/files/local"
         var request = post(uploadPath, timeout: 120)
         request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        try await beforeUpload()
         let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: upload.url)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 

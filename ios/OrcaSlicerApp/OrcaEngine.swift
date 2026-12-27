@@ -3439,6 +3439,8 @@ final class OrcaEngine: ObservableObject {
         let url: URL
         let totals: PlateTotals
         let layers: Int
+        let printerModel: String
+        let gcodeFlavor: String
         #if ORCA_LINKED
         let record: PlateExportRecord?
         #endif
@@ -3686,7 +3688,13 @@ final class OrcaEngine: ObservableObject {
         }
         let totals = PlateTotals(seconds: Double(seconds), meters: meters, grams: grams, cost: cost)
         let record = slicingPlate == nil ? nil : PlateExportRecord(s, index: index)
-        return SlicedPlate(id: index, url: out, totals: totals, layers: Int(layers), record: record)
+        func option(_ key: String) -> String {
+            key.withCString { name in
+                NativeOptionReader.read { buffer, count in orca_session_get_option(s, name, buffer, count) } ?? ""
+            }
+        }
+        return SlicedPlate(id: index, url: out, totals: totals, layers: Int(layers),
+                           printerModel: option("printer_model"), gcodeFlavor: option("gcode_flavor"), record: record)
     }
     #endif
 

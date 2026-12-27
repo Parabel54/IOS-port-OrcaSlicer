@@ -111,6 +111,7 @@ struct OrcaRootView: View {
     @State private var moveZ = "0"
     @State private var rotateAmount = "45"
     @State private var showPreviewControls = false
+    @State private var slicedPlateUploadReview: SlicedPlateUploadReview?
     @State private var exportingPreviewToolpaths = false
     @State private var sidebarVisible = true
     @State private var showCalibration = false
@@ -407,6 +408,12 @@ struct OrcaRootView: View {
         }
         .sheet(isPresented: $showMeasurements) {
             SelectionMeasurementsPanel(engine: engine)
+        }
+        .sheet(item: $slicedPlateUploadReview) { review in
+            SlicedPlateUploadSheet(review: review,
+                isCurrent: { isSlicedPlateUploadCurrent(review) },
+                upload: { item, validate in try await uploadSlicedPlate(item, to: review.route, validate: validate) },
+                setBusy: { isJobBusy = $0 })
         }
         .sheet(item: $obicoLogin) { login in
             ObicoLoginSheet(login: login) { result in
@@ -1555,6 +1562,10 @@ struct OrcaRootView: View {
                     .buttonStyle(.plain)
                 }
 
+                if supportsSlicedPlateUpload && !engine.slicedPlates.isEmpty {
+                    slicedPlateUploadButton
+                }
+
                 // Start / status / cancel
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Job")
@@ -1952,6 +1963,91 @@ struct OrcaRootView: View {
         case .prusalink: await connectPrusaLink()
         case .prusaConnect: await connectPrusaConnect()
         }
+    }
+
+    private var supportsSlicedPlateUpload: Bool {
+        [.moonraker, .octoprint, .flashforge, .flashforgeTCP].contains(hostType)
+    }
+
+    private var slicedPlateUploadRoute: SlicedPlateUploadRoute? {
+        switch hostType {
+        case .moonraker, .octoprint:
+            guard let endpoint = printerBaseURL() else { return nil }
+            return .http(hostType, endpoint, octoApiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .flashforge:
+            guard let client = try? flashforgeClient() else { return nil }
+            return .flashforge(client.baseURL, client.serial, client.code,
+                               leveling: flashforgeLeveling, useStation: flashforgeUseStation, toolSlots: flashforgeToolSlots)
+        case .flashforgeTCP:
+            guard let endpoint = PrinterConnection.validatedTCPURL(printerHost) else { return nil }
+            return .flashforgeTCP(endpoint)
+        default:
+            return nil
+        }
+    }
+
+    private var slicedPlateUploadButton: some View {
+        Button {
+            guard let route = slicedPlateUploadRoute, !engine.slicedPlates.isEmpty else { return }
+            do {
+                let items = try engine.slicedPlates.map { plate in
+                    try SlicedPlateUploadBatch.Item(id: plate.id, source: plate.url,
+                                                    printerModel: plate.printerModel, gcodeFlavor: plate.gcodeFlavor)
+                }
+                slicedPlateUploadReview = SlicedPlateUploadReview(route: route, items: items)
+            } catch {
+                operationError = String(localized: "A sliced plate file is unavailable. Slice all plates again before sending.")
+            }
+        } label: {
+            Label("Send sliced plates…", systemImage: "paperplane")
+        }
+        .disabled(slicedPlateUploadRoute == nil || isConnecting || isJobBusy || isSlicing)
+        .accessibilityIdentifier("send-sliced-plates")
+    }
+
+    private func isSlicedPlateUploadCurrent(_ review: SlicedPlateUploadReview) -> Bool {
+        !isConnecting && !isSlicing && slicedPlateUploadRoute == review.route &&
+            engine.slicedPlates.map(\.url) == review.items.map(\.source)
+    }
+
+    private func uploadSlicedPlate(_ item: SlicedPlateUploadBatch.Item, to route: SlicedPlateUploadRoute,
+                                  validate: SlicedPlateUploadBatch.Validation) async throws -> String {
+        let filename: String
+        switch route {
+        case let .http(host, endpoint, key):
+            let api: PrinterFileTransfer.API = host == .moonraker ? .moonraker : .octoPrint
+            filename = try await PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: key)
+                .send(source: item.source, start: false, beforeUpload: validate)
+        case let .flashforge(endpoint, serial, code, leveling, useStation, toolSlots):
+            guard FlashforgeClient.profileMatches(printerModel: item.printerModel) else {
+                throw SlicedPlateUploadError.flashforgeProfile
+            }
+            let client = try FlashforgeClient(address: endpoint.absoluteString, serial: serial, code: code)
+            let current = try await client.detail()
+            try validate()
+            guard FlashforgeClient.profileMatches(printerModel: item.printerModel, modelID: current.modelID) else {
+                throw SlicedPlateUploadError.flashforgeProfile
+            }
+            if useStation && !current.hasMaterialStation { throw FlashforgeError.materialMapping }
+            let upload = try await Task.detached(priority: .userInitiated) {
+                try client.prepareUpload(source: item.source, leveling: leveling, useStation: useStation,
+                                         slots: current.slots, toolSlots: toolSlots)
+            }.value
+            defer { try? FileManager.default.removeItem(at: upload.body) }
+            try validate()
+            invalidateFlashforgeUpload()
+            filename = try await client.upload(upload).filename
+        case .flashforgeTCP(let endpoint):
+            guard FlashforgeClient.profileMatches(printerModel: item.printerModel) else {
+                throw SlicedPlateUploadError.flashforgeProfile
+            }
+            let client = try FlashforgeTCPClient(address: endpoint.absoluteString)
+            let klipper = item.gcodeFlavor.lowercased() == "klipper"
+            invalidateFlashforgeUpload()
+            filename = try await client.upload(source: item.source, klipper: klipper, beforeUpload: validate).filename
+        }
+        engine.recordHostJob(host: route.endpoint.absoluteString, file: filename, hostType: route.host.rawValue)
+        return filename
     }
 
     private func uploadGCodeToHost() async {
@@ -5599,6 +5695,9 @@ struct OrcaRootView: View {
                     Label("Export all sliced plates (.gcode.3mf)", systemImage: "shippingbox")
                 }
                 .accessibilityIdentifier("export-all-sliced-plates")
+                if supportsSlicedPlateUpload {
+                    slicedPlateUploadButton
+                }
                 ShareLink(items: engine.slicedPlates.map(\.url)) {
                     Label("Export all G-code files", systemImage: "square.and.arrow.up.on.square")
                 }
@@ -6596,7 +6695,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {
@@ -6839,6 +6938,161 @@ private struct WorkspaceAction: Identifiable {
         let text = [title, section, keywords].joined(separator: " ")
         return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
             text.localizedStandardContains(String($0))
+        }
+    }
+}
+
+private enum SlicedPlateUploadRoute: Equatable {
+    case http(OrcaRootView.PrinterHostType, URL, String)
+    case flashforge(URL, String, String, leveling: Bool, useStation: Bool, toolSlots: [Int])
+    case flashforgeTCP(URL)
+
+    var host: OrcaRootView.PrinterHostType {
+        switch self {
+        case .http(let host, _, _): return host
+        case .flashforge: return .flashforge
+        case .flashforgeTCP: return .flashforgeTCP
+        }
+    }
+
+    var endpoint: URL {
+        switch self {
+        case .http(_, let endpoint, _), .flashforge(let endpoint, _, _, _, _, _), .flashforgeTCP(let endpoint):
+            return endpoint
+        }
+    }
+}
+
+private enum SlicedPlateUploadError: LocalizedError {
+    case flashforgeProfile
+
+    var errorDescription: String? {
+        String(localized: "This plate needs a slicing profile that matches the Flashforge printer.")
+    }
+}
+
+private struct SlicedPlateUploadReview: Identifiable {
+    let id = UUID()
+    let route: SlicedPlateUploadRoute
+    let items: [SlicedPlateUploadBatch.Item]
+}
+
+@MainActor
+private struct SlicedPlateUploadSheet: View {
+    typealias Batch = SlicedPlateUploadBatch
+    let review: SlicedPlateUploadReview
+    let isCurrent: () -> Bool
+    let upload: (Batch.Item, Batch.Validation) async throws -> String
+    let setBusy: (Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: Set<Int>
+    @State private var outcomes: [Int: Batch.Outcome] = [:]
+    @State private var sending: Task<Void, Never>?
+    @State private var reviewExpired = false
+
+    init(review: SlicedPlateUploadReview, isCurrent: @escaping () -> Bool,
+         upload: @escaping (Batch.Item, Batch.Validation) async throws -> String,
+         setBusy: @escaping (Bool) -> Void) {
+        self.review = review
+        self.isCurrent = isCurrent
+        self.upload = upload
+        self.setBusy = setBusy
+        _selection = State(initialValue: Set(review.items.map(\.id)))
+    }
+
+    private var pending: [Batch.Item] {
+        Batch.pending(review.items, selected: selection, outcomes: outcomes)
+    }
+
+    private var uploaded: Int { outcomes.values.filter(\.succeeded).count }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(review.route.host.rawValue)
+                    Text(review.route.endpoint.absoluteString)
+                        .font(.footnote.monospaced())
+                    Text("Uploads G-code files only. Start prints from the printer.")
+                        .font(.footnote)
+                } header: {
+                    Text("Destination")
+                }
+                Section {
+                    ForEach(review.items) { item in
+                        Toggle(isOn: Binding(get: { selection.contains(item.id) }, set: { selected in
+                            if selected { selection.insert(item.id) } else { selection.remove(item.id) }
+                        })) {
+                            itemLabel(item)
+                        }
+                        .disabled(sending != nil || outcomes[item.id]?.succeeded == true)
+                    }
+                } header: {
+                    Text("Plates")
+                }
+                Section {
+                    if reviewExpired || !isCurrent() {
+                        Text("The sliced files or destination changed. Close this review and send a new batch.")
+                            .foregroundStyle(.secondary)
+                    } else if sending != nil {
+                        ProgressView("Uploading selected files…")
+                    } else if !pending.isEmpty {
+                        Button(outcomes.isEmpty ? "Upload selected files" : "Retry remaining files") {
+                            sendPending()
+                        }
+                        .accessibilityIdentifier("confirm-sliced-plate-upload")
+                    }
+                    Text("\(selection.count) selected · \(uploaded) uploaded")
+                        .font(.footnote.monospacedDigit())
+                    if outcomes.values.contains(where: { !$0.succeeded }) && sending == nil {
+                        Text("Check the printer’s files before retrying an upload that failed.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Send sliced plates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(sending != nil)
+                }
+            }
+        }
+        .interactiveDismissDisabled(sending != nil)
+        .onDisappear { sending?.cancel() }
+    }
+
+    private func itemLabel(_ item: Batch.Item) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Plate \(item.id + 1)")
+            Text(item.source.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            switch outcomes[item.id] {
+            case .uploaded(let filename):
+                Text("Uploaded \(filename)").foregroundStyle(.green)
+            case .failed(let message):
+                Text("Upload failed. \(message)").foregroundStyle(.red)
+            case nil:
+                Text(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+    }
+
+    private func sendPending() {
+        let items = pending
+        guard sending == nil, !reviewExpired, !items.isEmpty else { return }
+        setBusy(true)
+        sending = Task { @MainActor in
+            defer {
+                setBusy(false)
+                sending = nil
+            }
+            reviewExpired = await Batch.run(items, isCurrent: isCurrent, upload: upload) { item, outcome in
+                outcomes[item.id] = outcome
+            } == false
         }
     }
 }

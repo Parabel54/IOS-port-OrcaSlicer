@@ -82,7 +82,7 @@ Desktop `MainFrame` offers Slice all and Slice plate. In Prepare, Slice plate pr
 | `export_gcode` | Preview shares the current G-code file. The session exports it using the native slicer and configured supported post-processing hooks. |
 | `send_gcode` | Device uses `uploadGCodeToHost` and `startHostPrint` for the selected address and protocol. The desktop host queue dialog workflow is missing. |
 | `send_to_printer` | Mobile Device has individual host upload actions. The desktop vendor Send dialog and its printer-managed workflow are missing. |
-| `send_to_printer_all` | Missing bulk send across plates. |
+| `send_to_printer_all` | After Slice all, Preview → Sliced plates and Device open an upload-only review for Moonraker, OctoPrint and Flashforge HTTP or TCP. Choose plate files, confirm the destination, and retry individual failed transfers without repeating successful ones. This sends G-code files separately. The desktop Bambu Send dialog, vendor multi-plate archive dispatch and other mobile host protocols remain open. |
 | `print_multi_machine` | Missing vendor fleet dispatch. |
 
 ## Gizmos

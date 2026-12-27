@@ -80,7 +80,8 @@ struct FlashforgeTCPClient {
         return device + (try await console.command("~M119"))
     }
 
-    func upload(source: URL, klipper: Bool) async throws -> FlashforgeTCPUploadedJob {
+    func upload(source: URL, klipper: Bool,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> FlashforgeTCPUploadedJob {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         let size = try input.seekToEnd()
@@ -88,6 +89,7 @@ struct FlashforgeTCPClient {
         try input.seek(toOffset: 0)
         let filename = FlashforgeClient.uploadFilename(for: source)
         _ = try await connect(klipper: klipper)
+        try await beforeUpload()
         let transfer = FlashforgeTCPConsole(makeChannel())
         do {
             defer { transfer.channel.close() }
