@@ -948,9 +948,14 @@ struct PlateSceneView: UIViewRepresentable {
               geometry.elements.first?.primitiveCount == 3,
               node.categoryBitMask & Coordinator.selectableCategories == 0,
               target.normals == [first, first, second] else { return false }
-        let hits = content.hitTestWithSegment(from: SCNVector3(2, 3, 10), to: SCNVector3(2, 3, 0),
-            options: [.categoryBitMask: node.categoryBitMask, .backFaceCulling: false,
-                      .searchMode: SCNHitTestSearchMode.all.rawValue])
+        // SCNNode's segment query takes String keys. SCNSceneRenderer's
+        // screen-space query takes SCNHitTestOption keys directly.
+        let options: [String: Any] = [
+            SCNHitTestOption.categoryBitMask.rawValue: node.categoryBitMask,
+            SCNHitTestOption.backFaceCulling.rawValue: false,
+            SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.all.rawValue
+        ]
+        let hits = content.hitTestWithSegment(from: SCNVector3(2, 3, 10), to: SCNVector3(2, 3, 0), options: options)
         guard let nearest = hits.max(by: { $0.worldCoordinates.z < $1.worldCoordinates.z }),
               nearest.node === node, nearest.faceIndex == 2 else { return false }
         coordinator.updateLayFaces(in: content, preview: target, partColor: .white)
