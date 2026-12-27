@@ -1378,43 +1378,9 @@ final class OrcaEngine: ObservableObject {
             objectMeshes = []
             return
         }
-        // Combined mesh (framing + single-object fallback)
-        var posPtr: UnsafeMutablePointer<Float>?
-        var idxPtr: UnsafeMutablePointer<UInt32>?
-        var vcount: Int = 0
-        var icount: Int = 0
-        let rc = orca_session_export_mesh(s, &posPtr, &vcount, &idxPtr, &icount)
-        defer {
-            if let p = posPtr { orca_free(p) }
-            if let i = idxPtr { orca_free(i) }
-        }
-        guard rc == 0, let positionData = posPtr, let indexData = idxPtr, vcount > 0, icount > 0 else {
-            mesh = nil
-            objectMeshes = []
-            return
-        }
-        let positions = Array(UnsafeBufferPointer(start: positionData, count: vcount * 3))
-        let indices = Array(UnsafeBufferPointer(start: indexData, count: icount))
-        orca_free(posPtr); posPtr = nil
-        orca_free(idxPtr); idxPtr = nil
-        var bmin = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-        var bmax = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-        for i in 0..<vcount {
-            let p = SIMD3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
-            bmin = min(bmin, p)
-            bmax = max(bmax, p)
-        }
-        mesh = MeshGeometry(positions: positions, indices: indices, min: bmin, max: bmax)
-
-        // Per-object meshes so the user can tap/select on the plate
+        // SceneKit draws per-object geometry. Avoid a second combined
+        // export of every vertex and triangle just to frame the camera.
         let n = Int(orca_session_object_count(s))
-        if n == 1, let mesh {
-            // Model::mesh() is this same object's world-space mesh. Swift's
-            // immutable array storage can serve framing and selection together.
-            objectMeshes = [mesh]
-            refreshObjectFilamentColors()
-            return
-        }
         var per: [MeshGeometry] = []
         per.reserveCapacity(max(n, 0))
         for oi in 0..<n {
@@ -1442,6 +1408,18 @@ final class OrcaEngine: ObservableObject {
             per.append(MeshGeometry(positions: pos, indices: ind, min: omin, max: omax))
         }
         objectMeshes = per
+        if per.count == 1 {
+            mesh = per[0].vertexCount > 0 ? per[0] : nil
+        } else if let first = per.first(where: { $0.vertexCount > 0 }) {
+            var low = first.min, high = first.max
+            for part in per where part.vertexCount > 0 {
+                low = min(low, part.min)
+                high = max(high, part.max)
+            }
+            mesh = MeshGeometry(positions: [], indices: [], min: low, max: high)
+        } else {
+            mesh = nil
+        }
         refreshObjectFilamentColors()
         #endif
     }

@@ -1090,6 +1090,79 @@ int orca_session_model_bounds(
     }
 }
 
+// Write the final world-space buffers directly. Building Model::mesh() first
+// makes several full-size temporary meshes for the same part and its copies.
+static int export_render_buffers(orca_session_t *s, int object_index, float **out_positions,
+                                 size_t *out_vertex_count, uint32_t **out_indices, size_t *out_index_count)
+{
+    const bool all = object_index < 0;
+    const size_t first = all ? 0 : size_t(object_index);
+    const size_t last = all ? s->model.objects.size() : first + 1;
+    const auto for_each_part = [&](const auto &visit) {
+        for (size_t i = first; i < last; ++i) {
+            const auto *object = s->model.objects[i];
+            if (!object) continue;
+            for (const auto *instance : object->instances) {
+                if (!instance) continue;
+                for (const auto *volume : object->volumes)
+                    if (volume && volume->is_model_part())
+                        visit(*volume, *instance);
+            }
+        }
+    };
+    size_t vertices = 0, indices = 0;
+    for_each_part([&](const ModelVolume &part, const ModelInstance &) {
+        const auto &mesh = part.mesh().its;
+        if (mesh.vertices.size() > std::numeric_limits<uint32_t>::max() - vertices ||
+            mesh.indices.size() > (std::numeric_limits<size_t>::max() / sizeof(uint32_t) - indices) / 3)
+            throw std::length_error("mesh exceeds viewport index capacity");
+        vertices += mesh.vertices.size();
+        indices += mesh.indices.size() * 3;
+    });
+    if (!vertices || !indices) {
+        s->set_error("Mesh empty");
+        return all ? -3 : -4;
+    }
+    if (vertices > std::numeric_limits<size_t>::max() / (3 * sizeof(float)))
+        throw std::length_error("mesh exceeds viewport vertex capacity");
+    std::unique_ptr<float[], decltype(&std::free)> pos(
+        static_cast<float *>(std::malloc(vertices * 3 * sizeof(float))), &std::free);
+    std::unique_ptr<uint32_t[], decltype(&std::free)> idx(
+        static_cast<uint32_t *>(std::malloc(indices * sizeof(uint32_t))), &std::free);
+    if (!pos || !idx) {
+        s->set_error("out of memory");
+        return all ? -4 : -5;
+    }
+    size_t base = 0, cursor = 0;
+    for_each_part([&](const ModelVolume &part, const ModelInstance &instance) {
+        const auto &mesh = part.mesh().its;
+        const Transform3d local = part.get_matrix(), world = instance.get_matrix();
+        size_t offset = base * 3;
+        for (const auto &vertex : mesh.vertices) {
+            // Preserve the float rounding between the two its_transform calls
+            // made by ModelObject::raw_mesh() and ModelInstance::transform_mesh().
+            const Vec3f placed = (local * vertex.cast<double>()).cast<float>();
+            const Vec3f point = (world * placed.cast<double>()).cast<float>();
+            pos[offset++] = point.x();
+            pos[offset++] = point.y();
+            pos[offset++] = point.z();
+        }
+        for (const auto &face : mesh.indices) {
+            for (int k = 0; k < 3; ++k) {
+                if (size_t(face[k]) >= mesh.vertices.size())
+                    throw std::out_of_range("invalid model triangle");
+                idx[cursor++] = uint32_t(base + size_t(face[k]));
+            }
+        }
+        base += mesh.vertices.size();
+    });
+    *out_positions = pos.release();
+    *out_vertex_count = vertices;
+    *out_indices = idx.release();
+    *out_index_count = indices;
+    return 0;
+}
+
 int orca_session_export_mesh(
     orca_session_t *s,
     float **out_positions,
@@ -1108,39 +1181,7 @@ int orca_session_export_mesh(
         return -2;
     }
     try {
-        // Combined mesh of all objects/instances (world / assembly space)
-        TriangleMesh mesh = s->model.mesh();
-        const indexed_triangle_set &its = mesh.its;
-        if (its.vertices.empty() || its.indices.empty()) {
-            s->set_error("Mesh empty");
-            return -3;
-        }
-
-        const size_t nv = its.vertices.size();
-        const size_t nf = its.indices.size();
-        auto *pos = static_cast<float *>(std::malloc(nv * 3 * sizeof(float)));
-        auto *idx = static_cast<uint32_t *>(std::malloc(nf * 3 * sizeof(uint32_t)));
-        if (!pos || !idx) {
-            std::free(pos);
-            std::free(idx);
-            s->set_error("out of memory");
-            return -4;
-        }
-        for (size_t i = 0; i < nv; ++i) {
-            pos[i * 3 + 0] = its.vertices[i].x();
-            pos[i * 3 + 1] = its.vertices[i].y();
-            pos[i * 3 + 2] = its.vertices[i].z();
-        }
-        for (size_t i = 0; i < nf; ++i) {
-            idx[i * 3 + 0] = uint32_t(its.indices[i][0]);
-            idx[i * 3 + 1] = uint32_t(its.indices[i][1]);
-            idx[i * 3 + 2] = uint32_t(its.indices[i][2]);
-        }
-        *out_positions = pos;
-        *out_vertex_count = nv;
-        *out_indices = idx;
-        *out_index_count = nf * 3;
-        return 0;
+        return export_render_buffers(s, -1, out_positions, out_vertex_count, out_indices, out_index_count);
     } catch (const std::exception &ex) {
         s->set_error(std::string("export_mesh: ") + ex.what());
         return -5;
@@ -2618,16 +2659,20 @@ int orca_session_model_info(
         if (object_count)
             *object_count = int(s->model.objects.size());
         if (volume_mm3) {
-            // Approximate solid volume (mm³) via libslic3r its_volume on instance-transformed meshes.
+            // Volume scales by the absolute determinant. Count each solid
+            // copy, including mirrored instances, without rematerializing it.
             double vol = 0.0;
-            for (ModelObject *obj : s->model.objects) {
+            for (const ModelObject *obj : s->model.objects) {
                 if (!obj) continue;
-                TriangleMesh mesh = obj->mesh();
-                float v = its_volume(mesh.its);
-                if (v <= 0.f && mesh.stats().volume > 0.f)
-                    v = mesh.stats().volume;
-                if (v > 0.f)
-                    vol += double(v);
+                double local = 0.0;
+                for (const ModelVolume *part : obj->volumes) {
+                    if (!part || !part->is_model_part()) continue;
+                    const auto &mesh = part->mesh();
+                    const double raw = mesh.stats().volume > 0 ? mesh.stats().volume : std::abs(its_volume(mesh.its));
+                    local += raw * std::abs(part->get_matrix().linear().determinant());
+                }
+                for (const ModelInstance *instance : obj->instances)
+                    if (instance) vol += local * std::abs(instance->get_matrix().linear().determinant());
             }
             *volume_mm3 = float(vol);
         }
@@ -2754,38 +2799,7 @@ int orca_session_export_object_mesh(
             s->set_error("null object");
             return -3;
         }
-        // mesh() includes instance transforms (world / assembly)
-        TriangleMesh mesh = obj->mesh();
-        const indexed_triangle_set &its = mesh.its;
-        if (its.vertices.empty() || its.indices.empty()) {
-            s->set_error("object mesh empty");
-            return -4;
-        }
-        const size_t nv = its.vertices.size();
-        const size_t nf = its.indices.size();
-        auto *pos = static_cast<float *>(std::malloc(nv * 3 * sizeof(float)));
-        auto *idx = static_cast<uint32_t *>(std::malloc(nf * 3 * sizeof(uint32_t)));
-        if (!pos || !idx) {
-            std::free(pos);
-            std::free(idx);
-            s->set_error("out of memory");
-            return -5;
-        }
-        for (size_t i = 0; i < nv; ++i) {
-            pos[i * 3 + 0] = its.vertices[i].x();
-            pos[i * 3 + 1] = its.vertices[i].y();
-            pos[i * 3 + 2] = its.vertices[i].z();
-        }
-        for (size_t i = 0; i < nf; ++i) {
-            idx[i * 3 + 0] = uint32_t(its.indices[i][0]);
-            idx[i * 3 + 1] = uint32_t(its.indices[i][1]);
-            idx[i * 3 + 2] = uint32_t(its.indices[i][2]);
-        }
-        *out_positions = pos;
-        *out_vertex_count = nv;
-        *out_indices = idx;
-        *out_index_count = nf * 3;
-        return 0;
+        return export_render_buffers(s, index, out_positions, out_vertex_count, out_indices, out_index_count);
     } catch (const std::exception &ex) {
         s->set_error(std::string("export_object_mesh: ") + ex.what());
         return -6;

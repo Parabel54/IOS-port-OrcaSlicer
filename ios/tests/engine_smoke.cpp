@@ -50,6 +50,21 @@ static int test_dense_mesh_import(const std::string &directory, const char *reso
                      orca_session_last_error(session.get()));
         return 4;
     }
+    float *positions = nullptr;
+    uint32_t *indices = nullptr;
+    size_t vertices = 0, index_count = 0;
+    float rendered_volume = 0;
+    const int rc = orca_session_export_object_mesh(session.get(), 0, &positions, &vertices, &indices, &index_count);
+    const bool valid = rc == 0 && positions && indices && vertices > 0 && index_count == 3 * expected_facets &&
+        *std::max_element(indices, indices + index_count) < vertices &&
+        orca_session_model_info(session.get(), nullptr, &rendered_volume) == 0 &&
+        std::abs(rendered_volume - volume) < 0.1f;
+    orca_free(positions);
+    orca_free(indices);
+    if (!valid) {
+        std::fprintf(stderr, "Dense 3MF viewport topology or scaled volume mismatch\n");
+        return 4;
+    }
     std::printf("PASS: dense 3MF imported as a watertight 20 mm box with %d facets\n", facets);
     return 0;
 }
