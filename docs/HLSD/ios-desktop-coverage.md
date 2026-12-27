@@ -1,6 +1,6 @@
 # Desktop toolbar, gizmo and device coverage on iOS
 
-The inventory compares iOS `850ff77c2` with desktop OrcaSlicer `v2.5.4` (`74449c731`). The desktop toolbar, canvas menu, gizmo registration, and print-host lists agree at these revisions. Rows describe paths reachable in the iOS source and their limits. A source path alone does not establish simulator, hardware, or service acceptance. Follow-up work on the Prepare display modes, Texture Displacement and Repetier is identified below with its outstanding checks.
+The inventory compares iOS `850ff77c2` with desktop OrcaSlicer `v2.5.4` (`74449c731`). The desktop toolbar, canvas menu, gizmo registration, and print-host lists agree at these revisions. Rows describe paths reachable in the iOS source and their limits. A source path alone does not establish simulator, hardware, or service acceptance. Follow-up work on the Prepare display modes, Texture Displacement, PrusaLink and Repetier is identified below with its outstanding checks.
 
 The inventory test reads the desktop registrations and iOS modes and routes from the working tree. It also checks the reference revisions when their Git objects are present. Top-level application commands, CAD, and vendor integrations below give context for the toolbar and Device tab without implying coverage of every desktop menu item. [Inventory test](../../scripts/tests/test_ios_desktop_inventory.py)
 
@@ -99,13 +99,13 @@ The desktop factory `PrintHost::get_print_host` and the `PrintHostType` option r
 
 | Desktop type | Host key | Factory class | iOS routes | iOS entry point and limits |
 | --- | --- | --- | --- | --- |
-| `htOctoPrint` | `octoprint` | `OctoPrint` | `octoprint` | `connectOctoPrint`, `uploadGCodeToOctoPrint`, and the OctoPrint job/temperature endpoints. At the audited revision a failed automatic upload can still lead to a start command for the remote selection. Hardware acceptance remains open. |
+| `htOctoPrint` | `octoprint` | `OctoPrint` | `octoprint` | `connectOctoPrint`, `uploadGCodeToOctoPrint`, and the OctoPrint job/temperature endpoints. Since `7ce8734b1`, Start requires an upload of the current file and sends the print flag with the upload. Hardware acceptance remains open. |
 | `htDuet` | `duet` | `Duet` | `duet` | `DuetClient` detects RepRapFirmware and Duet Software Framework, reads status and uploads, and binds explicit start/simulate to the selected endpoint and upload. Cancel and live heater controls are missing. Protocol fixtures do not exercise Duet hardware. |
 | `htUltiMaker` | `ultimaker` | `UltiMaker` | — | Missing native adapter. |
 | `htFlashAir` | `flashair` | `FlashAir` | — | Missing native adapter. |
 | `htAstroBox` | `astrobox` | `AstroBox` | — | Missing native adapter. |
-| `htRepetier` | `repetier` | `Repetier` | `repetier` | Unverified follow-up. The route was absent at `850ff77c2`. Queue discovery, upload, queue-specific job control and hardware acceptance need separate evidence. |
-| `htPrusaLink` | `prusalink` | `PrusaLink` | `prusalink` | The mobile picker dispatches OctoPrint-compatible handshake, upload and job methods. Dedicated desktop PrusaLink authentication and API behavior are missing. Works only with compatible endpoints and needs hardware acceptance. |
+| `htRepetier` | `repetier` | `Repetier` | `repetier` | Queue discovery, upload and queue-specific control have offline fixtures in `7ce8734b1`. Hardware acceptance remains open. |
+| `htPrusaLink` | `prusalink` | `PrusaLink` | `prusalink` | Since `a6be1e800`, PrusaLink uses an API key or Digest, writable storage selection, capability-based PUT or legacy upload and job-specific cancellation. The Apple Digest challenge and hardware operations remain unverified. |
 | `htPrusaConnect` | `prusaconnect` | `PrusaConnect` | — | Missing native adapter and Prusa Connect service authentication. |
 | `htMKS` | `mks` | `MKS` | — | Missing native adapter. |
 | `htESP3D` | `esp3d` | `ESP3D` | — | Missing native adapter. |
@@ -115,9 +115,9 @@ The desktop factory `PrintHost::get_print_host` and the `PrintHostType` option r
 | `htSimplyPrint` | `simplyprint` | `SimplyPrint` | — | Missing native adapter and account integration. |
 | `htElegooLink` | `elegoolink` | `ElegooLink` | — | Missing native adapter. |
 | `ht3DPrinterOS` | `3dprinteros` | `C3DPrinterOS` | — | Missing native adapter and account integration. |
-| `htMoonraker` | `moonraker` | `Moonraker` | `moonraker` | `connectMoonraker` and the Moonraker upload, print, status and heater actions. At the audited revision a failed automatic upload can still trigger a start using the local basename on the server. Hardware acceptance remains open. |
+| `htMoonraker` | `moonraker` | `Moonraker` | `moonraker` | `connectMoonraker` and the Moonraker upload, print, status and heater actions. Since `7ce8734b1`, a failed upload stops the command and Start uses the confirmed file path. Hardware acceptance remains open. |
 | `ptSLA` | — | `SL1Host` | — | Desktop selects a separate factory route for resin printers. Mobile SLA slicing and SL1 host delivery are missing. |
 
-`PrinterConnectionsPanel` adds saved printers, device-only Keychain credentials, and alternate local/VPN/relay addresses. Bonjour discovery covers advertised services. The web interface opens in Safari with its own browser session. `OrcaCloudAccount` covers Orca preset sync, cloud printer inventory, and plugin inventory. A saved link to a cloud printer does not provide native job dispatch, tunneling, or arbitrary plugin execution. [Connections panel](../../ios/OrcaSlicerApp/ConnectionsPanel.swift) · [Connection storage and adapters](../../ios/OrcaSlicerApp/PrinterConnections.swift) · [Native cloud boundaries](ios-native-import-and-cloud.md)
+`PrinterConnectionsPanel` adds saved printers, device-only Keychain credentials, and alternate local/VPN/relay addresses. Bonjour discovery covers advertised services. The web interface opens in Safari with its own browser session. `OrcaCloudAccount` covers Orca preset sync, cloud printer inventory, and plugin inventory. A saved link to a cloud printer does not provide native job dispatch, tunneling, or arbitrary plugin execution. The optional [bundled interpreter](ios-plugin-runtime.md) runs the G-code Stamp post-processor. Other desktop plugin APIs require separate implementation and tests. [Connections panel](../../ios/OrcaSlicerApp/ConnectionsPanel.swift) · [Connection storage and adapters](../../ios/OrcaSlicerApp/PrinterConnections.swift) · [Native cloud boundaries](ios-native-import-and-cloud.md)
 
 Desktop vendor monitoring and fleet paths are outside the `PrintHost` switch. The mobile workspace has no equivalent of the Bambu vendor session and Device/Multi-device pages for live monitoring, cameras, AMS management, or queueing jobs across a fleet. The desktop app also has a print-host queue dialog and multi-plate send workflow. Mobile exposes individual host operations and a job history. [Desktop tab and send actions](../../src/slic3r/GUI/MainFrame.cpp) · [Desktop fleet page](../../src/slic3r/GUI/MultiMachinePage.cpp)

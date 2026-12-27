@@ -130,12 +130,11 @@ class DesktopInventoryTests(unittest.TestCase):
     def check_mobile_hosts(self, app, baseline=False):
         rows = inventory_rows('Printer hosts')
         routes = {name for row in rows for name in inline_code(row[3])}
-        pending = {name for row in rows if row[4].strip().startswith('Unverified') for name in inline_code(row[3])}
+        # The pinned historical checkout predates Repetier. Do not infer
+        # picker availability from hardware acceptance or prose in the table.
+        expected = routes - {'repetier'} if baseline else routes
         current = swift_raw_cases(app, 'enum PrinterHostType:')
-        self.assertFalse(current - routes, 'Document every exposed mobile host in the inventory')
-        self.assertFalse(routes - pending - current, 'An audited mobile host is missing from the picker')
-        if baseline:
-            self.assertFalse(pending & current, 'Update the reference revision note for pending adapters')
+        self.assertEqual(current, expected)
         for entry in ('connectPrinterHost', 'uploadGCodeToHost', 'startHostPrint', 'refreshHostJobStatus'):
             body = code_body(app, f'private func {entry}(')
             labels = re.findall(r'^\s*case\s+([^:]+):', body, re.M)
