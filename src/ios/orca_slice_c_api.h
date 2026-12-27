@@ -1164,6 +1164,16 @@ ORCA_API int orca_session_paint_surface(orca_session_t *s, int object_index, int
     float x, float y, float z, float eye_x, float eye_y, float eye_z,
     int paint_kind, int state, int mode, float radius_mm, float angle);
 
+/** The same surface operation with desktop overhang filtering. highlight_deg
+ * is the effective angle after the desktop threshold adjustment, with 0 for
+ * unrestricted painting. Positive angles through 90 degrees require support
+ * paint (kind 0), a sphere, circle, or smart fill, and a unit world-space up
+ * vector. The up vector is unused when highlight_deg is 0. */
+ORCA_API int orca_session_paint_surface_filtered(orca_session_t *s, int object_index, int face_index,
+    float x, float y, float z, float eye_x, float eye_y, float eye_z,
+    int paint_kind, int state, int mode, float radius_mm, float angle,
+    float highlight_deg, float up_x, float up_y, float up_z);
+
 /**
  * Paint every original facet on model-part volumes of object (fill).
  * object_index must be >= 0. @return facets painted or <0.

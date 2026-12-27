@@ -214,6 +214,10 @@ struct OrcaRootView: View {
     @State private var paintBrushRadius: Float = 2.0
     @State private var surfaceTool: OrcaEngine.SurfaceTool = .sphere
     @State private var surfaceAngle: Float = 30
+    @State private var paintDirection = PaintDirection.free
+    @State private var supportHighlight: Float = 0
+    @State private var paintOnlyOverhangs = false
+    @State private var supportUp = SIMD3<Float>(0, 0, 1)
     @State private var paintMMUExtruder: Int = 1
     @State private var showMMUPalette = false
     @State private var paintStrokeNeedsUndo = true
@@ -795,6 +799,18 @@ struct OrcaRootView: View {
             showMeshTools = false
         } else {
             planeCut = nil
+        }
+        if mode == .paintSupport, gizmoMode != .paintSupport {
+            func supportOption(_ key: String) -> String? {
+                if engine.objectNames.indices.contains(engine.selectedObjectIndex),
+                   let value = engine.getObjectOption(index: engine.selectedObjectIndex, key: key) { return value }
+                return engine.getOption(key)
+            }
+            let automatic = supportOption("enable_support") == "1" &&
+                !(supportOption("support_type") ?? "").lowercased().contains("manual")
+            supportHighlight = automatic ? min(90, max(0, Float(supportOption("support_threshold_angle") ?? "") ?? 0)) : 0
+            supportUp = PrepareOverhangSettings(option: engine.getOption).up
+            paintOnlyOverhangs = false
         }
         gizmoMode = mode
         showPlateInspector = false
@@ -4884,8 +4900,7 @@ struct OrcaRootView: View {
                 showXRay: mainTab == .prepare && showPrepareXRay,
                 realisticView: realisticView && (mainTab == .prepare || realisticPreview),
                 realisticShadows: realisticShadows,
-                overhangSettings: mainTab == .prepare && showPrepareOverhangs
-                    ? PrepareOverhangSettings(option: engine.getOption) : nil,
+                overhangSettings: viewportOverhangs,
                 bedTexturePath: mainTab == .preview && engine.previewFromFile ? nil : engine.bedTexturePath,
                 accent: UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1),
                 touchMode: activePlateTouchMode,
@@ -4909,6 +4924,8 @@ struct OrcaRootView: View {
                 measureMode: gizmoMode == .measure && mainTab == .prepare,
                 measurement: measurement,
                 paintMode: isPaintGizmo && mainTab == .prepare && engine.hasModel && !workspaceActionBusy,
+                paintDirection: surfaceTool.isBrush && isFacetPaintGizmo ? paintDirection : .free,
+                highlightSupportPaint: gizmoMode == .paintSupport && supportHighlight > 0,
                 paintOverlay: currentPaintMask,
                 paintOverlayColor: paintOverlayUIColor,
                 cutPlane: gizmoMode == .cut && mainTab == .prepare ? planeCut?.preview : nil,
@@ -5295,6 +5312,40 @@ struct OrcaRootView: View {
     }
 
     @ViewBuilder
+    private var supportsAngleFilter: Bool {
+        gizmoMode == .paintSupport && (surfaceTool.isBrush || surfaceTool == .smartFill)
+    }
+
+    // Desktop get_highlight_angle_limit_deg includes the threshold itself.
+    private var supportAngleLimit: Float { supportHighlight > 0 ? min(90, supportHighlight + 1) : 0 }
+
+    private var viewportOverhangs: PrepareOverhangSettings? {
+        guard mainTab == .prepare else { return nil }
+        if gizmoMode == .paintSupport {
+            guard supportAngleLimit > 0 else { return nil }
+            return PrepareOverhangSettings(paintLimitDegrees: supportAngleLimit, up: supportUp)
+        }
+        return showPrepareOverhangs ? PrepareOverhangSettings(option: engine.getOption) : nil
+    }
+
+    private var supportPaintMenu: some View {
+        Menu {
+            Picker("Highlight overhangs", selection: $supportHighlight) {
+                Text("Off").tag(Float(0))
+                ForEach(1...90, id: \.self) { degrees in Text("\(degrees)°").tag(Float(degrees)) }
+            }
+            if supportsAngleFilter {
+                Toggle("On highlighted overhangs only", isOn: $paintOnlyOverhangs)
+                    .disabled(supportHighlight == 0)
+            }
+        } label: {
+            Label(supportHighlight > 0 ? "Overhangs \(supportHighlight.formatted())°" : "Overhangs",
+                  systemImage: supportsAngleFilter && paintOnlyOverhangs && supportHighlight > 0
+                    ? "line.3.horizontal.decrease.circle.fill" : "angle").frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("support-paint-overhangs")
+    }
+
     private var paintToolChips: some View {
         Group {
             if gizmoMode == .paintMMU { mmuPaletteButton }
@@ -5306,6 +5357,7 @@ struct OrcaRootView: View {
                 Label(surfaceTool.label, systemImage: "paintbrush.pointed").frame(minHeight: 44)
             }
             .accessibilityIdentifier("surface-paint-tool")
+            if gizmoMode == .paintSupport { supportPaintMenu }
             if surfaceTool.isBrush {
                 Menu {
                     Picker("Radius", selection: $paintBrushRadius) {
@@ -5316,6 +5368,15 @@ struct OrcaRootView: View {
                 } label: {
                     Label("\(paintBrushRadius.formatted()) mm", systemImage: "circle.dashed").frame(minHeight: 44)
                 }
+                Menu {
+                    Picker("Stroke direction", selection: $paintDirection) {
+                        ForEach(PaintDirection.allCases, id: \.self) { direction in
+                            Text(direction.rawValue).tag(direction)
+                        }
+                    }
+                } label: {
+                    Label(paintDirection.rawValue, systemImage: "pencil.and.ruler").frame(minHeight: 44)
+                }.accessibilityIdentifier("paint-direction")
             } else if surfaceTool.isFill {
                 Menu {
                     Picker("Edge detection angle", selection: $surfaceAngle) {
@@ -5433,7 +5494,8 @@ struct OrcaRootView: View {
         guard let kind = activePaintKind, isBegin || !surfaceTool.isFill else { return }
         if isBegin { paintStrokeNeedsUndo = true }
         let result = engine.paintSurface(hit, kind: kind, state: currentPaintState, tool: surfaceTool,
-            radius: paintBrushRadius, angle: surfaceAngle, recordUndo: paintStrokeNeedsUndo)
+            radius: paintBrushRadius, angle: surfaceAngle, recordUndo: paintStrokeNeedsUndo,
+            highlight: supportsAngleFilter && paintOnlyOverhangs ? supportAngleLimit : 0, up: supportUp)
         if result >= 0 { paintStrokeNeedsUndo = false }
         if result != 0 { status = engine.lastMessage }
     }

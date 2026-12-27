@@ -5199,7 +5199,8 @@ final class OrcaEngine: ObservableObject {
 
     @discardableResult
     func paintSurface(_ hit: PlateSceneView.PaintHit, kind: PaintKind, state: Int,
-                      tool: SurfaceTool, radius: Float, angle: Float, recordUndo: Bool) -> Int {
+                      tool: SurfaceTool, radius: Float, angle: Float, recordUndo: Bool,
+                      highlight: Float, up: SIMD3<Float>) -> Int {
         guard requireIdleSession() else { return -1 }
         #if ORCA_LINKED
         guard let s = session, hasModel, objectMeshes.indices.contains(hit.object),
@@ -5207,9 +5208,9 @@ final class OrcaEngine: ObservableObject {
               hit.face < objectMeshes[hit.object].indices.count / 3 else { return -1 }
         if selectedObjectIndex != hit.object { selectedObjectIndex = hit.object }
         if recordUndo { pushUndoSnapshot(label: "paint-\(kind.label)") }
-        let result = orca_session_paint_surface(s, Int32(hit.object), face,
+        let result = orca_session_paint_surface_filtered(s, Int32(hit.object), face,
             hit.point.x, hit.point.y, hit.point.z, hit.eye.x, hit.eye.y, hit.eye.z,
-            Int32(kind.rawValue), Int32(state), Int32(tool.rawValue), radius, angle)
+            Int32(kind.rawValue), Int32(state), Int32(tool.rawValue), radius, angle, highlight, up.x, up.y, up.z)
         if result > 0 {
             invalidateSlice()
             refreshPaintOverlay(kind: kind)

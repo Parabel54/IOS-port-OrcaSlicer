@@ -1519,6 +1519,75 @@ static int test_filament_migration(const std::string &directory, const char *res
     return 0;
 }
 
+static bool test_support_overhang_paint(const char *resources)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> session(orca_session_create(resources), orca_session_destroy);
+    auto *s = session.get();
+    const auto require = [s](bool condition, const char *message) {
+        if (!condition) std::fprintf(stderr, "Support overhang paint %s: %s\n", message, orca_session_last_error(s));
+        return condition;
+    };
+    if (!require(s && orca_session_add_primitive(s, 0, 20, 20, 20) == 0, "creates a cube")) return false;
+    float *positions = nullptr;
+    uint32_t *indices = nullptr;
+    size_t vertices = 0, index_count = 0;
+    const int rc = orca_session_export_object_mesh(s, 0, &positions, &vertices, &indices, &index_count);
+    std::unique_ptr<float, decltype(&orca_free)> position_owner(positions, orca_free);
+    std::unique_ptr<uint32_t, decltype(&orca_free)> index_owner(indices, orca_free);
+    if (!require(rc == 0 && positions && indices && vertices > 0 && index_count == 36 &&
+                 *std::max_element(indices, indices + index_count) < vertices,
+                 "exports the original face order")) return false;
+
+    struct SurfaceHit { int face = -1; float point[3]{}; float eye_z = 0; };
+    const auto find_face = [&](float direction) {
+        float height = positions[2];
+        for (size_t i = 1; i < vertices; ++i)
+            if (direction * positions[3 * i + 2] > direction * height) height = positions[3 * i + 2];
+        SurfaceHit hit;
+        for (size_t i = 0; i < index_count; i += 3) {
+            const auto *a = positions + 3 * indices[i];
+            const auto *b = positions + 3 * indices[i + 1];
+            const auto *c = positions + 3 * indices[i + 2];
+            if (a[2] != height || b[2] != height || c[2] != height) continue;
+            hit.face = int(i / 3);
+            for (int axis = 0; axis < 3; ++axis) hit.point[axis] = (a[axis] + b[axis] + c[axis]) / 3.f;
+            hit.eye_z = height + direction * 80.f;
+            break;
+        }
+        return hit;
+    };
+    const SurfaceHit top = find_face(1.f), bottom = find_face(-1.f);
+    if (!require(top.face >= 0 && bottom.face >= 0 && top.face != bottom.face,
+                 "finds upward and downward faces")) return false;
+
+    const auto paint = [s](const SurfaceHit &hit, int mode, float highlight, float up_x, float up_z, int kind = 0) {
+        return orca_session_paint_surface_filtered(s, 0, hit.face, hit.point[0], hit.point[1], hit.point[2],
+            hit.point[0], hit.point[1], hit.eye_z, kind, 1, mode, 2.f, 100.f, highlight, up_x, 0.f, up_z);
+    };
+    int marked = 0;
+    for (int mode : {0, 1, 3}) {
+        if (!require(paint(top, mode, 60.f, 0.f, 1.f) == 0 && paint(bottom, mode, 60.f, 0.f, 1.f) == 1 &&
+                     orca_session_paint_stats(s, 0, 0, 1, &marked) == 0 && (mode == 3 ? marked == 2 : marked > 0) &&
+                     orca_session_paint_clear(s, 0, 0) == 0,
+                     "both brushes and smart fill restrict painting to eligible faces")) return false;
+    }
+    const float tilt = std::sqrt(0.5f);
+    if (!require(paint(bottom, 3, 40.f, tilt, tilt) == 0 && paint(bottom, 3, 50.f, tilt, tilt) == 1,
+                 "uses the effective angle against the supplied build-up vector") ||
+        !require(paint(bottom, 2, 60.f, 0.f, 1.f) == -2 && paint(bottom, 4, 60.f, 0.f, 1.f) == -2 &&
+                 paint(bottom, 3, 60.f, 0.f, 1.f, 2) == -2 && paint(bottom, 3, 91.f, 0.f, 1.f) == -2 &&
+                 paint(bottom, 3, 60.f, 0.f, 0.f) == -2 &&
+                 orca_session_paint_stats(s, 0, 0, 1, &marked) == 0 && marked == 2,
+                 "rejects unsupported filters without changing support annotations") ||
+        !require(orca_session_paint_clear(s, 0, 0) == 0 &&
+                 orca_session_paint_surface(s, 0, top.face, top.point[0], top.point[1], top.point[2],
+                     top.point[0], top.point[1], top.eye_z, 0, 1, 3, 2.f, 100.f) == 1 &&
+                 orca_session_paint_stats(s, 0, 0, 1, &marked) == 0 && marked == 12,
+                 "legacy unfiltered paint still reaches the connected cube")) return false;
+    std::puts("PASS: native overhang brushes, smart fill, tilt and legacy paint");
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
@@ -1535,12 +1604,14 @@ int main(int argc, char **argv)
         return test_clone_selection(argv[1], argv[2]) ? 0 : 4;
     if (argc == 4 && std::string_view(argv[3]) == "--assembly-view")
         return test_assembly_view(argv[1], argv[2]) ? 0 : 4;
+    if (argc == 4 && std::string_view(argv[3]) == "--support-overhang-paint")
+        return test_support_overhang_paint(argv[2]) ? 0 : 4;
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
     if (!test_support_reference(directory, argv[2]) || !test_clone_selection(directory, argv[2]) ||
-        !test_assembly_view(directory, argv[2]) ||
+        !test_assembly_view(directory, argv[2]) || !test_support_overhang_paint(argv[2]) ||
         !test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
         !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
         !test_pressure_advance_calibration(directory, argv[2]) || !test_temperature_calibration(directory, argv[2]))

@@ -281,9 +281,27 @@ struct CameraFitRequest: Equatable {
     init(_ target: Target = .content) { self.target = target }
 }
 
+enum PaintDirection: String, CaseIterable {
+    case free = "Freehand", vertical = "Vertical", horizontal = "Horizontal"
+
+    func constrain(_ point: CGPoint, from anchor: CGPoint?) -> CGPoint {
+        guard let anchor else { return point }
+        switch self {
+        case .vertical: return CGPoint(x: anchor.x, y: point.y)
+        case .horizontal: return CGPoint(x: point.x, y: anchor.y)
+        case .free: return point
+        }
+    }
+}
+
 struct PrepareOverhangSettings: Equatable, Sendable {
     let normalLimit: Float
     let up: SIMD3<Float>
+
+    init(paintLimitDegrees: Float, up: SIMD3<Float>) {
+        normalLimit = -cos(paintLimitDegrees * .pi / 180)
+        self.up = up
+    }
 
     init(option: (String) -> String?) {
         func absolute(_ key: String, relativeTo reference: Double, default fallback: Double) -> Double {
@@ -593,6 +611,10 @@ struct PlateSceneView: UIViewRepresentable {
     var measurement = PlateMeasurement()
     /// Paint gizmo: tap/drag paints facets via libslic3r FacetsAnnotation.
     var paintMode: Bool = false
+    var paintDirection: PaintDirection = .free
+    var highlightSupportPaint = false
+    var needsTapGesture: Bool { measureMode || paintMode || selectMode || assemblyOffsets != nil }
+    var hidesOverhangs: Bool { showGCode || (paintMode ? !highlightSupportPaint : showXRay) }
     /// Painted facet overlay mesh (world slic3r coords)
     var paintOverlay: PaintMask? = nil
     /// Overlay color for current paint kind
@@ -893,6 +915,16 @@ struct PlateSceneView: UIViewRepresentable {
         }
         let mesh = MeshGeometry(positions: [0,0,1, 1,0,1, 0,1,1, 0,0,0, 1,0,0, 0,1,0, 0,0,2],
             indices: [0,1,2, 0,2,1, 3,4,5, 0,1,6], min: .zero, max: SIMD3(1, 1, 2))
+        let anchor = CGPoint(x: 7, y: 4), next = CGPoint(x: 12, y: 13)
+        var assembly = PlateSceneView(mesh: nil)
+        assembly.assemblyOffsets = [.zero]
+        guard assembly.needsTapGesture,
+              PaintDirection.free.constrain(next, from: anchor) == next,
+              PaintDirection.vertical.constrain(next, from: anchor) == CGPoint(x: 7, y: 13),
+              PaintDirection.horizontal.constrain(next, from: anchor) == CGPoint(x: 12, y: 4),
+              PaintDirection.vertical.constrain(next, from: nil) == next else {
+            return fail("Assembly selection or brush axis constraint", #line)
+        }
         let faces = settings.facets(in: mesh)
         guard faces.overhangs == [0,2,1], faces.contacts == [3,4,5] else {
             return fail("Prepare classified overhang indices \(faces.overhangs), contact indices \(faces.contacts)", #line)
@@ -1177,7 +1209,7 @@ struct PlateSceneView: UIViewRepresentable {
         // recognizers otherwise compete with object dragging and pinch zoom.
         view.allowsCameraControl = false
         context.coordinator.panGesture?.isEnabled = true
-        context.coordinator.tapGesture?.isEnabled = measureMode || paintMode || selectMode
+        context.coordinator.tapGesture?.isEnabled = needsTapGesture
 
         // Bed size / texture recreate if missing or changed
         context.coordinator.updateRuler(in: content, picks: measureMode ? measurement.picks : [])
@@ -2074,7 +2106,7 @@ struct PlateSceneView: UIViewRepresentable {
         func updatePrepareModes(_ model: SCNNode, view: PlateSceneView, rebuilt: Bool) {
             let xRay = view.showXRay && !view.paintMode && !view.showGCode
             let showWireframe = view.showWireframe && !view.showGCode
-            let hideAnalysis = xRay || view.paintMode || view.showGCode
+            let hideAnalysis = view.hidesOverhangs
             let realistic = view.realisticView && !view.showGCode && !view.paintMode
             let active = xRay || realistic || showWireframe || view.overhangSettings != nil
             guard active || hadPrepareModes else { return }
@@ -2138,7 +2170,7 @@ struct PlateSceneView: UIViewRepresentable {
                           let geometry = object.geometry else { continue }
                     let color = geometry.firstMaterial?.diffuse.contents as? UIColor ?? view.accent
                     let node = Self.overhangNode(geometry, faces: mesh, color: color)
-                    node.isHidden = view.showXRay || view.paintMode || view.showGCode
+                    node.isHidden = view.hidesOverhangs
                     object.addChildNode(node)
                 }
                 self?.overhangTask = nil
@@ -2647,6 +2679,7 @@ struct PlateSceneView: UIViewRepresentable {
                     lastPaintScreen = nil
                     fallthrough
                 case .changed:
+                    let pt = parent.paintDirection.constrain(pt, from: lastPaintScreen)
                     if let last = lastPaintScreen {
                         let dx = pt.x - last.x, dy = pt.y - last.y
                         if dx * dx + dy * dy < 36 { return }

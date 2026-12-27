@@ -100,6 +100,14 @@ painting a scaled copy still follows the selected physical size. The first
 on-model hit starts an undo group even if the drag started on the bed.
 Accepted mutations invalidate derived native toolpaths and statistics.
 
+Sphere and Circle can be constrained to horizontal or vertical strokes in
+screen coordinates. Support painting starts with the selected object’s automatic
+support angle or the global setting. **Overhangs** can override that highlight
+without editing the slicing profile. **On highlighted overhangs only** passes
+the desktop one-degree tolerance and build-plate up direction to the support
+brushes and Smart Fill. Triangle, Bucket Fill and whole-object Fill have no
+angle filter. **Off** disables the restriction.
+
 Synchronous model, painting, plate, calibration and global-setting entry points
 also check import/slice/preset ownership themselves. Disabled controls alone do
 not serialize keyboard commands or notification handlers. Accepted global edits

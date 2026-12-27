@@ -9198,7 +9198,7 @@ extern "C" {
 // nearest centroid. An annotation belongs to the volume shared by its copies.
 static bool paint_surface_facet(ModelVolume &volume, const Transform3d &world, int facet,
                                 const Vec3d &hit, const Vec3d &eye, int kind, int state,
-                                int mode, float radius, float angle)
+                                int mode, float radius, float angle, float highlight_deg, const Vec3f &up)
 {
     const auto &mesh = volume.mesh();
     FacetsAnnotation *annotation = paint_annotation_for(&volume, kind);
@@ -9228,12 +9228,12 @@ static bool paint_surface_facet(ModelVolume &volume, const Transform3d &world, i
             throw std::invalid_argument("Invalid brush direction");
         const auto shape = mode == 0 ? TriangleSelector::CursorType::SPHERE : TriangleSelector::CursorType::CIRCLE;
         auto cursor = TriangleSelector::SinglePointCursor::cursor_factory(point, camera, radius, shape, world, clip);
-        selector.select_patch(facet, std::move(cursor), value, linear, true);
+        selector.select_patch(facet, std::move(cursor), value, linear, true, highlight_deg, up);
     } else {
         if (selector.select_unsplit_triangle(point, facet) < 0)
             return false;
         if (mode == 3)
-            selector.seed_fill_select_triangles(point, facet, linear, clip, angle, 0.f, Vec3f::UnitZ(), true);
+            selector.seed_fill_select_triangles(point, facet, linear, clip, angle, highlight_deg, up, true);
         else
             selector.bucket_fill_select_triangles(point, facet, clip, mode == 2 ? -1.f : angle, mode == 4, true);
         selector.seed_fill_apply_on_triangles(value);
@@ -9241,9 +9241,10 @@ static bool paint_surface_facet(ModelVolume &volume, const Transform3d &world, i
     return annotation->set(selector);
 }
 
-int orca_session_paint_surface(orca_session_t *s, int object_index, int face_index,
+int orca_session_paint_surface_filtered(orca_session_t *s, int object_index, int face_index,
     float x, float y, float z, float eye_x, float eye_y, float eye_z,
-    int paint_kind, int state, int mode, float radius_mm, float angle)
+    int paint_kind, int state, int mode, float radius_mm, float angle,
+    float highlight_deg, float up_x, float up_y, float up_z)
 {
     if (!s || !s->has_model) return -1;
     s->clear_error();
@@ -9254,6 +9255,20 @@ int orca_session_paint_surface(orca_session_t *s, int object_index, int face_ind
         !(angle >= 0.f && angle <= 180.f)) {
         s->set_error("Invalid paint target or brush settings");
         return -2;
+    }
+    Vec3f up = Vec3f::UnitZ();
+    if (!(highlight_deg >= 0.f && highlight_deg <= 90.f)) {
+        s->set_error("Invalid overhang painting angle");
+        return -2;
+    }
+    if (highlight_deg > 0.f) {
+        up = Vec3f(up_x, up_y, up_z);
+        if (paint_kind != 0 || (mode != 0 && mode != 1 && mode != 3) ||
+            !up.allFinite() || std::abs(up.squaredNorm() - 1.f) > 1e-3f) {
+            s->set_error("Overhang filtering requires a support brush or smart fill and a unit up direction");
+            return -2;
+        }
+        up.normalize();
     }
     try {
         ModelObject *object = s->model.objects[size_t(object_index)];
@@ -9266,7 +9281,7 @@ int orca_session_paint_surface(orca_session_t *s, int object_index, int face_ind
                 const size_t count = part->mesh().its.indices.size();
                 if (remaining < count) {
                     if (!paint_surface_facet(*part, volume_world_matrix(object, part, copy), int(remaining),
-                                             hit, eye, paint_kind, state, mode, radius_mm, angle))
+                                             hit, eye, paint_kind, state, mode, radius_mm, angle, highlight_deg, up))
                         return 0;
                     invalidate_object_slice(s);
                     return 1;
@@ -9283,6 +9298,14 @@ int orca_session_paint_surface(orca_session_t *s, int object_index, int face_ind
         s->set_error("Surface paint failed");
         return -4;
     }
+}
+
+int orca_session_paint_surface(orca_session_t *s, int object_index, int face_index,
+    float x, float y, float z, float eye_x, float eye_y, float eye_z,
+    int paint_kind, int state, int mode, float radius_mm, float angle)
+{
+    return orca_session_paint_surface_filtered(s, object_index, face_index, x, y, z, eye_x, eye_y, eye_z,
+        paint_kind, state, mode, radius_mm, angle, 0.f, 0.f, 0.f, 1.f);
 }
 
 int orca_session_paint_at(
