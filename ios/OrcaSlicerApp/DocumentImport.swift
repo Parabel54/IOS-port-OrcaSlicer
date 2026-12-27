@@ -121,7 +121,8 @@ final class DocumentInbox: ObservableObject {
                 default: resolved = kind
                 }
                 let local = try await Task.detached(priority: .userInitiated) {
-                    try DocumentImportStore.models.copy(url)
+                    if RecentProjectFiles.shared.reachable(url) { return url }
+                    return try DocumentImportStore.models.copy(url)
                 }.value
                 pending.append(ImportedDocument(url: local, kind: resolved))
             } catch { errorMessage = error.localizedDescription }
@@ -130,5 +131,56 @@ final class DocumentInbox: ObservableObject {
 
     func takeNext() -> ImportedDocument? {
         pending.isEmpty ? nil : pending.removeFirst()
+    }
+}
+
+/// Index app-owned files relative to Documents. The sandbox prefix can change
+/// after an update or when LiveContainer relocates the guest app.
+struct RecentProjectFiles {
+    let root: URL
+    static let shared = RecentProjectFiles(root: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("OrcaSlicer", isDirectory: true))
+
+    func key(for url: URL) -> String? {
+        guard url.isFileURL else { return nil }
+        let path = url.standardizedFileURL.path
+        let prefix = root.standardizedFileURL.path + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let key = String(path.dropFirst(prefix.count))
+        return resolve(key) == nil ? nil : key
+    }
+
+    func resolve(_ key: String) -> URL? {
+        let parts = key.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "Imports" || parts[0] == "Projects",
+              UUID(uuidString: String(parts[1])) != nil,
+              !parts[2].isEmpty, parts[2] != ".", parts[2] != "..", !key.utf8.contains(0) else { return nil }
+        let url = root.appendingPathComponent(key)
+        let ext = url.pathExtension.lowercased()
+        guard DocumentImportStore.modelExtensions.contains(ext) ||
+                DocumentImportStore.toolpathExtensions.contains(ext) else { return nil }
+        return url
+    }
+
+    func entries(_ saved: [String]) -> [String] {
+        var result: [String] = []
+        for path in saved {
+            let key: String
+            if path.hasPrefix("/") {
+                guard let base = path.range(of: "/OrcaSlicer/", options: .backwards) else { continue }
+                key = String(path[base.upperBound...])
+            } else { key = path }
+            guard resolve(key) != nil, !result.contains(key) else { continue }
+            result.append(key)
+            if result.count == 12 { break }
+        }
+        return result
+    }
+
+    func reachable(_ url: URL) -> Bool {
+        guard let key = key(for: url), let item = resolve(key) else { return false }
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        return item.resolvingSymlinksInPath().standardizedFileURL.path == base.appendingPathComponent(key).path &&
+            (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 }

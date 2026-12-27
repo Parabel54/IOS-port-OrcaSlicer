@@ -171,6 +171,19 @@ static bool test_model_exports(const std::string &directory, const char *resourc
                  "generic core model, scrubbed credentials and preserved editing session"))
         return false;
 
+    const fs::path project = outputs / "editable.3mf";
+    archive = {};
+    if (!require(orca_session_save_3mf(source.get(), project.c_str()) == 0 &&
+                 mz_zip_reader_init_file(&archive, project.c_str(), 0), "open editable 3MF"))
+        return false;
+    const auto config = entry("Metadata/Slic3r_PE.config");
+    const auto objects = entry("Metadata/Slic3r_PE_model.config");
+    mz_zip_reader_end(&archive);
+    if (!require(!config.empty() && !objects.empty() && config.find("model-export-private-") == std::string::npos &&
+                 objects.find("model-export-private-") == std::string::npos &&
+                 orca_session_get_option(source.get(), "printhost_apikey", original, sizeof(original)) == 0 &&
+                 std::string(original) == "model-export-private-key", "editable project excludes credentials"))
+        return false;
     std::printf("PASS: all five model exports, transformed copies, negative parts, modifiers and inactive plates\n");
     return true;
 }

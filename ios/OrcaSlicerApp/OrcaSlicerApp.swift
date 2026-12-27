@@ -107,6 +107,11 @@ struct OrcaRootView: View {
     @State private var exportShareURL: URL?
     @State private var modelExportWarning: String?
     @State private var projectURL: URL?
+    @State private var confirmNewProject = false
+    @State private var showRecent = false
+    @State private var recentUnavailable = false
+    @State private var showProjectName = false
+    @State private var projectName = ""
     @State private var layerHeight = "0.20"
     @State private var infill = "15"
     @State private var walls = "2"
@@ -3068,10 +3073,95 @@ struct OrcaRootView: View {
         }
     }
 
+    private func beginProject(savePlates: Bool) {
+        Task { @MainActor in
+            if savePlates && engine.hasModelsToExport {
+                guard await engine.saveProject3MF(allPlates: true) != nil else {
+                    operationError = engine.lastMessage
+                    return
+                }
+            }
+            guard await engine.startNewProject() else {
+                operationError = engine.lastMessage
+                return
+            }
+            projectURL = nil
+            mainTab = .prepare
+            gizmoMode = .select
+            plateTouchMode = .orbit
+            showPreviewControls = false
+            fitCameraRequest = .init()
+            status = savePlates ? String(localized: "Saved plates in OrcaSlicer/Projects") : engine.lastMessage
+        }
+    }
+
+    private var recentFiles: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(engine.recentModelPaths, id: \.self) { key in
+                        if let url = RecentProjectFiles.shared.resolve(key) {
+                            let toolpath = DocumentImportStore.isSlicedArchive(url) ||
+                                DocumentImportStore.toolpathExtensions.contains(url.pathExtension.lowercased())
+                            Button {
+                                guard RecentProjectFiles.shared.reachable(url) else {
+                                    recentUnavailable = true
+                                    return
+                                }
+                                showRecent = false
+                                documents.receive(url)
+                            } label: {
+                                HStack {
+                                    Image(systemName: toolpath ? "square.3.layers.3d" : "cube")
+                                        .foregroundStyle(OrcaTheme.accent)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(url.lastPathComponent).lineLimit(2)
+                                        if let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                                           let bytes = values.fileSize, let modified = values.contentModificationDate {
+                                            Text("\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) · \(modified.formatted(date: .abbreviated, time: .shortened))")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        } else {
+                                            Text("File unavailable").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                            .swipeActions {
+                                Button("Remove", role: .destructive) { engine.forgetRecent(key) }
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Open a model on the current plate or view a sliced file. Removing an item from this list keeps its file.")
+                }
+            }
+            .navigationTitle("Recent files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Clear list") { engine.forgetRecent(); showRecent = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showRecent = false }
+                }
+            }
+            .alert("File unavailable", isPresented: $recentUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The saved copy is missing. Use Open model to select it again in Files.")
+            }
+        }
+    }
+
     private var fileProjectMenu: AnyView {
         AnyView(NativeProjectMenu { button in
             let models = UIMenu(options: .displayInline, children: [
+                UIAction(title: String(localized: "New project…"), image: UIImage(systemName: "doc.badge.plus")) { _ in
+                    confirmNewProject = true
+                },
                 UIAction(title: "Open model…") { _ in requestDocumentPicker(.model(append: false)) },
+                UIAction(title: String(localized: "Recent files…"), image: UIImage(systemName: "clock"),
+                         attributes: engine.recentModelPaths.isEmpty ? .disabled : []) { _ in showRecent = true },
                 UIAction(title: "Add model…") { _ in requestDocumentPicker(.model(append: true)) },
                 UIAction(title: "Add from model library…") { _ in showModelLibrary = true }
             ])
@@ -3099,7 +3189,9 @@ struct OrcaRootView: View {
             }
             var project: [UIMenuElement] = [
                 UIAction(title: "Save project…", attributes: engine.hasModel ? [] : .disabled) { _ in
-                    projectURL = engine.saveProject3MF(); status = engine.lastMessage
+                    let title = engine.modelName.map { ($0 as NSString).deletingPathExtension } ?? ""
+                    projectName = title.isEmpty || title.contains("/") || title.contains(":") ? "OrcaSlicer" : title
+                    showProjectName = true
                 }
             ]
             let exportAttributes: UIMenuElement.Attributes = engine.hasModelsToExport &&
@@ -3133,9 +3225,32 @@ struct OrcaRootView: View {
                 })
             }
             project.append(UIAction(title: "Calibration…") { _ in showCalibration = true })
-            return UIMenu(children: sections + [UIMenu(options: .displayInline, children: presets),
+            return UIMenu(children: sections + [UIMenu(title: String(localized: "Presets and configuration"), children: presets),
                                     UIMenu(options: .displayInline, children: project)])
         }.frame(width: 44, height: 44)
+            .sheet(isPresented: $showRecent) { recentFiles }
+            .confirmationDialog("Start a new project?", isPresented: $confirmNewProject, titleVisibility: .visible) {
+                if engine.hasModelsToExport {
+                    Button("Save plates and start new") { beginProject(savePlates: true) }
+                }
+                Button("Discard project and start new", role: .destructive) { beginProject(savePlates: false) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This resets all plates and Undo history. Save keeps each nonempty plate as a separate 3MF in OrcaSlicer/Projects. Your current print presets stay selected.")
+            }
+            .alert("Save current plate", isPresented: $showProjectName) {
+                TextField("Project name", text: $projectName)
+                Button("Save") {
+                    Task { @MainActor in
+                        projectURL = await engine.saveProject3MF(title: projectName)
+                        status = engine.lastMessage
+                        if projectURL == nil { operationError = engine.lastMessage }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Save a new 3MF in OrcaSlicer/Projects. Use Recent files to open it again.")
+            }
             .alert(String(localized: "Model export warning"), isPresented: Binding(
                 get: { modelExportWarning != nil },
                 set: { if !$0 { modelExportWarning = nil } }
@@ -5461,7 +5576,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        layerEditor != nil || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {
@@ -5498,7 +5613,7 @@ struct OrcaRootView: View {
                 if success { fitCameraRequest = .init(); engine.rememberRecent(url: document.url) }
             case .model(let append):
                 success = await engine.loadDocumentModel(url: document.url, append: append)
-                if success { fitCameraRequest = .init() }
+                if success { fitCameraRequest = .init(); projectURL = nil }
                 status = engine.lastMessage
                 if success { engine.rememberRecent(url: document.url) }
             case .settings(let preset):

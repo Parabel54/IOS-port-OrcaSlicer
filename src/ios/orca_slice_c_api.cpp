@@ -3404,8 +3404,10 @@ int orca_session_save_3mf(orca_session_t *s, const char *path)
     }
     try {
         ensure_default_config(s);
-        // Official store_3mf(path, model, config, fullpath_sources, thumbnail, zip64)
-        bool ok = store_3mf(path, &s->model, &s->config, false, nullptr, true);
+        // Project files and any inactive snapshots shared as plates must not
+        // carry the connection settings of an imported printer profile.
+        bool ok = store_3mf_filtered(path, &s->model, &s->config, false, nullptr, true,
+                                     is_printer_connection_option);
         if (!ok) {
             s->set_error("store_3mf failed");
             return -3;

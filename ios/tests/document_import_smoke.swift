@@ -27,6 +27,31 @@ struct DocumentImportSmoke {
         precondition(second != first && second.lastPathComponent == first.lastPathComponent)
         let stillOriginal = try Data(contentsOf: first)
         precondition(stillOriginal == bytes)
+        let history = RecentProjectFiles(root: root.appendingPathComponent("OrcaSlicer"))
+        let importKey = "Imports/\(UUID().uuidString)/part.3mf"
+        let savedKey = "Projects/\(UUID().uuidString)/Cube - Plate 1.3mf"
+        let toolpathKey = "Imports/\(UUID().uuidString)/part.GCODE"
+        let keys = [importKey, savedKey, toolpathKey]
+        let importedFile = history.resolve(importKey)!
+        for key in keys {
+            let url = history.resolve(key)!
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url)
+            precondition(history.key(for: url) == key && history.reachable(url))
+        }
+        let old = "/previous/container/Documents/OrcaSlicer/" + importKey
+        precondition(history.entries([old, savedKey, importKey, "untrusted", toolpathKey]) == keys)
+        let overflow = (0..<21).map { "Imports/\(UUID().uuidString)/item-\($0).stl" }
+        precondition(history.entries(overflow) == Array(overflow.prefix(12)))
+        precondition(history.resolve("Imports/../test.3mf") == nil)
+        precondition(history.resolve("Imports/\(UUID().uuidString)/other/x.3mf") == nil)
+        precondition(history.resolve("Projects/\(UUID().uuidString)/settings.json") == nil)
+        precondition(history.key(for: source) == nil)
+        try fm.removeItem(at: importedFile)
+        precondition(!history.reachable(importedFile))
+        try fm.createSymbolicLink(at: importedFile, withDestinationURL: source)
+        precondition(!history.reachable(importedFile))
+        print("PASS: recent models, projects and toolpaths, container relocation, path checks, 12-item cap, duplicates and missing files")
         do { _ = try store.copy(root.appendingPathComponent("missing.stl")); preconditionFailure("Missing file accepted") }
         catch {}
         do { _ = try store.copy(URL(string: "https://example.invalid/model.stl")!); preconditionFailure("Remote URL accepted as a file") }

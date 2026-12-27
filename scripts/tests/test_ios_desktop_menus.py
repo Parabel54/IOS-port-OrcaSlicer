@@ -170,7 +170,7 @@ class DesktopMenusTests(unittest.TestCase):
         for source, declaration, anchors in (
             (app, 'private var fileProjectMenu:', (
                 'requestDocumentPicker(.model(append: false))', 'requestDocumentPicker(.model(append: true))',
-                'requestDocumentPicker(.settings(preset: nil))', 'engine.saveProject3MF()',
+                'requestDocumentPicker(.settings(preset: nil))', 'engine.saveProject3MF(',
                 'ModelExportFormat.allCases', 'exportPreviewToolpaths(from: button)',
                 'exportSlicedProject(from: button)', 'exportSlicedProject(allPlates: true',
                 'exportUserPresetsZip(from: button)', 'engine.exportConfigJSON()', 'showDockPanel = true',
@@ -218,7 +218,13 @@ class DesktopMenusTests(unittest.TestCase):
         extensions = set(re.findall(r'"([^"]+)"', model_extensions[1]))
         self.assertTrue({'3mf', 'stl', 'step', 'svg', 'obj', 'amf'} <= extensions)
         self.assertNotIn('zip', extensions, 'Review the model ZIP gap')
-        self.assertNotIn('recentModelPaths', app, 'Review the Recent files availability')
+        if read is read_tree:
+            self.assertIn('engine.recentModelPaths', app)
+            self.assertIn('engine.forgetRecent(', app)
+            self.assertIn('await engine.startNewProject()', app)
+            self.assertIn('engine.saveProject3MF(allPlates: true)', app)
+        else:
+            self.assertNotIn('recentModelPaths', app)
         self.assertIn('DisclosureGroup("G-code source"', app)
 
     def test_worktree_ios_routes(self):

@@ -2438,14 +2438,20 @@ final class OrcaEngine: ObservableObject {
 
     // MARK: Recent files
     private static let recentKey = "orca.recent.models"
-    @Published var recentModelPaths: [String] = UserDefaults.standard.stringArray(forKey: OrcaEngine.recentKey) ?? []
+    @Published private(set) var recentModelPaths = RecentProjectFiles.shared.entries(
+        UserDefaults.standard.stringArray(forKey: OrcaEngine.recentKey) ?? [])
 
     func rememberRecent(url: URL) {
-        var list = recentModelPaths.filter { $0 != url.path }
-        list.insert(url.path, at: 0)
-        if list.count > 12 { list = Array(list.prefix(12)) }
+        guard let key = RecentProjectFiles.shared.key(for: url) else { return }
+        let list = RecentProjectFiles.shared.entries([key] + recentModelPaths)
         recentModelPaths = list
         UserDefaults.standard.set(list, forKey: Self.recentKey)
+    }
+
+    func forgetRecent(_ key: String? = nil) {
+        if let key { recentModelPaths.removeAll { $0 == key } }
+        else { recentModelPaths = [] }
+        UserDefaults.standard.set(recentModelPaths, forKey: Self.recentKey)
     }
 
     @discardableResult
@@ -3532,29 +3538,111 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    /// Save plate + config as 3MF via official store_3mf.
-    func saveProject3MF() -> URL? {
+    /// Save each selected plate in its own directory. A failed write never
+    /// replaces an earlier 3MF or clears the plate being edited.
+    @MainActor
+    func saveProject3MF(allPlates: Bool = false, title: String? = nil) async -> URL? {
         #if ORCA_LINKED
-        guard !sessionBusy, !sliceRunning, !presetsLoading else {
-            lastMessage = "Wait for the current operation to finish"
+        guard requireIdleSession(), let session else { return nil }
+        let active = currentPlateIndex
+        let sources: [(Int, URL?)] = plates.indices.compactMap { index in
+            if index == active { return hasModel ? (index, nil) : nil }
+            guard allPlates, let input = plates[index].snapshot, input.pathExtension == "3mf" else { return nil }
+            return (index, input)
+        }
+        guard !sources.isEmpty else { lastMessage = String(localized: "Nothing to save"); return nil }
+        let folder = RecentProjectFiles.shared.root.appendingPathComponent("Projects", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let name = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = name.lowercased().hasSuffix(".3mf") ? String(name.dropLast(4)) : name
+        let base = stem.isEmpty ? "OrcaSlicer" : stem
+        guard base.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/:\\"))) == nil,
+              base.utf8.count <= 180 else {
+            lastMessage = String(localized: "Choose a shorter name without path separators.")
             return nil
         }
-        guard let s = session, hasModel else {
-            lastMessage = "Nothing to save"
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Saving project…")
+        defer { sessionBusy = false }
+        do {
+            let files = try await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                var results: [URL] = []
+                for (index, input) in sources {
+                    let stem = allPlates ? "\(base) - Plate \(index + 1)" : base
+                    let output = folder.appendingPathComponent(stem).appendingPathExtension("3mf")
+                    if let input {
+                        try manager.copyItem(at: input, to: output)
+                    } else {
+                        let s = OpaquePointer(bitPattern: bits)
+                        guard output.path.withCString({ orca_session_save_3mf(s, $0) }) == 0 else {
+                            throw SliceError(message: orca_session_last_error(s).map { String(cString: $0) } ??
+                                             String(localized: "Could not save a plate."))
+                        }
+                    }
+                    guard let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    results.append(output)
+                }
+                return results
+            }.value
+            for file in files.reversed() { rememberRecent(url: file) }
+            lastMessage = String(localized: "Saved to OrcaSlicer/Projects · \(files.count) file(s)")
+            return files.first
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            lastMessage = error.localizedDescription
             return nil
         }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("orcaslicer_project.3mf")
-        let rc = out.path.withCString { orca_session_save_3mf(s, $0) }
-        if rc != 0 {
-            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "save_3mf failed"
-            return nil
-        }
-        lastMessage = "Saved \(out.lastPathComponent)"
-        return out
         #else
-        lastMessage = "Not linked"
         return nil
+        #endif
+    }
+
+    @MainActor
+    func startNewProject() async -> Bool {
+        #if ORCA_LINKED
+        guard requireIdleSession(), let session else { return false }
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Starting new project…")
+        defer { sessionBusy = false }
+        var discard = Set((undoStack + redoStack).map(\.url))
+        for plate in plates {
+            if let file = plate.snapshot { discard.insert(file) }
+            discard.formUnion((plate.undo + plate.redo).map(\.url))
+        }
+        let bits = UInt(bitPattern: session)
+        let cleared = await Task.detached(priority: .userInitiated) {
+            orca_session_clear_model(OpaquePointer(bitPattern: bits)) == 0
+        }.value
+        guard cleared else { lastMessage = String(localized: "Could not clear the project."); return false }
+        plates = [PlateSlot()]
+        currentPlateIndex = 0
+        plateCount = 1
+        undoStack = []
+        redoStack = []
+        refreshUndoFlags()
+        restoreCalibration(nil, in: session)
+        explodeFactor = 0
+        modelName = nil
+        hasModel = false
+        selectedObjectIndex = -1
+        clearPaintOverlay()
+        refreshObjectList()
+        refreshMesh()
+        refreshBounds()
+        refreshModelInfo()
+        lastMessage = String(localized: "New project")
+        let files = discard
+        Task.detached(priority: .utility) {
+            for url in files { try? FileManager.default.removeItem(at: url) }
+        }
+        return true
+        #else
+        return false
         #endif
     }
 
@@ -4019,6 +4107,24 @@ final class OrcaEngine: ObservableObject {
               currentPlateIndex == 0, plateCount == 1, !canUndo, !canRedo,
               objectInstanceCounts == [originalCopies] else {
             return "FAIL: plate switch lost the original or crossed Undo histories"
+        }
+        let previousRecents = recentModelPaths
+        defer {
+            recentModelPaths = previousRecents
+            UserDefaults.standard.set(previousRecents, forKey: Self.recentKey)
+        }
+        guard await duplicateCurrentPlate(), await saveProject3MF(title: "../unsafe") == nil,
+              let saved = await saveProject3MF(allPlates: true, title: "Fixture.3mf") else {
+            return "FAIL: project save and path validation"
+        }
+        let savedFolder = saved.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: savedFolder) }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: savedFolder.path))?.sorted()
+        guard names == ["Fixture - Plate 1.3mf", "Fixture - Plate 2.3mf"],
+              RecentProjectFiles.shared.reachable(saved), recentModelPaths.first == RecentProjectFiles.shared.key(for: saved),
+              await startNewProject(), !hasModel, plateCount == 1, objectCount == 0, !canUndo, !canRedo,
+              await loadDocumentModel(url: saved, append: false), objectInstanceCounts == [originalCopies] else {
+            return "FAIL: save both plates, new project, and reopen saved project"
         }
         return "PASS: distinct plate histories and slots, Duplicate plate, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else

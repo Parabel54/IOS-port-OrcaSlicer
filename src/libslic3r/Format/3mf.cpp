@@ -2364,10 +2364,12 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         typedef std::vector<BuildItem> BuildItemsList;
         typedef std::map<int, ObjectData> IdToObjectDataMap;
 
+        Skip3MFOption m_skip;
         bool m_fullpath_sources{ true };
         bool m_zip64 { true };
 
     public:
+        explicit _3MF_Exporter(Skip3MFOption skip) : m_skip(skip) {}
         bool save_model_to_file(const std::string& filename, Model& model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64);
 
     private:
@@ -3006,6 +3008,7 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
                     // store range configuration
                     const ModelConfig& config = range.second;
                     for (const std::string& opt_key : config.keys()) {
+                        if (m_skip && m_skip(opt_key)) continue;
                         pt::ptree& opt_tree = range_tree.add("option", config.opt_serialize(opt_key));
                         opt_tree.put("<xmlattr>.opt_key", opt_key);
                     }
@@ -3132,7 +3135,7 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         std::string out = buffer;
 
         for (const std::string &key : config.keys())
-            if (key != "compatible_printers")
+            if (key != "compatible_printers" && !(m_skip && m_skip(key)))
                 out += "; " + key + " = " + config.opt_serialize(key) + "\n";
 
         if (!out.empty()) {
@@ -3167,6 +3170,7 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
 
                 // stores object's config data
                 for (const std::string& key : obj->config.keys()) {
+                    if (m_skip && m_skip(key)) continue;
                     stream << "  <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << OBJECT_TYPE << "\" " << KEY_ATTR << "=\"" << key << "\" " << VALUE_ATTR << "=\"" << obj->config.opt_serialize(key) << "\"/>\n";
                 }
 
@@ -3231,6 +3235,7 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
 
                             // stores volume's config data
                             for (const std::string& key : volume->config.keys()) {
+                                if (m_skip && m_skip(key)) continue;
                                 // Seam settings are inactive but must survive changing the helper back into a part/modifier.
                                 const bool dormant = volume->is_precise_seam();
                                 const std::string stored_key = dormant ? PRECISE_SEAM_CONFIG_PREFIX + key : key;
@@ -3310,13 +3315,18 @@ bool restore_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutio
 
 bool store_3mf(const char* path, Model* model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64)
 {
+    return store_3mf_filtered(path, model, config, fullpath_sources, thumbnail_data, zip64, nullptr);
+}
+
+bool store_3mf_filtered(const char* path, Model* model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64, Skip3MFOption skip)
+{
     // All export should use "C" locales for number formatting.
     CNumericLocalesSetter locales_setter;
 
     if (path == nullptr || model == nullptr)
         return false;
 
-    _3MF_Exporter exporter;
+    _3MF_Exporter exporter(skip);
     bool res = exporter.save_model_to_file(path, *model, config, fullpath_sources, thumbnail_data, zip64);
     if (!res)
         exporter.log_errors();
