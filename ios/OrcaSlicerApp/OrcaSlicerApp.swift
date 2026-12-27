@@ -2781,7 +2781,7 @@ struct OrcaRootView: View {
                 .accessibilityLabel("View controls")
                 .accessibilityIdentifier("viewport-view-menu")
             if showZoomButton {
-                Button { selectCameraView(.home, fitting: canFitSelection ? .selection : .plate) } label: {
+                Button { selectCameraView(.plate, fitting: canFitSelection ? .selection : .plate) } label: {
                     viewportCameraIcon("magnifyingglass")
                 }
                 .buttonStyle(.plain)

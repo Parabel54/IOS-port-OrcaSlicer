@@ -76,7 +76,7 @@ enum PlateTouchMode: String, CaseIterable, Identifiable {
 }
 
 enum CameraPreset: String, CaseIterable {
-    case front = "Front", right = "Right", back = "Back", left = "Left", top = "Top", bottom = "Bottom", home = "Home"
+    case front = "Front", right = "Right", back = "Back", left = "Left", top = "Top", bottom = "Bottom", home = "Home", plate = "Plate"
     var direction: SIMD3<Float> {
         switch self {
         case .front: return SIMD3(0, 0, 1)
@@ -86,6 +86,7 @@ enum CameraPreset: String, CaseIterable {
         case .top: return SIMD3(0, 1, 0)
         case .bottom: return SIMD3(0, -1, 0)
         case .home: return simd_normalize(SIMD3(0.55, 0.65, 0.8))
+        case .plate: return simd_normalize(SIMD3(0, 1, 1))
         }
     }
 
@@ -113,6 +114,68 @@ struct CameraFitRequest: Equatable {
     init(_ target: Target = .content) { self.target = target }
 }
 
+struct PrepareOverhangSettings: Equatable, Sendable {
+    let normalLimit: Float
+    let up: SIMD3<Float>
+
+    init(option: (String) -> String?) {
+        func absolute(_ key: String, relativeTo reference: Double, default fallback: Double) -> Double {
+            guard let value = option(key)?.trimmingCharacters(in: .whitespaces),
+                  let number = Double(value.trimmingCharacters(in: CharacterSet(charactersIn: "%"))), number.isFinite
+            else { return fallback }
+            return value.hasSuffix("%") ? reference * number / 100 : number
+        }
+        let angle: Double
+        let degrees = absolute("support_threshold_angle", relativeTo: 1, default: 30)
+        if degrees > 0 {
+            angle = min(degrees + 1, 89) * .pi / 180
+        } else if option("support_type")?.hasPrefix("tree") == true {
+            angle = .pi / 6
+        } else {
+            let diameters = option("nozzle_diameter")?.split(separator: ",").map {
+                Double($0.trimmingCharacters(in: .whitespaces)) ?? 0.4
+            } ?? []
+            let wallTool = max(1, option("outer_wall_filament_id").flatMap(Int.init) ?? 1) - 1
+            let diameter = diameters.indices.contains(wallTool) ? diameters[wallTool] : (diameters.first ?? 0.4)
+            let width = absolute("outer_wall_line_width", relativeTo: diameter, default: 0)
+            let defaultWidth = absolute("line_width", relativeTo: diameter, default: 0)
+            let perimeter = width > 0 ? width : (defaultWidth > 0 ? defaultWidth : diameter)
+            let overlap = absolute("support_threshold_overlap", relativeTo: perimeter, default: perimeter / 2)
+            let offset = max(0, perimeter - overlap)
+            let height = absolute("layer_height", relativeTo: 1, default: 0.2)
+            angle = offset <= 0.0001 ? 89 * .pi / 180 : min(atan(max(0, height) / offset), 89 * .pi / 180)
+        }
+        normalLimit = Float(-cos(angle))
+        let x = absolute("build_plate_tilt_x", relativeTo: 1, default: 0) * .pi / 180
+        let y = absolute("build_plate_tilt_y", relativeTo: 1, default: 0) * .pi / 180
+        up = simd_normalize(SIMD3(Float(tan(y)), Float(tan(x)), 1))
+    }
+
+    func facets(in mesh: MeshGeometry, cancelled: () -> Bool = { false }) -> (overhangs: [UInt32], contacts: [UInt32]) {
+        func point(_ index: UInt32) -> SIMD3<Float> {
+            let offset = 3 * Int(index)
+            return SIMD3(mesh.positions[offset], mesh.positions[offset + 1], mesh.positions[offset + 2])
+        }
+        var overhangs: [UInt32] = [], contacts: [UInt32] = []
+        for face in 0..<(mesh.indices.count / 3) {
+            if face % 4096 == 0, cancelled() { return ([], []) }
+            let offset = face * 3
+            let i = mesh.indices[offset], j = mesh.indices[offset + 1], k = mesh.indices[offset + 2]
+            guard max(i, max(j, k)) < mesh.vertexCount else { continue }
+            let a = point(i), b = point(j), c = point(k)
+            let normal = simd_cross(b - a, c - a)
+            let length = simd_length(normal)
+            guard length > 0.0000001 else { continue }
+            if max(abs(a.z), max(abs(b.z), abs(c.z))) < 0.1 {
+                contacts.append(contentsOf: [i, j, k])
+            } else if simd_dot(normal, up) / length < normalLimit - 0.0001 {
+                overhangs.append(contentsOf: [i, j, k])
+            }
+        }
+        return (overhangs, contacts)
+    }
+}
+
 /// Desktop Camera::auto_type only returns to perspective after an automatic
 /// face view. A manual projection choice cancels that automatic transition.
 struct CameraViewPolicy {
@@ -120,7 +183,7 @@ struct CameraViewPolicy {
 
     mutating func select(_ view: CameraPreset, automatic: Bool, current: CameraProjection) -> CameraProjection {
         guard automatic else { reset(); return current }
-        if view != .home { automaticallyAligned = true; return .orthographic }
+        if view != .home && view != .plate { automaticallyAligned = true; return .orthographic }
         return orbit(automatic: automatic, current: current)
     }
 
@@ -307,6 +370,9 @@ struct PlateSceneView: UIViewRepresentable {
     var show3DNavigator = true
     var showAxes = true
     var showGridlines = true
+    var showWireframe = false
+    var showXRay = false
+    var overhangSettings: PrepareOverhangSettings?
     /// Optional machine bed texture / cover PNG path (from system profiles)
     var bedTexturePath: String? = nil
     var accent: UIColor = UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1)
@@ -578,6 +644,7 @@ struct PlateSceneView: UIViewRepresentable {
 
     static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) {
         coordinator.stopToolheadMotion()
+        coordinator.overhangTask?.cancel()
         view.isPlaying = false
         view.scene?.isPaused = true
         view.delegate = nil
@@ -696,6 +763,10 @@ struct PlateSceneView: UIViewRepresentable {
                 }
                 context.coordinator.lastFilamentPaintRevision = filamentPaintRevision
             }
+        }
+
+        if let model = content.childNode(withName: "model", recursively: false) {
+            context.coordinator.updatePrepareModes(model, view: self, rebuilt: rebuildModel)
         }
 
         if context.coordinator.lastFitRequest != fitRequest {
@@ -1675,7 +1746,7 @@ struct PlateSceneView: UIViewRepresentable {
 
 // MARK: - Mesh from C API
 
-struct MeshGeometry {
+struct MeshGeometry: Sendable {
     var positions: [Float] // xyz * n  (slic3r Z-up)
     var indices: [UInt32]
     var min: SIMD3<Float>
