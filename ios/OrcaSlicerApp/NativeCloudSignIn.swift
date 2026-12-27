@@ -20,16 +20,27 @@ final class NativeCloudSignIn: NSObject, ASWebAuthenticationPresentationContextP
         try await authorize { try await OrcaCloudAPI().singleSignOn(domain: domain, pkce: $0) }
     }
 
-    private func authorize(makeURL: @escaping (OrcaPKCE) async throws -> URL) async throws -> (code: String, verifier: String) {
+    func signInSimplyPrint() async throws -> (code: String, verifier: String) {
+        try await authorize(port: SimplyPrintOAuth.callbackPort,
+                            callback: { pkce, target in try SimplyPrintOAuth.code(from: target, state: pkce.state) }) {
+            SimplyPrintOAuth.authorizationURL(state: $0.state, challenge: $0.challenge)
+        }
+    }
+
+    private func authorize(port: UInt16 = 41172, callback: (@Sendable (OrcaPKCE, String) throws -> String)? = nil,
+                           makeURL: @escaping (OrcaPKCE) async throws -> URL) async throws -> (code: String, verifier: String) {
         guard continuation == nil else { throw OrcaCloudError.unavailable }
-        let pkce = try OrcaPKCE()
+        let pkce = try OrcaPKCE(port: port)
         let identifier = UUID()
         flowID = identifier
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 do {
-                    let server = try OrcaOAuthLoopbackServer(pkce: pkce)
+                    let server = try OrcaOAuthLoopbackServer(port: port, readCode: { target in
+                        if let callback { return try callback(pkce, target) }
+                        return try pkce.code(from: target)
+                    })
                     self.server = server
                     server.start(onReady: { [weak self] in
                         Task { @MainActor in
@@ -93,14 +104,16 @@ final class NativeCloudSignIn: NSObject, ASWebAuthenticationPresentationContextP
 /// The registered desktop callback uses localhost. Only loopback peers are
 /// accepted, with a bounded HTTP request, exact host/path and one-time PKCE state.
 private final class OrcaOAuthLoopbackServer {
-    private let pkce: OrcaPKCE
+    private let port: UInt16
+    private let readCode: @Sendable (String) throws -> String
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.orcaslicer.ios.oauth-loopback")
     private var consumed = false
 
-    init(pkce: OrcaPKCE) throws {
-        self.pkce = pkce
-        listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: pkce.port)!)
+    init(port: UInt16, readCode: @escaping @Sendable (String) throws -> String) throws {
+        self.port = port
+        self.readCode = readCode
+        listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
     }
 
     func start(onReady: @escaping () -> Void, onCode: @escaping (String) -> Void, onFailure: @escaping () -> Void) {
@@ -147,11 +160,11 @@ private final class OrcaOAuthLoopbackServer {
                 let request = (lines.first ?? "").components(separatedBy: " ")
                 let hosts = lines.dropFirst().filter { $0.lowercased().hasPrefix("host:") }
                     .map { $0.dropFirst(5).trimmingCharacters(in: .whitespaces).lowercased() }
-                let allowedHosts = ["localhost:\(self.pkce.port)", "127.0.0.1:\(self.pkce.port)", "[::1]:\(self.pkce.port)"]
+                let allowedHosts = ["localhost:\(self.port)", "127.0.0.1:\(self.port)", "[::1]:\(self.port)"]
                 let code: String?
                 if !self.consumed, request.count == 3, request[0] == "GET", request[2].hasPrefix("HTTP/1."),
                    hosts.count == 1, allowedHosts.contains(hosts[0]) {
-                    code = try? self.pkce.code(from: request[1])
+                    code = try? self.readCode(request[1])
                 } else { code = nil }
                 if code != nil { self.consumed = true }
                 let body = code == nil ? "Invalid sign-in callback." : "Sign-in received. You can return to OrcaSlicer."

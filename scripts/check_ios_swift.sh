@@ -94,6 +94,12 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 "$TEST_DIR/printer-os" "$ROOT/ios/tests/printer_os_server.py"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/tests/simplyprint_smoke.swift" -o "$TEST_DIR/simplyprint"
+"$TEST_DIR/simplyprint" "$ROOT/ios/tests/simplyprint_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/tests/startup_recovery_smoke.swift" -o "$TEST_DIR/startup-recovery"
 "$TEST_DIR/startup-recovery"

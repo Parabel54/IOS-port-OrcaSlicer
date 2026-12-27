@@ -23,6 +23,7 @@ struct PrinterConnectionsPanel: View {
     var queueSlug: String? = nil
     var obicoPrinterID: String? = nil
     var printerOSAccount: String? = nil
+    var simplyPrintConnectionID: UUID? = nil
     var prusaLink: PrusaLinkConnectionOptions? = nil
     let onOpenPresets: () -> Void
     let onSelect: (PrinterConnection) -> Void
@@ -77,7 +78,8 @@ struct PrinterConnectionsPanel: View {
             Button("Save current connection") {
                 connections.save(name: name, address: address, kind: kind, apiKey: apiKey,
                                  serialNumber: serialNumber, queueSlug: queueSlug, obicoPrinterID: obicoPrinterID,
-                                 printerOSAccount: printerOSAccount, prusaLink: prusaLink)
+                                 printerOSAccount: printerOSAccount, simplyPrintConnectionID: simplyPrintConnectionID,
+                                 prusaLink: prusaLink)
             }
             if !connections.message.isEmpty {
                 Text(connections.message).font(.caption)
@@ -127,6 +129,8 @@ struct RemotePrinterRoutePanel: View {
                         Text("Use a direct printer address on your VPN for WebSocket starts on port 3030. HTTPS relay routes support uploads.")
                     } else if printer.kind == SerialPrintHostKind.mks.rawValue {
                         Text("Use an address that reaches both the printer's HTTP server and TCP port 8080, such as its address on your VPN.")
+                    } else if printer.kind == SimplyPrintClient.kind {
+                        Text("SimplyPrint accounts use the hosted SimplyPrint service.")
                     } else if printer.kind == PrinterOSClient.kind {
                         Text("A saved 3DPrinterOS session uses its original HTTPS service address.")
                     } else if printer.kind == ObicoClient.kind {

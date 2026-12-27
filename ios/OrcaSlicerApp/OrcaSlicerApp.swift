@@ -560,6 +560,7 @@ struct OrcaRootView: View {
             if let job = crealityPrintUploadedJob, job.source != source { invalidateCrealityPrintUpload() }
             if let job = elegooUploadedJob, job.source != source { invalidateElegooUpload() }
             if let job = printerOSUploadedJob, job.source != source { invalidatePrinterOSUpload() }
+            if let job = simplyPrintUploadedJob, job.source != source { invalidateSimplyPrintUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { loading in
@@ -694,6 +695,7 @@ struct OrcaRootView: View {
         case repetier = "Repetier Server"
         case obico = "Obico"
         case printerOS = "3DPrinterOS"
+        case simplyPrint = "SimplyPrint"
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
         case crealityPrint = "Creality Print"
@@ -714,6 +716,7 @@ struct OrcaRootView: View {
             case .repetier: return "Repetier Server host"
             case .obico: return "Obico server"
             case .printerOS: return "3DPrinterOS server"
+            case .simplyPrint: return "SimplyPrint server"
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
             case .crealityPrint: return "Creality Print host"
@@ -735,6 +738,7 @@ struct OrcaRootView: View {
             case .repetier: return "http://repetier.local:3344"
             case .obico: return ObicoClient.defaultAddress
             case .printerOS: return PrinterOSClient.defaultAddress
+            case .simplyPrint: return SimplyPrintClient.serviceAddress
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
             case .crealityPrint: return "creality.local"
@@ -799,6 +803,10 @@ struct OrcaRootView: View {
     @State private var printerOSProjectName = ""
     @State private var printerOSUploadedJob: PrinterOSUploadedJob?
     @State private var printerOSConfirmedJobID: UUID?
+    @State private var simplyPrintConnectionID: UUID?
+    @State private var simplyPrintAuthorization: NativeCloudSignIn?
+    @State private var simplyPrintUploadedJob: SimplyPrintUpload?
+    @State private var simplyPrintConfirmedJobID: UUID?
     @State private var uploadFolder = ""
     @State private var astroBoxPrintRequest: AstroBoxPrintRequest?
     @State private var confirmHostStart = false
@@ -901,6 +909,7 @@ struct OrcaRootView: View {
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
                                         obicoPrinterID: hostType == .obico ? obicoPrinterID : nil,
                                         printerOSAccount: hostType == .printerOS ? printerOSAccount : nil,
+                                        simplyPrintConnectionID: hostType == .simplyPrint ? simplyPrintConnectionID : nil,
                                         prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil,
                                         onOpenPresets: { showProcess = true }) { printer in
                     selectPrinterConnection(printer)
@@ -1017,6 +1026,7 @@ struct OrcaRootView: View {
                     else if hostType == .obico { printerHost = "" }
                     hostType = type
                     if type == .printerOS { printerHost = PrinterOSClient.defaultAddress }
+                    if type == .simplyPrint { printerHost = SimplyPrintClient.serviceAddress }
                 })) {
                     ForEach(PrinterHostType.allCases) { t in
                         Text(t.rawValue).tag(t)
@@ -1048,7 +1058,7 @@ struct OrcaRootView: View {
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if hostType == .prusalink { prusaLinkAuthFields }
-                    if hostType.hasCredential, hostType != .printerOS,
+                    if hostType.hasCredential, hostType != .printerOS, hostType != .simplyPrint,
                        PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
                             hostType == .prusalink && prusaLinkAuthMode == .digest ? "PrusaLink password" : hostType.credentialLabel,
@@ -1074,6 +1084,7 @@ struct OrcaRootView: View {
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .obico { obicoConnectionOptions }
                 if hostType == .printerOS { printerOSOptions }
+                if hostType == .simplyPrint { simplyPrintOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
                 if [.astrobox, .flashair, .obico, .crealityPrint].contains(hostType) { storageHostOptions }
                 if hostType == .mks {
@@ -1151,7 +1162,7 @@ struct OrcaRootView: View {
                         } label: {
                             HStack {
                                 if isJobBusy { ProgressView().tint(.white) }
-                                Text(printerOSStartLabel)
+                                Text(hostStartLabel)
                                     .fontWeight(.bold)
                             }
                             .frame(maxWidth: .infinity)
@@ -1163,7 +1174,7 @@ struct OrcaRootView: View {
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
                         .confirmationDialog(hostStartConfirmationTitle, isPresented: $confirmHostStart, titleVisibility: .visible) {
-                            Button(printerOSStartLabel) {
+                            Button(hostStartLabel) {
                                 Task { await startConfirmedHostPrint() }
                             }
                         } message: {
@@ -1181,6 +1192,8 @@ struct OrcaRootView: View {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             } else if let job = printerOSUploadedJob {
                                 Text("Open \(job.filename) in 3DPrinterOS to choose a printer and start in the browser?")
+                            } else if let job = simplyPrintUploadedJob {
+                                Text("Import \(job.filename) into SimplyPrint to choose a printer or queue in the browser?")
                             }
                         }
                         .sheet(item: $crealityPrintStartPlan) { plan in
@@ -1287,6 +1300,11 @@ struct OrcaRootView: View {
 
     private var canStartPrint: Bool {
         if hostType == .flashair || hostType == .elegooLinkCC2 { return false }
+        if hostType == .simplyPrint {
+            guard let job = simplyPrintUploadedJob else { return false }
+            return SimplyPrintClient.validatedEndpoint(printerHost) != nil && !octoApiKey.isEmpty
+                && job.source == engine.gcodeURL && job.connectionID == simplyPrintConnectionID
+        }
         if hostType == .printerOS {
             let endpoint = PrinterOSClient.validatedEndpoint(printerHost)
             return !octoApiKey.isEmpty && printerOSUploadedJob?.canOpenQuickPrint == true
@@ -1325,6 +1343,10 @@ struct OrcaRootView: View {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
         if hostType == .obico { return selectedObicoPrinter != nil }
+        if hostType == .simplyPrint {
+            return simplyPrintConnectionID != nil && !octoApiKey.isEmpty
+                && SimplyPrintClient.validatedEndpoint(printerHost) != nil
+        }
         if hostType == .printerOS {
             guard !octoApiKey.isEmpty, printerOSCatalogModel == printerOSModel,
                   let catalog = printerOSCatalog,
@@ -1401,6 +1423,11 @@ struct OrcaRootView: View {
         printerOSProjectName = ""
         printerOSUploadedJob = nil
         printerOSConfirmedJobID = nil
+        simplyPrintConnectionID = nil
+        simplyPrintAuthorization?.cancel()
+        simplyPrintAuthorization = nil
+        simplyPrintUploadedJob = nil
+        simplyPrintConfirmedJobID = nil
         uploadFolder = ""
         astroBoxPrintRequest = nil
         confirmHostStart = false
@@ -1437,6 +1464,7 @@ struct OrcaRootView: View {
             repetierQueueSlug = printer.queueSlug ?? ""
             obicoPrinterID = printer.obicoPrinterID ?? ""
             printerOSAccount = printer.printerOSAccount
+            simplyPrintConnectionID = printer.simplyPrintConnectionID
             printerStatus = "Selected \(printer.name)"
         } catch { connections.message = error.localizedDescription }
     }
@@ -1455,6 +1483,7 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
         case .printerOS: await refreshPrinterOSCatalog()
+        case .simplyPrint: await connectSimplyPrint()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
@@ -1475,6 +1504,7 @@ struct OrcaRootView: View {
         case .repetier: await sendRepetierGCode(.store)
         case .obico: await sendObicoGCode()
         case .printerOS: await uploadGCodeToPrinterOS()
+        case .simplyPrint: await uploadGCodeToSimplyPrint()
         case .astrobox, .flashair: await transferStorageHostGCode()
         case .crealityPrint: await uploadGCodeToCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await uploadGCodeToElegoo()
@@ -1513,6 +1543,10 @@ struct OrcaRootView: View {
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
         case .crealityPrint: await prepareCrealityPrintStart()
+        case .simplyPrint:
+            guard canStartPrint, let job = simplyPrintUploadedJob else { return }
+            simplyPrintConfirmedJobID = job.id
+            confirmHostStart = true
         case .printerOS:
             guard canStartPrint, let job = printerOSUploadedJob else { return }
             printerOSConfirmedJobID = job.id
@@ -1536,7 +1570,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1550,6 +1584,7 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
         case .printerOS: await refreshPrinterOSCatalog()
+        case .simplyPrint: await connectSimplyPrint()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
@@ -1869,6 +1904,8 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
+        } else if hostType == .simplyPrint {
+            openSimplyPrintImport()
         } else if hostType == .printerOS {
             openPrinterOSQuickPrint()
         } else if hostType == .elegooLink {
@@ -1905,13 +1942,122 @@ struct OrcaRootView: View {
         obicoPrinters.first { $0.id == obicoPrinterID }
     }
 
-    private var printerOSStartLabel: LocalizedStringKey {
-        hostType == .printerOS ? "Open Quick Print" : "Start print"
+    private var hostStartLabel: LocalizedStringKey {
+        switch hostType {
+        case .printerOS: return "Open Quick Print"
+        case .simplyPrint: return "Import in SimplyPrint"
+        default: return "Start print"
+        }
     }
 
     private var hostStartConfirmationTitle: LocalizedStringKey {
-        hostType == .printerOS ? "Open Quick Print?" : "Start this print?"
+        switch hostType {
+        case .printerOS: return "Open Quick Print?"
+        case .simplyPrint: return "Import in SimplyPrint?"
+        default: return "Start this print?"
+        }
     }
+
+    private var simplyPrintOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if octoApiKey.isEmpty {
+                Button("Link SimplyPrint account") { Task { await beginSimplyPrintSignIn() } }
+                    .disabled(isConnecting || isJobBusy)
+            } else {
+                Button("Sign out of SimplyPrint") {
+                    guard let id = simplyPrintConnectionID else { return }
+                    do {
+                        try connections.updateSimplyPrintCredential(connectionID: id, credential: nil)
+                        resetPrinterConnection()
+                        octoApiKey = ""
+                    } catch { printerStatus = error.localizedDescription }
+                }
+                .disabled(isConnecting || isJobBusy)
+            }
+            if let authorization = simplyPrintAuthorization {
+                Button("Cancel sign-in") { authorization.cancel() }
+            }
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func beginSimplyPrintSignIn() async {
+        guard hostType == .simplyPrint, !isConnecting, !isJobBusy,
+              SimplyPrintClient.validatedEndpoint(printerHost) != nil else { return }
+        let authorization = NativeCloudSignIn()
+        simplyPrintAuthorization = authorization
+        isConnecting = true
+        defer {
+            simplyPrintAuthorization = nil
+            isConnecting = false
+        }
+        do {
+            let grant = try await authorization.signInSimplyPrint()
+            let credential = try await SimplyPrintClient.exchange(code: grant.code, verifier: grant.verifier)
+            guard simplyPrintAuthorization === authorization, hostType == .simplyPrint,
+                  !Task.isCancelled else { return }
+            octoApiKey = try credential.keychainValue()
+            simplyPrintConnectionID = UUID()
+            printerStatus = String(localized: "Linked to SimplyPrint")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func simplyPrintClient(accountID: UUID) throws -> SimplyPrintClient {
+        let credential = try SimplyPrintCredential.decode(octoApiKey)
+        return SimplyPrintClient(credential: credential) { refreshed in
+            guard hostType == .simplyPrint, simplyPrintConnectionID == accountID else {
+                throw SimplyPrintError.credentials
+            }
+            try connections.updateSimplyPrintCredential(connectionID: accountID, credential: refreshed)
+            octoApiKey = try refreshed.keychainValue()
+        }
+    }
+
+    private func connectSimplyPrint() async {
+        guard hostType == .simplyPrint, !isConnecting, !isJobBusy,
+              SimplyPrintClient.validatedEndpoint(printerHost) != nil else { return }
+        guard let id = simplyPrintConnectionID, !octoApiKey.isEmpty else { return await beginSimplyPrintSignIn() }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            try await simplyPrintClient(accountID: id).verify()
+            printerStatus = String(localized: "Connected to SimplyPrint")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func invalidateSimplyPrintUpload() {
+        simplyPrintUploadedJob = nil
+        simplyPrintConfirmedJobID = nil
+        confirmHostStart = false
+        lastUploadedFilename = nil
+    }
+
+    private func uploadGCodeToSimplyPrint() async {
+        guard canUploadGCode, let source = engine.gcodeURL, let id = simplyPrintConnectionID else { return }
+        isJobBusy = true
+        invalidateSimplyPrintUpload()
+        defer { isJobBusy = false }
+        do {
+            let job = try await simplyPrintClient(accountID: id).upload(source: source, connectionID: id)
+            guard hostType == .simplyPrint, simplyPrintConnectionID == id, engine.gcodeURL == source else {
+                throw SimplyPrintError.staleFile
+            }
+            simplyPrintUploadedJob = job
+            lastUploadedFilename = job.filename
+            printerStatus = String(localized: "Uploaded \(job.filename) to SimplyPrint.")
+            engine.recordHostJob(host: SimplyPrintClient.serviceAddress, file: job.filename, hostType: SimplyPrintClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func openSimplyPrintImport() {
+        guard !isConnecting, !isJobBusy, canStartPrint, let job = simplyPrintUploadedJob,
+              simplyPrintConfirmedJobID == job.id, let source = engine.gcodeURL, let id = simplyPrintConnectionID else { return }
+        simplyPrintConfirmedJobID = nil
+        do { UIApplication.shared.open(try job.importURL(source: source, connectionID: id)) }
+        catch { printerStatus = error.localizedDescription }
+    }
+
+
 
     private var printerOSModel: String { engine.getOption("printer_model") ?? "" }
 
@@ -2812,7 +2958,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

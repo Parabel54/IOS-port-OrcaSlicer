@@ -17,6 +17,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     var queueSlug: String? = nil
     var obicoPrinterID: String? = nil
     var printerOSAccount: String? = nil
+    var simplyPrintConnectionID: UUID? = nil
     var prusaLink: PrusaLinkPreferences? = nil
     var remoteAddress: String? = nil
     var useRemote: Bool? = nil
@@ -24,6 +25,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
         guard useRemote == true, let remoteAddress else { return address }
         if kind == ObicoClient.kind, !ObicoClient.allowsRoute(from: address, to: remoteAddress) { return address }
         if kind == PrinterOSClient.kind, !PrinterOSClient.allowsRoute(from: address, to: remoteAddress) { return address }
+        if kind == SimplyPrintClient.kind, SimplyPrintClient.validatedEndpoint(remoteAddress) == nil { return address }
         return remoteAddress
     }
 
@@ -64,6 +66,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
         if kind == "Flashforge TCP" { return validatedTCPURL(address) }
         if kind == ObicoClient.kind { return ObicoClient.validatedEndpoint(address) }
         if kind == PrinterOSClient.kind { return PrinterOSClient.validatedEndpoint(address) }
+        if kind == SimplyPrintClient.kind { return SimplyPrintClient.validatedEndpoint(address) }
         guard bareAddressKinds.contains(kind) else { return validatedURL(address) }
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         return validatedURL(text.contains("://") ? text : "http://" + text)
@@ -74,7 +77,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     }
 
     static func savedRemoteAddress(_ address: String, validated: URL?, kind: String) -> String? {
-        if bareAddressKinds.contains(kind) || kind == ObicoClient.kind || kind == PrinterOSClient.kind { return validated?.absoluteString }
+        if bareAddressKinds.contains(kind) || kind == ObicoClient.kind || kind == PrinterOSClient.kind || kind == SimplyPrintClient.kind { return validated?.absoluteString }
         return address.isEmpty ? nil : address
     }
 }
@@ -211,7 +214,7 @@ final class PrinterConnections: ObservableObject {
 
     func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil,
               queueSlug: String? = nil, obicoPrinterID: String? = nil, printerOSAccount: String? = nil,
-              prusaLink: PrusaLinkConnectionOptions? = nil) {
+              simplyPrintConnectionID: UUID? = nil, prusaLink: PrusaLinkConnectionOptions? = nil) {
         guard canSave else { return }
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,9 +231,13 @@ final class PrinterConnections: ObservableObject {
             if kind == RepetierClient.kind, !RepetierClient.validQueueSlug(queue ?? "") { throw RepetierError.queue }
             let obicoID = kind == ObicoClient.kind ? obicoPrinterID : nil
             let printerOSID = kind == PrinterOSClient.kind ? printerOSAccount : nil
+            let simplyPrintID = kind == SimplyPrintClient.kind ? simplyPrintConnectionID : nil
             let key: String
             switch kind {
             case ObicoClient.kind: key = try ObicoClient.validatedToken(apiKey)
+            case SimplyPrintClient.kind:
+                guard simplyPrintID != nil else { throw SimplyPrintError.credentials }
+                key = try SimplyPrintCredential.decode(apiKey).keychainValue()
             case PrinterOSClient.kind:
                 guard let printerOSID, !printerOSID.isEmpty, printerOSID.utf8.count <= 512,
                       printerOSID.rangeOfCharacter(from: .controlCharacters) == nil else { throw PrinterOSError.invalidSession }
@@ -242,6 +249,7 @@ final class PrinterConnections: ObservableObject {
             let existing = printers.firstIndex {
                 $0.address == address && $0.kind == kind && $0.queueSlug == queue && $0.obicoPrinterID == obicoID
                     && $0.printerOSAccount?.lowercased() == printerOSID?.lowercased()
+                    && $0.simplyPrintConnectionID == simplyPrintID
             }
             let printer = PrinterConnection(id: existing.map { printers[$0].id } ?? UUID(),
                                             name: name, address: address, kind: kind,
@@ -250,6 +258,7 @@ final class PrinterConnections: ObservableObject {
                                             queueSlug: queue,
                                             obicoPrinterID: obicoID,
                                             printerOSAccount: printerOSID,
+                                            simplyPrintConnectionID: simplyPrintID,
                                             prusaLink: prusaOptions.map { PrusaLinkPreferences(mode: $0.authentication.mode, storage: $0.storage) },
                                             remoteAddress: existing.flatMap { printers[$0].remoteAddress },
                                             useRemote: existing.flatMap { printers[$0].useRemote })
@@ -319,6 +328,17 @@ final class PrinterConnections: ObservableObject {
     func apiKey(for printer: PrinterConnection) throws -> String {
         guard PrinterConnection.hasCredential(kind: printer.kind) else { return "" }
         return try credentials.read(printer.id)
+    }
+
+    func updateSimplyPrintCredential(connectionID: UUID, credential: SimplyPrintCredential?) throws {
+        guard let printer = printers.first(where: {
+            $0.kind == SimplyPrintClient.kind && $0.simplyPrintConnectionID == connectionID
+        }) else { return }
+        if let credential {
+            try credentials.write(printer.id, credential.keychainValue())
+        } else {
+            try credentials.remove(printer.id)
+        }
     }
 
     func clearPrinterOSSession(address: String, account: String?, token: String) throws {
@@ -723,11 +743,17 @@ enum PrinterHostHTTP {
         try FileVersion(source).size
     }
 
-    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)], filename: String? = nil) throws -> UploadBody {
+    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)],
+                              filename: String? = nil, bytes: Range<Int>? = nil) throws -> UploadBody {
         let size = try gcodeFileSize(source)
+        let range = bytes ?? 0..<size
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= size else {
+            throw PrinterFileTransferError.invalidFile
+        }
         let filename = filename ?? source.lastPathComponent
         guard let input = try? FileHandle(forReadingFrom: source) else { throw PrinterFileTransferError.invalidFile }
         defer { try? input.close() }
+        if range.lowerBound > 0 { try input.seek(toOffset: UInt64(range.lowerBound)) }
 
         let boundary = "OrcaGCode\(UUID().uuidString)"
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("orca-upload-\(UUID().uuidString)")
@@ -741,12 +767,17 @@ enum PrinterHostHTTP {
         }
         try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8))
         var written = 0
-        while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
+        while written < range.count {
             try Task.checkCancellation()
+            guard let chunk = try input.read(upToCount: min(1_048_576, range.count - written)), !chunk.isEmpty else {
+                throw PrinterFileTransferError.invalidFile
+            }
             try output.write(contentsOf: chunk)
             written += chunk.count
         }
-        guard written == size else { throw PrinterFileTransferError.invalidFile }
+        if bytes == nil, let extra = try input.read(upToCount: 1), !extra.isEmpty {
+            throw PrinterFileTransferError.invalidFile
+        }
         try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
         finished = true
         return UploadBody(url: file, boundary: boundary, filename: filename)
@@ -2131,4 +2162,317 @@ struct PrinterOSClient: Sendable {
             && label.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
+}
+
+enum SimplyPrintError: LocalizedError {
+    case credentials, callback, response, upload, staleFile
+
+    var errorDescription: String? {
+        switch self {
+        case .credentials: return String(localized: "Link your SimplyPrint account again.")
+        case .callback: return String(localized: "The SimplyPrint sign-in callback could not be verified.")
+        case .response: return String(localized: "Could not read the SimplyPrint response.")
+        case .upload: return String(localized: "SimplyPrint could not finish the temporary upload.")
+        case .staleFile: return String(localized: "Upload the current G-code before importing it in SimplyPrint.")
+        }
+    }
+}
+
+struct SimplyPrintCredential: Codable, Equatable, Sendable {
+    let accessToken: String
+    let refreshToken: String
+
+    private enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+    }
+
+    var isValid: Bool {
+        [accessToken, refreshToken].allSatisfy { token in
+            !token.isEmpty && token.utf8.count <= 8192 && token.utf8.allSatisfy { (33...126).contains($0) }
+        }
+    }
+
+    static func decode(_ text: String) throws -> Self {
+        try decode(Data(text.utf8))
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        guard let value = try? JSONDecoder().decode(Self.self, from: data), value.isValid else {
+            throw SimplyPrintError.credentials
+        }
+        return value
+    }
+
+    func keychainValue() throws -> String {
+        guard isValid else { throw SimplyPrintError.credentials }
+        return String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
+    }
+}
+
+struct SimplyPrintEndpoints: Sendable {
+    static let production = Self(home: URL(string: "https://simplyprint.io")!, api: URL(string: "https://api.simplyprint.io")!)
+    let home: URL
+    let api: URL
+
+    static func url(_ origin: URL, _ path: String, query: [URLQueryItem] = []) -> URL {
+        var parts = URLComponents(url: origin.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty {
+            let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+            parts.percentEncodedQueryItems = query.map {
+                URLQueryItem(name: $0.name, value: $0.value?.addingPercentEncoding(withAllowedCharacters: unreserved))
+            }
+        }
+        return parts.url!
+    }
+}
+
+enum SimplyPrintOAuth {
+    static let callbackPort: UInt16 = 21328
+    static let callbackURL = "http://localhost:21328/callback"
+    static let clientID = "simplyprintorcaslicer"
+    static let scopes = "user.read files.temp_upload"
+
+    static func authorizationURL(state: String, challenge: String) -> URL {
+        SimplyPrintEndpoints.url(SimplyPrintEndpoints.production.home, "panel/oauth2/authorize", query: [
+            URLQueryItem(name: "client_id", value: clientID),
+            URLQueryItem(name: "redirect_uri", value: callbackURL),
+            URLQueryItem(name: "scope", value: scopes),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256")
+        ])
+    }
+
+    static func code(from target: String, state: String) throws -> String {
+        guard target.hasPrefix("/"), !target.hasPrefix("//"),
+              let parts = URLComponents(string: "http://localhost:\(callbackPort)" + target),
+              parts.percentEncodedPath == "/callback", parts.fragment == nil else { throw SimplyPrintError.callback }
+        let fields = parts.queryItems ?? []
+        let states = fields.filter { $0.name == "state" }
+        let codes = fields.filter { $0.name == "code" }
+        guard !state.isEmpty, states.count == 1, states[0].value == state,
+              codes.count == 1, let code = codes[0].value, !code.isEmpty,
+              code.utf8.count <= 8192, code.utf8.allSatisfy({ (33...126).contains($0) }),
+              !fields.contains(where: { ["error", "error_code"].contains($0.name) }) else { throw SimplyPrintError.callback }
+        return code
+    }
+}
+
+struct SimplyPrintUpload: Sendable {
+    let id = UUID()
+    let connectionID: UUID
+    let source: URL
+    let filename: String
+    fileprivate let tempID: String
+    fileprivate let endpoints: SimplyPrintEndpoints
+    fileprivate let version: PrinterHostHTTP.FileVersion
+
+    func importURL(source: URL, connectionID: UUID) throws -> URL {
+        guard self.source == source, self.connectionID == connectionID,
+              try PrinterHostHTTP.FileVersion(source) == version else { throw SimplyPrintError.staleFile }
+        return SimplyPrintEndpoints.url(endpoints.home, "panel", query: [
+            URLQueryItem(name: "import", value: "tmp:" + tempID), URLQueryItem(name: "filename", value: filename)
+        ])
+    }
+}
+
+actor SimplyPrintClient {
+    static let kind = "SimplyPrint"
+    static let serviceAddress = "https://simplyprint.io"
+    private let session: URLSession
+    private let endpoints: SimplyPrintEndpoints
+    private var credential: SimplyPrintCredential
+    private let onRefresh: @MainActor @Sendable (SimplyPrintCredential) throws -> Void
+    private var refreshTask: Task<SimplyPrintCredential, Error>?
+    private let singleUploadLimit: Int
+    private let chunkSize: Int
+
+    init(credential: SimplyPrintCredential, session: URLSession = PrinterHostHTTP.session,
+         endpoints: SimplyPrintEndpoints = .production, singleUploadLimit: Int = 100_000_000,
+         chunkSize: Int = 99_000_000,
+         onRefresh: @escaping @MainActor @Sendable (SimplyPrintCredential) throws -> Void = { _ in }) {
+        self.credential = credential
+        self.session = session
+        self.endpoints = endpoints
+        self.onRefresh = onRefresh
+        self.singleUploadLimit = singleUploadLimit
+        self.chunkSize = chunkSize
+    }
+
+    static func validatedEndpoint(_ address: String) -> URL? {
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard [serviceAddress, serviceAddress + "/", "simplyprint.io"].contains(value) else { return nil }
+        return SimplyPrintEndpoints.production.home
+    }
+
+    static func exchange(code: String, verifier: String, session: URLSession = PrinterHostHTTP.session,
+                         endpoints: SimplyPrintEndpoints = .production) async throws -> SimplyPrintCredential {
+        try await tokenRequest(session: session, endpoints: endpoints, fields: [
+            ("client_id", SimplyPrintOAuth.clientID), ("redirect_uri", SimplyPrintOAuth.callbackURL),
+            ("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier),
+            ("scope", SimplyPrintOAuth.scopes)
+        ])
+    }
+
+    func verify() async throws {
+        var request = URLRequest(url: SimplyPrintEndpoints.url(endpoints.api, "oauth2/TokenInfo"), timeoutInterval: 10)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        _ = try await send(request)
+    }
+
+    func upload(source: URL, connectionID: UUID) async throws -> SimplyPrintUpload {
+        let version = try PrinterHostHTTP.FileVersion(source)
+        guard singleUploadLimit > 0, chunkSize > 0, chunkSize <= singleUploadLimit else { throw SimplyPrintError.upload }
+        let filename = source.lastPathComponent
+        let tempID: String
+        if version.size <= singleUploadLimit {
+            let body = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [])
+            defer { try? FileManager.default.removeItem(at: body.url) }
+            guard try PrinterHostHTTP.FileVersion(source) == version else { throw SimplyPrintError.staleFile }
+            tempID = try await finishUpload(body: body)
+        } else {
+            tempID = try await uploadChunks(source, filename: filename, version: version)
+        }
+        guard try PrinterHostHTTP.FileVersion(source) == version else { throw SimplyPrintError.staleFile }
+        return SimplyPrintUpload(connectionID: connectionID, source: source, filename: filename,
+                                 tempID: tempID, endpoints: endpoints, version: version)
+    }
+
+    private struct ChunkReceipt: Decodable, Sendable {
+        let id: UInt64
+        let delete_token: String
+    }
+    private struct TemporaryReceipt: Decodable { let uuid: String }
+
+    private func uploadChunks(_ source: URL, filename: String, version: PrinterHostHTTP.FileVersion) async throws -> String {
+        let count = (version.size - 1) / chunkSize + 1
+        var receipt: ChunkReceipt?
+        do {
+            for index in 0..<count {
+                try Task.checkCancellation()
+                let offset = index * chunkSize
+                let length = min(chunkSize, version.size - offset)
+                var query = [URLQueryItem(name: "i", value: String(index)), URLQueryItem(name: "temp", value: "true")]
+                if let receipt {
+                    query.append(URLQueryItem(name: "id", value: String(receipt.id)))
+                } else {
+                    query += [URLQueryItem(name: "filename", value: filename), URLQueryItem(name: "chunks", value: String(count)),
+                              URLQueryItem(name: "totalsize", value: String(version.size))]
+                }
+                let body = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [],
+                                                             bytes: offset..<(offset + length))
+                defer { try? FileManager.default.removeItem(at: body.url) }
+                guard try PrinterHostHTTP.FileVersion(source) == version else { throw SimplyPrintError.staleFile }
+                let url = SimplyPrintEndpoints.url(endpoints.api, "0/files/ChunkReceive", query: query)
+                let request = Self.uploadRequest(url, boundary: body.boundary)
+                let response = try await send(request, file: body.url)
+                if receipt == nil {
+                    guard let first = try? JSONDecoder().decode(ChunkReceipt.self, from: response), first.id > 0,
+                          !first.delete_token.isEmpty, first.delete_token.utf8.count <= 8192,
+                          first.delete_token.rangeOfCharacter(from: .controlCharacters) == nil else {
+                        throw SimplyPrintError.response
+                    }
+                    receipt = first
+                }
+            }
+            guard let receipt, try PrinterHostHTTP.FileVersion(source) == version else { throw SimplyPrintError.staleFile }
+            return try await finishUpload(chunkID: receipt.id)
+        } catch {
+            if let receipt {
+                // Only delete the partial temporary upload identified by this server-issued receipt.
+                await Task.detached { await self.deleteChunks(receipt) }.value
+            }
+            throw error
+        }
+    }
+
+    private func deleteChunks(_ receipt: ChunkReceipt) async {
+        let url = SimplyPrintEndpoints.url(endpoints.api, "0/files/ChunkReceive", query: [
+            URLQueryItem(name: "id", value: String(receipt.id)), URLQueryItem(name: "temp", value: "true"),
+            URLQueryItem(name: "delete", value: receipt.delete_token)
+        ])
+        _ = try? await send(URLRequest(url: url, timeoutInterval: 10))
+    }
+
+    private func finishUpload(body: PrinterHostHTTP.UploadBody) async throws -> String {
+        let url = SimplyPrintEndpoints.url(endpoints.home, "api/files/TempUpload")
+        return try Self.tempIdentifier(await send(Self.uploadRequest(url, boundary: body.boundary), file: body.url))
+    }
+
+    private func finishUpload(chunkID: UInt64) async throws -> String {
+        let url = SimplyPrintEndpoints.url(endpoints.home, "api/files/TempUpload")
+        return try Self.tempIdentifier(await send(Self.formRequest(url, fields: [("chunkId", String(chunkID))])))
+    }
+
+    private static func tempIdentifier(_ data: Data) throws -> String {
+        guard let item = try? JSONDecoder().decode(TemporaryReceipt.self, from: data), !item.uuid.isEmpty,
+              item.uuid.utf8.count <= 128,
+              item.uuid.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                  || $0 == 45 || $0 == 95 }) else { throw SimplyPrintError.upload }
+        return item.uuid
+    }
+
+    private func send(_ request: URLRequest, file: URL? = nil) async throws -> Data {
+        guard credential.isValid else { throw SimplyPrintError.credentials }
+        let token = credential.accessToken
+        do {
+            return try await PrinterHostHTTP.performTransfer(Self.authorized(request, token: token), session: session, file: file)
+        } catch PrinterFileTransferError.http(401) {
+            let fresh = try await refreshed(after: token)
+            return try await PrinterHostHTTP.performTransfer(Self.authorized(request, token: fresh.accessToken), session: session, file: file)
+        }
+    }
+
+    private func refreshed(after token: String) async throws -> SimplyPrintCredential {
+        if credential.accessToken != token { return credential }
+        if let refreshTask { return try await refreshTask.value }
+        let fields = [("grant_type", "refresh_token"), ("client_id", SimplyPrintOAuth.clientID),
+                      ("refresh_token", credential.refreshToken)]
+        let task = Task {
+            let fresh = try await Self.tokenRequest(session: session, endpoints: endpoints, fields: fields)
+            try await onRefresh(fresh)
+            return fresh
+        }
+        refreshTask = task
+        defer { refreshTask = nil }
+        let fresh = try await task.value
+        credential = fresh
+        return fresh
+    }
+
+    private static func authorized(_ request: URLRequest, token: String) -> URLRequest {
+        var result = request
+        result.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        result.setValue("SimplyPrint Orca Plugin", forHTTPHeaderField: "User-Agent")
+        return result
+    }
+
+    private static func tokenRequest(session: URLSession, endpoints: SimplyPrintEndpoints,
+                                     fields: [(String, String)]) async throws -> SimplyPrintCredential {
+        let url = SimplyPrintEndpoints.url(endpoints.api, "oauth2/Token")
+        let request = formRequest(url, fields: fields)
+        let response = try await PrinterHostHTTP.performTransfer(request, session: session)
+        return try SimplyPrintCredential.decode(response)
+    }
+
+    private static func uploadRequest(_ url: URL, boundary: String, timeout: TimeInterval = 180) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        return request
+    }
+
+    private static func formRequest(_ url: URL, fields: [(String, String)]) -> URLRequest {
+        let boundary = "OrcaSimplyPrint" + UUID().uuidString
+        var request = uploadRequest(url, boundary: boundary, timeout: 15)
+        var body = ""
+        for (key, value) in fields {
+            body += "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n"
+        }
+        body += "--\(boundary)--\r\n"
+        request.httpBody = Data(body.utf8)
+        return request
+    }
 }

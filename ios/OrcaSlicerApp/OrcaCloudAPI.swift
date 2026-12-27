@@ -38,7 +38,7 @@ enum OrcaCloudError: LocalizedError, Equatable {
     }
 }
 
-struct OrcaPKCE {
+struct OrcaPKCE: Sendable {
     let verifier: String
     let state: String
     let port: UInt16
