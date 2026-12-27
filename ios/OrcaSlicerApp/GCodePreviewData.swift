@@ -1,5 +1,40 @@
 import Foundation
 
+/// Native layer IDs are one-based. One slider stop can span multiple layer
+/// IDs, and purge-only moves can leave gaps in the displayed Z levels.
+struct PreviewMassTimeline {
+    struct Sample: Decodable, Equatable {
+        let layer: UInt32
+        let grams: Double
+        let x, y, z: Float
+    }
+    private let levels: [(z: Float, sample: Sample)]
+    let finished: Sample?
+
+    init(_ history: [Sample], heights: [UInt32: Float]) {
+        var byHeight: [Float: Sample] = [:]
+        for sample in history where sample.grams > 0 {
+            guard let z = heights[sample.layer] ?? (sample.layer == 1 ? heights[0] : nil), z.isFinite else { continue }
+            if let newer = byHeight[z], newer.layer > sample.layer { continue }
+            byHeight[z] = sample
+        }
+        levels = byHeight.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        finished = history.last(where: { $0.grams > 0 })
+    }
+
+    /// Desktop shows a second marker at partial heights and a single marker
+    /// at the last layer. Visibility filters do not remove physical mass.
+    func partial(through z: Float) -> Sample? {
+        guard let last = levels.last, z < last.z - 0.001 else { return nil }
+        var low = 0, high = levels.count
+        while low < high {
+            let mid = (low + high) / 2
+            if levels[mid].z <= z + 0.001 { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 ? levels[low - 1].sample : nil
+    }
+}
+
 struct GCodePreviewStatistics: Decodable {
     struct Amount: Decodable {
         let meters: Double

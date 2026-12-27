@@ -42,7 +42,7 @@ ios_test_run 240 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-ver
   -D ORCA_BUNDLED_PLUGINS -import-objc-header "$ROOT/ios/OrcaSlicerApp/PluginHost.h" \
   "$RUNTIME_DIR/PluginHost.o" -F "$RUNTIME_DIR" -framework Python -Xlinker -rpath -Xlinker @executable_path/Frameworks \
   "$ROOT/ios/OrcaSlicerApp/NativePostProcessing.swift" \
-  "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" "$ROOT/ios/tests/PreviewSmokeApp.swift" \
+  "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" "$ROOT/ios/tests/PreviewSmokeApp.swift" \
   -framework UIKit -framework SceneKit -framework Metal -o "$APP/PreviewSmoke" \
   2>&1 | tee "$TEST_DIR/build.log"
 codesign --force --sign - "$APP"

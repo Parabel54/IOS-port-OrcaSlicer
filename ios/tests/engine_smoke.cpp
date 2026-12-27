@@ -1300,6 +1300,8 @@ int main(int argc, char **argv)
         orca_free(opened);
         const char *metadata = orca_session_preview_metadata_json(viewer.get());
         const std::string preview_metadata = metadata ? metadata : "";
+        if (!require(preview_metadata.find("\"plate_centers\":[{") != std::string::npos,
+                     "preview includes native accumulated plate mass centers")) return 11;
         if (!require(preview_metadata.find("bed_width") != std::string::npos &&
                      preview_metadata.find("filament_densities") != std::string::npos,
                      "preview metadata uses the file's bed and materials")) return 11;

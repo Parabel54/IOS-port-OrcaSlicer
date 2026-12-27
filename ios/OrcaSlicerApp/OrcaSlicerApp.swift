@@ -3785,6 +3785,19 @@ struct OrcaRootView: View {
             .accessibilityLabel(visible ? Text("Hide \(name)") : Text("Show \(name)"))
     }
 
+    private func massReadout(_ title: LocalizedStringKey, sample: PreviewMassTimeline.Sample, color: Color) -> some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Circle().fill(color).frame(width: 10, height: 10)
+                Text(title)
+                Spacer()
+                Text(String.localizedStringWithFormat("%.2f g", sample.grams))
+            }
+            Text(String.localizedStringWithFormat("X %.2f · Y %.2f · Z %.2f mm", sample.x, sample.y, sample.z))
+                .monospacedDigit().foregroundStyle(.secondary)
+        }.font(.caption)
+    }
+
     private func previewSwatchLabel(_ name: LocalizedStringKey, color: UIColor) -> some View {
         Label { Text(name) } icon: {
             Circle().fill(Color(uiColor: color))
@@ -4014,9 +4027,17 @@ struct OrcaRootView: View {
                     Toggle("Tool marker", isOn: Binding(get: { engine.previewShowToolMarker }, set: {
                         engine.previewShowToolMarker = $0; engine.requestPreviewLayer()
                     }))
-                    Toggle("Center of gravity", isOn: Binding(get: { engine.previewShowCenterOfGravity }, set: {
+                    Toggle("Center of mass", isOn: Binding(get: { engine.previewShowCenterOfGravity }, set: {
                         engine.previewShowCenterOfGravity = $0; engine.requestPreviewLayer()
                     }))
+                    if engine.previewShowCenterOfGravity, let mass = geometry.plateMass {
+                        if let final = mass.finished {
+                            massReadout("Finished plate", sample: final, color: .pink)
+                        }
+                        if let partial = mass.partial(through: engine.previewMaxZ) {
+                            massReadout("Printed through layer", sample: partial, color: .cyan)
+                        }
+                    }
                     ForEach(GCodePathGeometry.MoveKind.allCases.filter { $0 != .extrude }) { kind in
                         Toggle(kind.label, isOn: Binding(get: { engine.previewEnabledMoves.contains(kind) }, set: { visible in
                             if visible { engine.previewEnabledMoves.insert(kind) }

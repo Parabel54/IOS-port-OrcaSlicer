@@ -502,6 +502,19 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
         {"filaments", std::move(filaments)}, {"filament_changes", stats.total_filament_changes},
         {"tool_changes", stats.total_extruder_changes}
     };
+    // Desktop Preview uses the native accumulated extrusion moments. These
+    // include supports, brim and raft, and use the center of each bead.
+    auto &centers = metadata["plate_centers"] = nlohmann::json::array();
+    const auto &history = result.plate_mass.printed_up_to_layer;
+    for (size_t index = 0; index < history.size(); ++index) {
+        const auto &sum = history[index];
+        if (!(sum.mass > 0.) || !std::isfinite(sum.mass))
+            continue;
+        const Vec3d center = sum.moment / sum.mass;
+        if (center.allFinite())
+            centers.push_back({{"layer", index + 1}, {"grams", 0.001 * sum.mass},
+                               {"x", center.x()}, {"y", center.y()}, {"z", center.z()}});
+    }
     if (!result.printable_area.empty()) {
         double min_x = result.printable_area.front().x(), max_x = min_x;
         double min_y = result.printable_area.front().y(), max_y = min_y;

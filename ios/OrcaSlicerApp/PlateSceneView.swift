@@ -2414,6 +2414,8 @@ struct GCodePathGeometry {
     var filamentIDs: [Int] = []
     var filamentPalette: [Int: UInt32] = [:]
     var centerOfGravity: SCNVector3?
+    var plateMass: PreviewMassTimeline?
+    var printedCenter: SCNVector3?
     var boundsMin: SIMD3<Float>?
     var boundsMax: SIMD3<Float>?
     var features: [String] { featureNames }
@@ -2582,7 +2584,9 @@ struct GCodePathGeometry {
         }
         return GCodePathGeometry(
             segments: out, zMin: zMin, zMax: zMax,
-            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity, boundsMin: boundsMin, boundsMax: boundsMax
+            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity,
+            plateMass: plateMass, printedCenter: plateMass?.partial(through: maxZ).map { SCNVector3($0.x, $0.y, $0.z) },
+            boundsMin: boundsMin, boundsMax: boundsMax
         )
     }
 
@@ -2831,8 +2835,13 @@ struct GCodePathGeometry {
                               feedrate: 1200, height: 0.2, metrics: Metrics(rgba: 0x15a5d9ff))
         var supportSource = GCodePathGeometry(segments: [support])
         supportSource.prepareColorRanges()
+        supportSource.plateMass = PreviewMassTimeline([
+            .init(layer: 1, grams: 1, x: 5, y: 0, z: 0.1),
+            .init(layer: 2, grams: 2, x: 6, y: 1, z: 0.2)
+        ], heights: [1: 0.2, 2: 0.4])
         let supportPaths = supportSource.filtered(maxZ: 0.2, enabledMoves: [.extrude])
-        guard supportPaths.segments.count == 1, supportPaths.filamentPalette == [0: 0x15a5d9ff],
+        guard supportPaths.printedCenter?.x == 5, supportSource.filtered(maxZ: 0.4).printedCenter == nil,
+              supportPaths.segments.count == 1, supportPaths.filamentPalette == [0: 0x15a5d9ff],
               supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .filament)),
               !supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .feature)),
               !supportPaths.makeNode(color: .white).childNodes.isEmpty,
@@ -3118,6 +3127,9 @@ struct GCodePathGeometry {
         travels.flush(into: root, cursorRenderer: cursorRenderer)
         if showCenterOfGravity, let p = centerOfGravity {
             travels.appendMarker(p, radius: 4, color: .systemPink)
+            if let current = printedCenter {
+                travels.appendMarker(current, radius: 3, color: .systemCyan)
+            }
             travels.flush(into: root) // Job annotation, independent of move cursor.
         }
         if let cursorRenderer {

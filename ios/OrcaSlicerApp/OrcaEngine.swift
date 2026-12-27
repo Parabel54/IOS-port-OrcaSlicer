@@ -2699,6 +2699,7 @@ final class OrcaEngine: ObservableObject {
         let bedDepth: Float?
         let filamentDensities: [Float]
         let statistics: GCodePreviewStatistics?
+        let plateCenters: [PreviewMassTimeline.Sample]?
     }
 
     struct PreviewArchive {
@@ -2960,6 +2961,11 @@ final class OrcaEngine: ObservableObject {
                 layerHeightRange: (minHeight <= maxHeight ? minHeight : 0.2)...(maxHeight > 0 ? maxHeight : 0.2),
                 defaultWidth: defW)
             path.prepareColorRanges()
+            if let centers = metadata?.plateCenters, !centers.isEmpty {
+                let timeline = PreviewMassTimeline(centers, heights: layerZ)
+                path.plateMass = timeline
+                if let final = timeline.finished { path.centerOfGravity = SCNVector3(final.x, final.y, final.z) }
+            }
             var jobSource: GCodePreviewJobSource?
             if let source, let moveSourceLines {
                 var lastExtrusionByZ: [Float: UInt32] = [:]

@@ -3,6 +3,18 @@ import Foundation
 @main
 struct PreviewSourceSmoke {
     static func main() async throws {
+        let mass = try JSONDecoder().decode([PreviewMassTimeline.Sample].self, from: Data("""
+        [{"layer":1,"grams":2,"x":12,"y":10,"z":0.1},
+         {"layer":3,"grams":4,"x":12,"y":11,"z":0.2},
+         {"layer":4,"grams":5,"x":13,"y":12,"z":0.25},
+         {"layer":7,"grams":8.25,"x":15,"y":13,"z":0.4}]
+        """.utf8))
+        let timeline = PreviewMassTimeline(mass, heights: [1: 0.2, 3: 0.4, 4: 0.4, 7: 0.6])
+        precondition(timeline.finished == mass.last && timeline.partial(through: 0.6) == nil)
+        precondition(timeline.partial(through: 0.2) == mass.first && timeline.partial(through: 0.19) == nil)
+        precondition(timeline.partial(through: 0.39999) == mass[2] && timeline.partial(through: 0.55) == mass[2])
+        precondition(PreviewMassTimeline([], heights: [:]).partial(through: 1) == nil)
+        print("PASS: finished and through-layer mass samples, repeated heights, skipped and empty layers")
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         // Supply the original simulator cube for an exact desktop comparison.
