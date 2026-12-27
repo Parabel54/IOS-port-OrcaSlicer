@@ -154,6 +154,20 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
     return config.nozzle_diameter.get_at(extruder - 1);
 }
 
+ConfigOptionInts effective_physical_extruder_map(const ConfigOptionInts* explicit_pem, int nozzle_count)
+{
+    // One entry per logical extruder, so a profile has authored a map only when its length
+    // matches. The single-element PrintConfig default does not, and is replaced rather than
+    // treated as a one-extruder machine.
+    if (explicit_pem && nozzle_count > 0 && (int) explicit_pem->values.size() == nozzle_count)
+        return *explicit_pem;
+
+    ConfigOptionInts derived;
+    derived.values.resize(std::max(nozzle_count, 1));
+    std::iota(derived.values.begin(), derived.values.end(), 0);
+    return derived;
+}
+
 
 // Orca: input shaping values types by flavor
 std::vector<std::string> get_shaper_type_values_for_flavor(GCodeFlavor flavor)
@@ -3641,6 +3655,13 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionStrings());
     def->cli = ConfigOptionDef::nocli;
 
+    // Project only: per variable-length filament option, the number of values each filament owns.
+    def = this->add("filament_dev_value_count", coStrings);
+    def->label = "Filament device value count";
+    def->tooltip = "Filament device value count";
+    def->set_default_value(new ConfigOptionStrings {});
+    def->cli = ConfigOptionDef::nocli;
+
     def = this->add("filament_vendor", coStrings);
     def->label = L("Vendor");
     def->tooltip = L("Vendor of filament. For show only.");
@@ -7062,8 +7083,8 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionInt(2));
 
     def = this->add("imex_tool_layout", coEnum);
-    def->label = L("Tool 0 Position");
-    def->tooltip = L("Physical position on the bed where tool T0 (index 0) is located. "
+    def->label = L("Tool 1 Position");
+    def->tooltip = L("Physical position on the bed where tool T1 is located. "
                      "Determines how tool indices map to bed zones. "
                      "For single-gantry setups (IDEX) only left/right matters; "
                      "for dual-gantry setups (IQEX) all four corners are selectable "
@@ -11429,20 +11450,53 @@ void normalize_filament_values_to_variants(DynamicPrintConfig &config)
     }
 }
 
-void set_filament_dev_options(DynamicPrintConfig &config, const std::vector<const DynamicPrintConfig *> &filament_configs)
+void ensure_filament_variant_columns(DynamicPrintConfig &config, size_t filament_count)
 {
+    const auto *columns = config.option<ConfigOptionInts>("filament_self_index");
+    // Anything but 1..N is a multi-variant layout, or one that omits a filament.
+    if (columns == nullptr || columns->size() != filament_count)
+        return;
+    for (size_t filament = 0; filament < filament_count; ++filament)
+        if (columns->values[filament] != int(filament) + 1)
+            return;
+    auto *variants = config.option<ConfigOptionStrings>("filament_extruder_variant", true);
+    if (variants->size() < filament_count)
+        variants->values.resize(filament_count, get_extruder_variant_string(etDirectDrive, nvtStandard));
+}
+
+void set_filament_dev_options(DynamicPrintConfig &config, const std::vector<const DynamicPrintConfig *> &filament_configs,
+                              const std::set<std::string> &preserve)
+{
+    auto &counts = config.option<ConfigOptionStrings>("filament_dev_value_count", true)->values;
     for (const std::string &key : filament_dev_options) {
+        if (preserve.count(key))
+            continue;
         if (std::none_of(filament_configs.begin(), filament_configs.end(), [&key](const DynamicPrintConfig *filament) { return filament->has(key); }))
             continue;
         const ConfigOption *default_value = print_config_def.get(key)->default_value.get();
         auto *dst = static_cast<ConfigOptionVectorBase *>(config.option(key, true));
         dst->clear();
+        const std::string prefix = key + ':';
+        counts.erase(std::remove_if(counts.begin(), counts.end(), [&](const std::string &entry) {
+            return entry.compare(0, prefix.size(), prefix) == 0;
+        }), counts.end());
+        std::string entry = prefix;
         for (const DynamicPrintConfig *filament : filament_configs) {
-            const auto *src = static_cast<const ConfigOptionVectorBase *>(filament->has(key) ? filament->option(key) : default_value);
-            if (!src->empty())
-                dst->append(src);
+            // Device options need at least one value per slot. Treat an empty vector like a
+            // missing key so the next filament's first value never shifts into this slot.
+            const auto *src = filament->opt<ConfigOptionVectorBase>(key);
+            if (!src || src->empty())
+                src = static_cast<const ConfigOptionVectorBase *>(default_value);
+            dst->append(src);
+            if (entry.size() > prefix.size())
+                entry += ',';
+            entry += std::to_string(src->size());
         }
+        if (filament_configs.size() > 1 && dst->size() > filament_configs.size())
+            counts.emplace_back(std::move(entry));
     }
+    if (counts.empty())
+        config.erase("filament_dev_value_count");
 }
 
 void resize_mixed_filament_metadata(DynamicPrintConfig &config, size_t old_slot_count, size_t new_slot_count)
@@ -14392,17 +14446,24 @@ float get_real_skirt_dist(const DynamicPrintConfig& cfg) {
         loops = 1;
     }
 
-    float width = cfg.opt_float("initial_layer_line_width");
+    float nozzle = 0.4f;
+    auto* nd = cfg.opt<ConfigOptionFloats>("nozzle_diameter");
+    if (nd && !nd->values.empty())
+        nozzle = *std::max_element(nd->values.begin(), nd->values.end());
+
+    // A line width can be a percent of the nozzle diameter.
+    auto line_width = [&](const char *key) -> float {
+        const ConfigOption *opt = cfg.option(key);
+        if (const auto *width = dynamic_cast<const ConfigOptionFloatOrPercent *>(opt))
+            return float(width->get_abs_value(nozzle));
+        return opt ? float(opt->getFloat()) : 0.f;
+    };
+    float width = line_width("initial_layer_line_width");
     if (width <= 0.f) {
-        width = cfg.opt_float("line_width");
+        width = line_width("line_width");
     }
     if (width <= 0.f) {
-        auto* nd = cfg.opt<ConfigOptionFloats>("nozzle_diameter");
-        if (nd && !nd->values.empty()) {
-            width = *std::max_element(nd->values.begin(), nd->values.end());
-        } else {
-            width = 0.4f;
-        }
+        width = nozzle;
     }
 
     return dist + loops * width;

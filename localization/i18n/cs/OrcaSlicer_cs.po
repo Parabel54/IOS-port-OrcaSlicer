@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: \n"
 "Last-Translator: Jakub Hencl\n"
 "Language-Team: \n"
@@ -1099,8 +1099,10 @@ msgstr "Po ořezu"
 msgid "Cut to parts"
 msgstr "Rozdělit na části"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Resetovat řezací rovinu a odstranit konektory"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Resetovat řezací rovinu, odstranit konektory a zrušit přiřazení dílů."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5545,10 +5547,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Pro úpravu tloušťky horního pláště vypněte režim spirálové vázy a nastavte počet vrstev horního pláště na hodnotu větší než nula."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Pro úpravu tloušťky spodního pláště vypněte režim spirálové vázy a nastavte počet vrstev spodního pláště na hodnotu větší než nula."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Pro úpravu zrychlení jednotlivých rolí extruze nastavte výchozí zrychlení na hodnotu větší než nula."
 
@@ -5830,6 +5828,11 @@ msgstr "Pro použití tohoto nastavení vyberte pořadí výměn nástrojů Cykl
 # Needs human review: Glossary cell for Prime tower / Wipe tower is unsettled (⚠); used 'základní věž' for the prime tower as the catalog does.
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Povolte základní věž a buď vypněte čištění v základní věži, nebo vypněte režim jedné trysky pro více materiálů."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "Základní věž typu 1 přebírá objem z každého filamentu, z jeho stránky Multimateriál."
 
 # AI Translated
 # Needs human review: Glossary cell for Prime tower / Wipe tower is unsettled (⚠); used 'základní věž' for the prime tower as the catalog does.
@@ -6483,10 +6486,6 @@ msgstr "Neplatný vzor. Použijte N, N#K nebo seznam oddělený čárkami s voli
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Neplatný formát. Očekávaný vektorový formát: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Vynechaná oblast podložky je neplatná. Musí být jednoduchý mnohoúhelník bez vlastních průsečíků."
 
 # AI Translated
 msgid "System agents"
@@ -9301,6 +9300,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Chyba při načítání shaderů"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "OpenGL nelze aktivovat pro 3D zobrazení, proto jej nelze zobrazit."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Okno je na displeji, který obsluhuje „%1%“."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Ujistěte se, že grafický adaptér obsluhující displej tohoto okna je povolen a jeho ovladač je nainstalován a aktuální."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Pokud má počítač více grafických karet, může pomoci připojit monitor k jiné z nich."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Pokud problém přetrvává, zavřete veškerý software pro překryvy nebo záznam obrazovky a zkuste to znovu."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Horní"
@@ -9631,8 +9653,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Řídí všechny slicované dráhy. Vždy nástroj 0 — pomocí volby Pozice nástroje 0 výše zvolte, ve kterém rohu podložky se nachází. Z mřížky jej nelze přesunout."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Řídí všechny slicované dráhy. Vždy nástroj 1 — pomocí volby Pozice nástroje 1 výše zvolte, ve kterém rohu podložky se nachází. Z mřížky jej nelze přesunout."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10131,10 +10153,6 @@ msgstr "Tento projekt obsahuje model vytvořený na kartě Návrh a žádnou jin
 
 msgid "The file does not contain any geometry data."
 msgstr "Soubor neobsahuje žádná geometrická data."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Neplatná oblast byla odstraněna, definujte ji prosím znovu pomocí platného mnohoúhelníku."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Váš objekt je příliš velký. Chcete jej automaticky zmenšit, aby se vešel na tiskovou podložku?"
@@ -10789,6 +10807,11 @@ msgstr "Trojúhelníky: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Pro opravu mesh použijte „Opravit model“."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13537,6 +13560,9 @@ msgstr "Koncový G-code filamentu"
 msgid "Wipe tower parameters"
 msgstr "Parametry věže na očištění trysky"
 
+msgid "Prime volume"
+msgstr "Objem základní věže"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Více filamentů"
@@ -13619,6 +13645,16 @@ msgstr "Vybraná tiskárna nepodporuje řízení teploty komory."
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Před povolením adaptivní objemové rychlosti nastavte nenulové koeficienty objemové rychlosti."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Pro použití tohoto nastavení vyberte v nastavení tiskárny u „Typ čistící věže“ hodnotu „Typ 1“."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Pro použití tohoto nastavení vyberte u „Typ čistící věže“ hodnotu „Typ 1“ na tiskárně, jejíž extruder má více než jednu trysku."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -15639,13 +15675,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Vícebarevný tisk v paralelních režimech IDEX/IQEX vyžaduje nástroj Span na portálu primárního nástroje — bez něj režim nedefinuje partnera pro vícebarevný tisk v rámci portálu. Buď omezte tisk na jediný filament, přepněte do režimu Primární, nebo otevřete v nastavení tiskárny editor režimů IDEX/IQEX a označte nástroj na portálu primárního nástroje jako Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "V tomto režimu Span se barvy tisknou pouze pomocí %1%, ale filament %2% není přiřazen k žádnému nástroji. Použijte filamenty přiřazené k %1%, nebo přepněte tuto desku do režimu Primární."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "V tomto režimu Span se barvy tisknou pouze pomocí %1%, ale filament %2% je přiřazen k T%3%. Použijte filamenty přiřazené k %1%, nebo přepněte tuto desku do režimu Primární."
@@ -20733,12 +20769,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Počet nezávislých tiskových hlav na portálu podél osy X. 2 pro uspořádání typu IDEX."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Pozice nástroje 0"
+msgid "Tool 1 Position"
+msgstr "Pozice nástroje 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Fyzická pozice na podložce, kde se nachází nástroj T0 (index 0). Určuje, jak se indexy nástrojů mapují na zóny podložky. U sestav s jedním portálem (IDEX) záleží pouze na levé/pravé straně; u sestav se dvěma portály (IQEX) lze zvolit všechny čtyři rohy (vpředu = nižší Y / blíže k obsluze, vzadu = vyšší Y / zadní část stroje)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Fyzická pozice na podložce, kde se nachází nástroj T1. Určuje, jak se indexy nástrojů mapují na zóny podložky. U sestav s jedním portálem (IDEX) záleží pouze na levé/pravé straně; u sestav se dvěma portály (IQEX) lze zvolit všechny čtyři rohy (vpředu = nižší Y / blíže k obsluze, vzadu = vyšší Y / zadní část stroje)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21676,9 +21712,6 @@ msgstr "Násobitel čištění (rychlý režim)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Násobitel čištění použitý v rychlém režimu čištění."
-
-msgid "Prime volume"
-msgstr "Objem základní věže"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Objem materiálu pro načerpání extruderu na základní věži."
@@ -24968,6 +25001,11 @@ msgid "Enable IFS"
 msgstr "Povolit IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Kalibrace průtoku"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25567,14 +25605,8 @@ msgstr ""
 "Uživatelský filamentový přednastavený profil nastaven.\n"
 "Lze sdílet s ostatními."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Zobrazit pouze názvy tiskáren se změnami v předvolbách tiskárny, filamentu a procesu."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Zobrazit pouze názvy filamentů se změnami ve filamentových profilech."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Zobrazí se pouze názvy tiskáren s uživatelskými předvolbami tiskárny, každá vybraná předvolba bude exportována jako zip archiv."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39249,3 +39281,13 @@ msgid ""
 msgstr ""
 "Zamezte kroucení\n"
 "Víte, že při tisku materiálů náchylných ke kroucení, jako je ABS, může vhodné zvýšení teploty vyhřívané desky snížit pravděpodobnost kroucení?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Pro úpravu tloušťky spodního pláště vypněte režim spirálové vázy a nastavte počet vrstev spodního pláště na hodnotu větší než nula."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Zobrazit pouze názvy tiskáren se změnami v předvolbách tiskárny, filamentu a procesu."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Zobrazí se pouze názvy tiskáren s uživatelskými předvolbami tiskárny, každá vybraná předvolba bude exportována jako zip archiv."

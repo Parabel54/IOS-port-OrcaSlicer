@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -1152,8 +1152,9 @@ msgid "Cut to parts"
 msgstr "Beskär till delar"
 
 # AI Translated
-msgid "Reset cutting plane and remove connectors"
-msgstr "Återställ snittplanet och ta bort kopplingar"
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Återställ snittplanet, ta bort kopplingar och rensa deltilldelningar."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5974,10 +5975,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Inaktivera spiralvasläget och ställ in övre skallager på ett värde över noll för att ändra övre skalets tjocklek."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Inaktivera spiralvasläget och ställ in bottenskallager på ett värde över noll för att ändra bottenskalets tjocklek."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Ställ in standardaccelerationen på ett värde över noll för att ändra accelerationen för enskilda extruderingstyper."
 
@@ -6242,6 +6239,10 @@ msgstr "Välj ordningen \"Cyklisk\" för verktygsbyten för att använda den hä
 # AI Translated
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Aktivera prime tornet och inaktivera antingen rensning i prime tornet eller läget multimaterial med en extruder."
+
+# AI Translated
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "Prime tornet av typ 1 hämtar prime volymen från varje filament, på dess Multimaterial-sida."
 
 # AI Translated
 msgid "Enable the prime tower to use this setting."
@@ -6985,10 +6986,6 @@ msgstr "Ogiltigt mönster. Använd N, N#K eller en kommaseparerad lista med valf
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Ogiltligt format. Förväntat vector format: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Utesluten yta av byggplattan är ogiltig. Den måste vara en enkel polygon utan självskärningar."
 
 # AI Translated
 msgid "System agents"
@@ -9944,6 +9941,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Fel vid laddning av skuggor"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "OpenGL kunde inte aktiveras för 3D-vyn, så den kan inte visas."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Fönstret är på en skärm som drivs av \"%1%\"."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Kontrollera att grafikkortet som driver det här fönstrets skärm är aktiverat och att dess drivrutin är installerad och uppdaterad."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Om datorn har mer än ett grafikkort kan det hjälpa att ansluta skärmen till ett annat."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Om problemet kvarstår, stäng alla överläggs- eller skärminspelningsprogram och försök igen."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Topplager"
@@ -10299,8 +10319,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Styr alla banor som bereds. Alltid verktyg 0 — använd \"Position för verktyg 0\" ovan för att välja vilket hörn av byggplattan det har. Det kan inte flyttas från rutnätet."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Styr alla banor som bereds. Alltid verktyg 1 — använd \"Position för verktyg 1\" ovan för att välja vilket hörn av byggplattan det har. Det kan inte flyttas från rutnätet."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10836,10 +10856,6 @@ msgstr "Det här projektet innehåller en modell som skapats i fliken Design och
 
 msgid "The file does not contain any geometry data."
 msgstr "Filen innehåller ingen geometrisk data."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Det ogiltiga området har tagits bort. Definiera det igen med en giltig polygon."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Objektet verkar vara för stort, vill du skala ner det så att det passar byggplattan automatiskt?"
@@ -11543,6 +11559,11 @@ msgstr "Trianglar: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Använd \"Reparera modell\" för att reparera meshen."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -14514,6 +14535,9 @@ msgstr "Filamentets slut-G-code"
 msgid "Wipe tower parameters"
 msgstr "Parametrar för prime tornet"
 
+msgid "Prime volume"
+msgstr "Prime volym (volymen av ut pressat material)"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Flera filament"
@@ -14599,6 +14623,16 @@ msgstr "Den valda skrivaren stöder inte styrning av kammarens temperatur."
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Ange koefficienter för volymetrisk hastighet som inte är noll innan du aktiverar adaptiv volymetrisk hastighet."
+
+# AI Translated
+# Needs human review: Quotes the catalog's 'Wipe tower type' label, whose word for the tower differs from the glossary's Prime tower / Wipe tower rendering.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Välj \"Typ 1\" för \"Typ av rengöringstorn\" i skrivarens inställningar för att använda den här inställningen."
+
+# AI Translated
+# Needs human review: Quotes the catalog's 'Wipe tower type' label, whose word for the tower differs from the glossary's Prime tower / Wipe tower rendering.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Välj \"Typ 1\" för \"Typ av rengöringstorn\" på en skrivare vars extruder har mer än en nozzel för att använda den här inställningen."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -16690,13 +16724,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Flerfärgsutskrifter i parallella IDEX/IQEX-lägen kräver ett Span-verktyg på det primära verktygets portal — utan ett sådant anger läget ingen flerfärgspartner på samma portal. Minska antingen utskriften till ett enda filament, växla till läget Primär, eller öppna redigeraren för IDEX/IQEX-lägen i skrivarens inställningar och markera ett verktyg på det primära verktygets portal som Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "I det här Span-läget skriver bara %1% ut färger, men filament %2% är inte kopplat till något verktyg. Använd filament som är kopplade till %1%, eller växla den här plattan till läget Primär."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "I det här Span-läget skriver bara %1% ut färger, men filament %2% är kopplat till T%3%. Använd filament som är kopplade till %1%, eller växla den här plattan till läget Primär."
@@ -22355,12 +22389,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Antal oberoende verktygshuvuden per portal längs X. 2 för IDEX-typ."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Position för verktyg 0"
+msgid "Tool 1 Position"
+msgstr "Position för verktyg 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Fysisk position på byggplattan där verktyget T0 (index 0) finns. Bestämmer hur verktygsindex mappas till zoner på byggplattan. För uppställningar med en portal (IDEX) spelar bara vänster/höger roll; för uppställningar med dubbla portaler (IQEX) kan alla fyra hörnen väljas (främre = lägre Y / nära operatören, bakre = högre Y / maskinens baksida)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Fysisk position på byggplattan där verktyget T1 finns. Bestämmer hur verktygsindex mappas till zoner på byggplattan. För uppställningar med en portal (IDEX) spelar bara vänster/höger roll; för uppställningar med dubbla portaler (IQEX) kan alla fyra hörnen väljas (främre = lägre Y / nära operatören, bakre = högre Y / maskinens baksida)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -23339,9 +23373,6 @@ msgstr "Rensningsmultiplikator (snabbt läge)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Rensningsmultiplikatorn som används i läget för snabb rensning."
-
-msgid "Prime volume"
-msgstr "Prime volym (volymen av ut pressat material)"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Material volymen att (pressa ut) genom extrudern på tornet."
@@ -26880,6 +26911,11 @@ msgid "Enable IFS"
 msgstr "Aktivera IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Flödeskalibrering"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -27502,14 +27538,8 @@ msgstr ""
 "Användarens inställning för filament.\n"
 "Kan delas med andra."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Endast printer med ändringar av inställningar för printer, filament och process visas."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Visa endast filament namnen vid ändringar av filament inställningar."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Endast printer namn med inställningar för printer visas, och varje inställning du väljer exporteras som zip-fil."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -41219,3 +41249,13 @@ msgid ""
 msgstr ""
 "Undvik vridning\n"
 "Visste du att när du skriver ut material som är benägna att vrida, såsom ABS, kan en lämplig ökning av värmebäddens temperatur minska sannolikheten för vridning?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Inaktivera spiralvasläget och ställ in bottenskallager på ett värde över noll för att ändra bottenskalets tjocklek."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Endast printer med ändringar av inställningar för printer, filament och process visas."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Endast printer namn med inställningar för printer visas, och varje inställning du väljer exporteras som zip-fil."

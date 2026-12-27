@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: 2026-10-19 18:56+0200\n"
 "Last-Translator: Manu Goiogana <mgoiogana@gmail.com>\n"
 "Language-Team: \n"
@@ -1060,8 +1060,10 @@ msgstr "Ebaketaren ondoren"
 msgid "Cut to parts"
 msgstr "Piezetan ebaki"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Berrezarri ebaketa-planoa eta konektoreak ezabatu"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Berrezarri ebaketa-planoa, konektoreak ezabatu eta piezen esleipenak garbitu."
 
 msgid "Reset Cut"
 msgstr "Ebaketa berrezarri"
@@ -5362,10 +5364,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Goiko oskolaren geruzak\" zerotik gorako balio batean \"Goiko oskolaren lodiera\" editatzeko."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Beheko oskol-geruzak\" zerotik gorako balio batean \"Beheko oskolaren lodiera\" editatzeko."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Ezarri azelerazio lehenetsia (\"Inprimatze arrunta\") zerotik gorako balio batean estrusio-rol bakoitzaren azelerazioa editatzeko."
 
@@ -5630,6 +5628,10 @@ msgstr "Hautatu \"Ziklikoa\" tresna-aldaketen ordena ezarpen hau erabiltzeko."
 # AI Translated
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Gaitu purgatze-dorrea, eta desgaitu \"Purgatu purgatze-dorrean\" edo estrusore bakarreko material anitzeko modua."
+
+# AI Translated
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "1. motako purgatze-dorreak filamentu bakoitzaren primatze-bolumena hartzen du, haren Material anitzekoa orrian."
 
 # AI Translated
 msgid "Enable the prime tower to use this setting."
@@ -6283,10 +6285,6 @@ msgstr "Patroi baliogabea. Erabili N, N#K edo komaz bereizitako zerrenda bat, sa
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Formatuak ez du balio. Espero den formatu bektoriala: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Oheko baztertutako eremua baliogabea da. Poligono sinplea izan behar du, bere burua mozten ez duena."
 
 msgid "System agents"
 msgstr "Sistema-agenteak"
@@ -9033,6 +9031,30 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Errorea itzaldurak kargatzean"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "Ezin izan da OpenGL aktibatu 3D ikuspegirako, beraz, ezin da erakutsi."
+
+# AI Translated
+# Needs human review: Check the case ending on the adapter name and that the sentence reads naturally.
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Leihoa \"%1%\" egokigailuak kontrolatzen duen pantaila batean dago."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Ziurtatu leiho honen pantaila kontrolatzen duen pantaila-egokigailua gaituta dagoela eta haren kontrolatzailea instalatuta eta eguneratuta dagoela."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Ordenagailuak txartel grafiko bat baino gehiago baditu, monitorea beste batera konektatzeak lagun dezake."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Arazoak jarraitzen badu, itxi gainjartze- edo pantaila-grabaketa software guztiak eta saiatu berriro."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Goia"
@@ -9360,8 +9382,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Xerratutako ibilbide guztiak gidatzen ditu. Beti 0 erreminta da — erabili goiko \"0 erremintaren posizioa\" ohearen zein izkina hartzen duen aukeratzeko. Ezin da saretik mugitu."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Xerratutako ibilbide guztiak gidatzen ditu. Beti 1 erreminta da — erabili goiko \"1 erremintaren posizioa\" ohearen zein izkina hartzen duen aukeratzeko. Ezin da saretik mugitu."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -9849,10 +9871,6 @@ msgstr "Proiektu honek Diseinua fitxan sortutako modelo bat dauka, eta ez du bes
 
 msgid "The file does not contain any geometry data."
 msgstr "Fitxategiak ez du geometria-daturik."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Eremu baliogabea kendu da; mesedez, definitu berriro baliozko poligono bat erabiliz."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Zure objektua handiegia dela dirudi; automatikoki txikitu nahi duzu inprimatze-ohean kabitzeko?"
@@ -10487,6 +10505,11 @@ msgstr "Triangeluak: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Erabili \"Konpondu modeloa\" sarea konpontzeko."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13147,6 +13170,9 @@ msgstr "Filamentuaren amaierako G-codea"
 msgid "Wipe tower parameters"
 msgstr "Purgatze-dorrearen parametroak"
 
+msgid "Prime volume"
+msgstr "Primatze-bolumena"
+
 msgid "Multi Filament"
 msgstr "Filamentu anitz"
 
@@ -13227,6 +13253,14 @@ msgstr "Hautatutako inprimagailuak ez du ganberako tenperaturaren kontrola onart
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Ezarri zero ez diren abiadura bolumetrikoaren koefizienteak abiadura bolumetriko egokigarria gaitu aurretik."
+
+# AI Translated
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Ezarpen hau erabiltzeko, hautatu \"1. mota\" \"Purgatze-dorre mota\" aukeran inprimagailuaren ezarpenetan."
+
+# AI Translated
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Ezarpen hau erabiltzeko, hautatu \"1. mota\" \"Purgatze-dorre mota\" aukeran estrusoreak pita bat baino gehiago dituen inprimagailu batean."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -15176,13 +15210,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "IDEX/IQEX modu paraleloetako kolore anitzeko inprimaketek Span erreminta bat behar dute nagusiaren atarian — hori gabe, moduak ez du atari barruko kolore anitzeko bikoterik adierazten. Murriztu inprimaketa filamentu bakarrera, aldatu Nagusia (Primary) modura, edo ireki inprimagailuaren ezarpenetako IDEX/IQEX moduen editorea eta markatu nagusiaren atariko erreminta bat Span gisa."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Span modu honetan, koloreak %1% tresnek soilik inprimatzen dituzte, baina %2%. filamentua ez dago inongo tresnatara bideratuta. Erabili %1% tresnetara bideratutako filamentuak, edo aldatu plaka hau Nagusia (Primary) modura."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Span modu honetan, koloreak %1% tresnek soilik inprimatzen dituzte, baina %2%. filamentua T%3% tresnara bideratuta dago. Erabili %1% tresnetara bideratutako filamentuak, edo aldatu plaka hau Nagusia (Primary) modura."
@@ -20173,12 +20207,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Atari bakoitzeko inprimatze-buru independenteen kopurua X ardatzean. 2 IDEX motakoetarako."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "0 erremintaren posizioa"
+msgid "Tool 1 Position"
+msgstr "1 erremintaren posizioa"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "T0 erreminta (0 indizea) ohearen zein posizio fisikotan dagoen. Erreminta-indizeak ohearen eremuekin nola lotzen diren zehazten du. Atari bakarreko konfigurazioetan (IDEX) ezkerra/eskuina soilik da garrantzitsua; atari bikoitzeko konfigurazioetan (IQEX) lau izkinak hauta daitezke (aurrea = Y txikiagoa / operadoretik gertu, atzea = Y handiagoa / makinaren atzealdea)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "T1 erreminta ohearen zein posizio fisikotan dagoen. Erreminta-indizeak ohearen eremuekin nola lotzen diren zehazten du. Atari bakarreko konfigurazioetan (IDEX) ezkerra/eskuina soilik da garrantzitsua; atari bikoitzeko konfigurazioetan (IQEX) lau izkinak hauta daitezke (aurrea = Y txikiagoa / operadoretik gertu, atzea = Y handiagoa / makinaren atzealdea)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21096,9 +21130,6 @@ msgstr "Purgatze-biderkatzailea (modu azkarra)"
 
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Purgatze azkarreko moduan erabiltzen den purgatze-biderkatzailea."
-
-msgid "Prime volume"
-msgstr "Primatze-bolumena"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Dorrean estrusorea prestatzeko behar den material-bolumena."
@@ -24357,6 +24388,11 @@ msgid "Enable IFS"
 msgstr "Gaitu IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Fluxuaren kalibrazioa"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -24932,14 +24968,8 @@ msgstr ""
 "Erabiltzailearen filamentu-aurrezarpenen multzoa.\n"
 "Besteekin parteka daiteke."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Inprimagailuaren, filamentuen edo prozesuen aurrezarpenetan aldaketak dituzten inprimagailuak bakarrik bistaratzen dira."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Bistaratu soilik filamentu-aurrezarpenetan aldaketak dituzten filamentu-izenak."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Erabiltzailearen inprimagailu-aurrezarpenak dituzten inprimagailu-izenak soilik bistaratuko dira, eta hautatzen duzun aurrezarpen bakoitza zip gisa esportatuko da."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -38315,3 +38345,13 @@ msgid ""
 msgstr ""
 "Saihestu okertzea\n"
 "Ba al zenekien ABS bezalako okertzeko joera duten materialak inprimatzean ohe beroaren tenperatura egoki igotzeak okertzeko probabilitatea murriztu dezakeela?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Beheko oskol-geruzak\" zerotik gorako balio batean \"Beheko oskolaren lodiera\" editatzeko."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Inprimagailuaren, filamentuen edo prozesuen aurrezarpenetan aldaketak dituzten inprimagailuak bakarrik bistaratzen dira."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Erabiltzailearen inprimagailu-aurrezarpenak dituzten inprimagailu-izenak soilik bistaratuko dira, eta hautatzen duzun aurrezarpen bakoitza zip gisa esportatuko da."

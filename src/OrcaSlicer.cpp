@@ -1224,11 +1224,11 @@ int CLI::run(int argc, char **argv)
     //
     //   GDK_BACKEND unset (DEFAULT)    Wayland path.
     //                                  GTK auto-picks Wayland on Wayland
-    //                                  sessions and X11 otherwise. WebKit
-    //                                  XWayland-compositing workaround
-    //                                  applied only when actually on
-    //                                  XWayland. XInitThreads gated on
-    //                                  DISPLAY presence.
+    //                                  sessions and X11 otherwise. Outside
+    //                                  the Flatpak, WebKit avoids its
+    //                                  hardware DMABUF path on Wayland.
+    //                                  XInitThreads gated on DISPLAY
+    //                                  presence.
     //
     //   GDK_BACKEND=x11   (OPT-IN)     X11/XWayland mode. Applies the
     //                                  v2.3.2 workarounds that the X11
@@ -1243,10 +1243,11 @@ int CLI::run(int argc, char **argv)
     // opt-in path. The ~2020-era WebKit2GTK XWayland compositor bug it
     // worked around appears fixed in WebKit2GTK >= 2.42; leaving it
     // unset preserves WebKit hardware acceleration on Device / Setup
-    // Wizard / login / store. The default path applies it only where it
-    // forces GDK_BACKEND=x11 below (a build without EGL, so the app really
-    // runs through XWayland), and only when the linked WebKitGTK predates
-    // the fix (< 2.42), as a conservative fallback for older WebKit.
+    // Wizard / login / store. The default path applies it where it forces
+    // GDK_BACKEND=x11 below (a build without EGL, which runs through
+    // XWayland) on WebKitGTK < 2.42, and in a Wayland session outside the
+    // Flatpak on WebKitGTK 2.42 and 2.43, which ignore the shared-memory
+    // transport.
     // ------------------------------------------------------------------
     {
         const char* gdk_backend = ::getenv("GDK_BACKEND");
@@ -1254,16 +1255,33 @@ int CLI::run(int argc, char **argv)
         // honours the first backend in the comma-separated list).
         const bool x11_opt_in = gdk_backend && boost::starts_with(gdk_backend, "x11");
 
-        // NVIDIA's proprietary driver cannot back WebKitGTK's DMABUF renderer.
-        // Force the shared-memory transport, which keeps compositing and threaded
-        // scrolling; the second variable clears Debian/Ubuntu/openSUSE's isNVIDIA().
-        if (::access("/proc/driver/nvidia/version", F_OK) == 0 && WebView::SupportsForceSharedMemory()) {
-            ::setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", /* replace */ false);
-            ::setenv("WEBKIT_FORCE_DMABUF_RENDERER", "1", /* replace */ false);
-        }
+        const bool nvidia = ::access("/proc/driver/nvidia/version", F_OK) == 0;
 
-        if (is_hypervisor_guest() && WebView::SupportsForceSharedMemory())
-            ::setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", /* replace */ false);
+        // The Wayland default below forces GDK_BACKEND=x11 in a build without EGL, so that build runs through XWayland.
+        #if defined(wxHAS_EGL) && wxHAS_EGL
+        constexpr bool wx_has_egl = true;
+        #else
+        constexpr bool wx_has_egl = false;
+        #endif
+
+        // System WebKitGTK builds such as Ubuntu's 2.52 on Intel and Debian's 2.54 on AMD freeze the window under
+        // Wayland on their hardware DMABUF path; affected builds can't be told apart, so the default path avoids it
+        // for every WebKitGTK outside the Flatpak.
+        const bool system_webkit_on_wayland = wx_has_egl && !x11_opt_in && wayland_socket_available() &&
+                                              !is_running_in_flatpak();
+
+        // NVIDIA's proprietary driver and virtual GPUs cannot back the DMABUF renderer either, and the
+        // shared-memory transport keeps compositing on.
+        if (WebView::SupportsForceSharedMemory()) {
+            if (nvidia || is_hypervisor_guest() || system_webkit_on_wayland)
+                ::setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", /* replace */ false);
+            // Clears the isNVIDIA() early return that Debian, Ubuntu and openSUSE patch into WebKitGTK.
+            if (nvidia)
+                ::setenv("WEBKIT_FORCE_DMABUF_RENDERER", "1", /* replace */ false);
+        } else if (system_webkit_on_wayland && !WebView::NeedsCompositingWorkaround()) {
+            // WebKitGTK 2.42 and 2.43 have the DMABUF renderer but ignore the shared-memory switch.
+            ::setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", /* replace */ false);
+        }
 
         if (x11_opt_in) {
             // ===== X11 / XWayland (opted in via GDK_BACKEND=x11) =====
@@ -1287,8 +1305,7 @@ int CLI::run(int argc, char **argv)
             // deps were not rebuilt.
             #if !defined(wxHAS_EGL) || !wxHAS_EGL
             {
-                const char* wayland_env = ::getenv("WAYLAND_DISPLAY");
-                if (wayland_env && *wayland_env) {
+                if (wayland_socket_available()) {
                     BOOST_LOG_TRIVIAL(warning) << "Wayland detected but wxWidgets has no EGL support (wxHAS_EGL is OFF). Forcing X11 backend.";
                     ::setenv("GDK_BACKEND", "x11", true);
 
@@ -1488,9 +1505,8 @@ int CLI::run(int argc, char **argv)
     #if !defined(_WIN32) && !defined(__APPLE__)
         // likely some linux / unix system
         const char *display = boost::nowide::getenv("DISPLAY");
-        const char *wayland_display = boost::nowide::getenv("WAYLAND_DISPLAY");
-        if (! ((display && *display) || (wayland_display && *wayland_display))) {
-            boost::nowide::cerr << "Neither DISPLAY nor WAYLAND_DISPLAY set, GUI mode not available." << std::endl << std::endl;
+        if (! ((display && *display) || wayland_socket_available())) {
+            boost::nowide::cerr << "Neither DISPLAY nor a Wayland socket found, GUI mode not available." << std::endl << std::endl;
             this->print_help(false);
             // Indicate an error.
             return 1;
@@ -3818,7 +3834,7 @@ int CLI::run(int argc, char **argv)
             }
         }
 
-        // The stored values cannot be told apart per filament, so they are kept as they are unless every slot has a config.
+        // Older projects have no slot boundaries for device options. Rebuild them only with a config for every slot.
         std::vector<const DynamicPrintConfig *> filament_configs(filament_count, nullptr);
         for (size_t index = 0; index < load_filaments_config.size(); index++)
             if (load_filaments_index[index] >= 1 && load_filaments_index[index] <= filament_count)
@@ -3832,11 +3848,7 @@ int CLI::run(int argc, char **argv)
         } else {
             const DynamicPrintConfig no_preset;
             std::replace(filament_configs.begin(), filament_configs.end(), static_cast<const DynamicPrintConfig *>(nullptr), &no_preset);
-            DynamicPrintConfig dev_config;
-            set_filament_dev_options(dev_config, filament_configs);
-            for (const std::string &key : dev_config.keys())
-                if (project_keys.count(key) == 0)
-                    m_print_config.set_key_value(key, dev_config.option(key)->clone());
+            set_filament_dev_options(m_print_config, filament_configs, project_keys);
         }
 
         if (m_print_config.option<ConfigOptionStrings>("filament_extruder_variant")) {
@@ -4259,6 +4271,8 @@ int CLI::run(int argc, char **argv)
     if (printer_technology == ptFFF) {
         fff_print_config.apply(m_print_config, true);
         m_print_config.apply(fff_print_config, true);
+        if (filament_count > 0)
+            ensure_filament_variant_columns(m_print_config, size_t(filament_count));
         //ORCA: an option no preset or project defines has just come in as its single default value, and a
         //      command line override may hold one value per filament.
         normalize_filament_values_to_variants(m_print_config);
@@ -4703,6 +4717,12 @@ int CLI::run(int argc, char **argv)
     };
     if (plate_data_src.size() > 0)
     {
+        // Assign objects to plates on the bed the project was saved with, because the new bed's shape on the
+        // old plate grid does not match the plates the objects were placed on.
+        const bool retarget_bed = (translate_old || shrink_to_new_bed > 0) && old_printable_area.size() >= 4;
+        if (retarget_bed)
+            partplate_list.set_shapes(make_counter_clockwise(old_printable_area), old_exclude_area, {}, {}, {}, bed_texture,
+                                      height_to_lid, height_to_rod);
         partplate_list.load_from_3mf_structure(plate_data_src);
 
         int plate_count = partplate_list.get_plate_count();
@@ -4716,6 +4736,11 @@ int CLI::run(int argc, char **argv)
         }
 
         translate_models(partplate_list, m_print_config);
+        if (retarget_bed) {
+            partplate_list.set_shapes(make_counter_clockwise(current_printable_area), current_exclude_area, current_wrapping_exclude_area,
+                                      current_extruder_areas, current_extruder_print_heights, bed_texture, height_to_lid, height_to_rod);
+            partplate_list.reload_all_objects();
+        }
     }
 
     /*for (ModelObject *model_object : m_models[0].objects)
@@ -5511,10 +5536,7 @@ int CLI::run(int argc, char **argv)
                     arrange_cfg.align_to_y_axis = (printer_structure_opt->value == PrinterStructure::psI3);
                 }
 
-                arrangement::update_arrange_params(arrange_cfg, &m_print_config, selected);
-                arrangement::update_selected_items_inflation(selected, &m_print_config, arrange_cfg);
-                arrangement::update_unselected_items_inflation(unselected, &m_print_config, arrange_cfg);
-                arrangement::update_selected_items_axis_align(selected, &m_print_config, arrange_cfg);
+                arrangement::update_arrange_items(selected, unselected, &m_print_config, arrange_cfg);
 
                 beds = get_shrink_bedpts(&m_print_config, arrange_cfg);
 
@@ -5986,10 +6008,7 @@ int CLI::run(int argc, char **argv)
                     arrange_cfg.align_to_y_axis = (printer_structure_opt->value == PrinterStructure::psI3);
                 }
 
-                arrangement::update_arrange_params(arrange_cfg, &m_print_config, selected);
-                arrangement::update_selected_items_inflation(selected, &m_print_config, arrange_cfg);
-                arrangement::update_unselected_items_inflation(unselected, &m_print_config, arrange_cfg);
-                arrangement::update_selected_items_axis_align(selected, &m_print_config, arrange_cfg);
+                arrangement::update_arrange_items(selected, unselected, &m_print_config, arrange_cfg);
 
                 beds=get_shrink_bedpts(&m_print_config, arrange_cfg);
 
@@ -6816,6 +6835,12 @@ int CLI::run(int argc, char **argv)
                                     else
                                         filament_maps = part_plate->get_real_filament_maps(m_print_config);
 
+                                    // The checks below index per-nozzle tables with these values; as in Print::apply,
+                                    // a nozzle outside [1, nozzle count] means nozzle 1.
+                                    for (int &nozzle : filament_maps)
+                                        if (nozzle < 1 || nozzle > new_extruder_count)
+                                            nozzle = 1;
+
                                     // Multi-nozzle printers need the per-filament volume assignment as a grouping
                                     // input in the manual modes: synthesize it from the per-extruder flow types when
                                     // the caller did not provide one (an extruder whose nozzle stats span several
@@ -6896,7 +6921,9 @@ int CLI::run(int argc, char **argv)
                                     for (int f_index = 0; f_index < plate_filaments.size(); f_index++) {
                                         for (int f_index = 0; f_index < plate_filaments.size(); f_index++) {
                                             if (plate_filaments[f_index] <= filament_count) {
-                                                int filament_extruder = filament_maps[plate_filaments[f_index] - 1];
+                                                // A filament the map leaves out prints with nozzle 1, as in the final map.
+                                                const int filament_extruder = plate_filaments[f_index] <= int(filament_maps.size()) ?
+                                                                                  filament_maps[plate_filaments[f_index] - 1] : 1;
                                                 std::string filament_type;
                                                 m_print_config.get_filament_type(filament_type, plate_filaments[f_index] - 1);
                                                 auto *filament_printable_status = dynamic_cast<const ConfigOptionInts *>(m_print_config.option("filament_printable"));

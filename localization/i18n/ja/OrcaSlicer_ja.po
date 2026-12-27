@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -1133,8 +1133,10 @@ msgstr "カット後"
 msgid "Cut to parts"
 msgstr "パーツに分割"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "カット面をリセットし、コネクターを削除"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "カット面をリセットし、コネクターを削除し、パーツの割り当てを解除。"
 
 # AI Translated
 msgid "Reset Cut"
@@ -5700,10 +5702,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "「上面厚さ」を編集するには、スパイラルモードを無効にし、「上面層数」を0より大きい値に設定してください。"
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "「底面厚さ」を編集するには、スパイラルモードを無効にし、「底面層数」を0より大きい値に設定してください。"
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "押出ロールごとの加速度を編集するには、「通常造形」の加速度を0より大きい値に設定してください。"
 
@@ -5975,6 +5973,11 @@ msgstr "この設定を使用するには、「ツール交換の順序」で「
 # Needs human review: Unsettled glossary term (⚠) "Prime tower / Wipe tower": this entry uses "プライムタワー"; align it once the term is settled.
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "プライムタワーを有効にし、「プライムタワーでフラッシュ」とシングル押出機・マルチマテリアルモードのどちらかを無効にしてください。"
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "タイプ1のプライムタワーは、各フィラメントのマルチマテリアルページにあるプライム量を使用します。"
 
 # AI Translated
 # Needs human review: Unsettled glossary term (⚠) "Prime tower / Wipe tower": this entry uses "プライムタワー"; align it once the term is settled.
@@ -6655,10 +6658,6 @@ msgstr "無効なパターンです。N、N#K、またはオプション#K付き
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "形式が無効です。次のベクトル形式で入力してください: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "除外領域が無効です。自己交差のない単純な多角形にする必要があります。"
 
 # AI Translated
 msgid "System agents"
@@ -9495,6 +9494,29 @@ msgid "Error loading shaders"
 msgstr "シェーダーの読込みにエラーが発生しました"
 
 # AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "3DビューでOpenGLを有効にできなかったため、表示できません。"
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "このウィンドウは「%1%」が制御するディスプレイ上にあります。"
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "このウィンドウのディスプレイを制御しているディスプレイアダプターが有効で、そのドライバーがインストールされ最新であることを確認してください。"
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "コンピューターに複数のグラフィックカードがある場合は、モニターを別のカードに接続すると解決することがあります。"
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "問題が解決しない場合は、オーバーレイや画面キャプチャのソフトウェアをすべて閉じてから、もう一度お試しください。"
+
+# AI Translated
 # Needs human review: Rewrote a person's translation: Top shell layers named トップ (camera/alignment sense) while its pair Bottom is 底面
 msgctxt "Layers"
 msgid "Top"
@@ -9832,8 +9854,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "スライスされたすべてのパスを実行します。常にツール0です。ベッドのどの隅に配置するかは、上の「ツール0の位置」で選択します。グリッドから移動することはできません。"
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "スライスされたすべてのパスを実行します。常にツール1です。ベッドのどの隅に配置するかは、上の「ツール1の位置」で選択します。グリッドから移動することはできません。"
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10341,10 +10363,6 @@ msgstr "このプロジェクトには、デザインタブで作成されたモ
 
 msgid "The file does not contain any geometry data."
 msgstr "このファイルにはジオメトリデータが含まれていません。"
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "無効な領域は削除されました。有効な多角形で改めて指定してください。"
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "オブジェクトが大きすぎのようです、ベッドに合わせてスケールしますか？"
@@ -11010,6 +11028,11 @@ msgstr "三角形: %1% 個\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "メッシュを修復するには「モデルを修復」を使用してください。"
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13819,6 +13842,9 @@ msgstr "フィラメント終了G-code"
 msgid "Wipe tower parameters"
 msgstr "ワイプタワーのパラメータ"
 
+msgid "Prime volume"
+msgstr "プライム量"
+
 msgid "Multi Filament"
 msgstr "マルチフィラメント"
 
@@ -13906,6 +13932,16 @@ msgstr "選択したプリンターは庫内温度の制御に対応していま
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "アダプティブ体積速度を有効にする前に、「最大体積速度の多項式係数」を0以外の値に設定してください。"
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "この設定を使用するには、プリンター設定で「ワイプタワータイプ」を「タイプ1」にしてください。"
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "この設定を使用するには、押出機に複数のノズルがあるプリンターで「ワイプタワータイプ」を「タイプ1」にしてください。"
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -15953,13 +15989,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "IDEX/IQEX並列モードでのマルチカラー印刷には、プライマリのガントリー上にSpanツールが必要です。Spanツールがないと、このモードには同じガントリー内のマルチカラーパートナーが定義されません。印刷を単一のフィラメントにするか、プライマリ (Primary) モードに切り替えるか、プリンター設定のIDEX/IQEXモードエディターを開いてプライマリのガントリー上のツールをSpanに指定してください。"
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "このSpanモードで色を印刷できるのは%1%のみですが、フィラメント%2%はどのツールにも割り当てられていません。%1%に割り当てられたフィラメントを使用するか、このプレートをプライマリ (Primary) モードに切り替えてください。"
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "このSpanモードで色を印刷できるのは%1%のみですが、フィラメント%2%はT%3%に割り当てられています。%1%に割り当てられたフィラメントを使用するか、このプレートをプライマリ (Primary) モードに切り替えてください。"
@@ -21525,12 +21561,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "X方向に並ぶ、ガントリーあたりの独立したツールヘッドの数です。IDEX方式では2です。"
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "ツール0の位置"
+msgid "Tool 1 Position"
+msgstr "ツール1の位置"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "ツールT0 (インデックス0) が配置されているベッド上の物理的な位置です。ツールのインデックスとベッドのゾーンの対応を決定します。シングルガントリー構成 (IDEX) では左右のみが関係し、デュアルガントリー構成 (IQEX) では4隅すべてを選択できます (前 = Yが小さい側 / オペレーター側、後ろ = Yが大きい側 / マシンの奥)。"
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "ツールT1が配置されているベッド上の物理的な位置です。ツールのインデックスとベッドのゾーンの対応を決定します。シングルガントリー構成 (IDEX) では左右のみが関係し、デュアルガントリー構成 (IQEX) では4隅すべてを選択できます (前 = Yが小さい側 / オペレーター側、後ろ = Yが大きい側 / マシンの奥)。"
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -22531,9 +22567,6 @@ msgstr "フラッシュ倍率 (高速モード)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "高速フラッシュモードで使用するフラッシュ倍率です。"
-
-msgid "Prime volume"
-msgstr "プライム量"
 
 # AI Translated
 # Needs human review: Rewrote a person's translation: described as the flush volume; the setting is the prime volume
@@ -26074,6 +26107,11 @@ msgid "Enable IFS"
 msgstr "IFSを有効化"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "流量キャリブレーション"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -26681,14 +26719,8 @@ msgstr ""
 "ユーザーのフィラメントプリセット一式です。\n"
 "他のユーザーと共有できます。"
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "プリンタ、フィラメント、プロセスプリセットに変更があるプリンタのみが表示されます。"
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "フィラメントプリセットを変更したフィラメント名のみを表示します。"
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "ユーザープリンタプリセットを持つプリンタ名のみが表示され、選択した各プリセットがZIPとしてエクスポートされます。"
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -40190,3 +40222,13 @@ msgid ""
 msgstr ""
 "反りを避ける\n"
 "ABSのような反りやすい素材を印刷する場合、ヒートベッドの温度を適切に上げることで、反りが発生する確率を下げることができることをご存知ですか？"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "「底面厚さ」を編集するには、スパイラルモードを無効にし、「底面層数」を0より大きい値に設定してください。"
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "プリンタ、フィラメント、プロセスプリセットに変更があるプリンタのみが表示されます。"
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "ユーザープリンタプリセットを持つプリンタ名のみが表示され、選択した各プリセットがZIPとしてエクスポートされます。"

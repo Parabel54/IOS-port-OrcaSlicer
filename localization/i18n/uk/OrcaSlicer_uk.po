@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: orcaslicerua\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: 2026-07-17 16:25+0300\n"
 "Last-Translator: Andrij Mizyk <andm1zyk@proton.me>\n"
 "Language-Team: Ukrainian\n"
@@ -1076,8 +1076,10 @@ msgstr "Після вирізування"
 msgid "Cut to parts"
 msgstr "Розрізати на частини"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Скиньте площину різання та зніміть зʼєднання"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Скиньте площину різання, зніміть зʼєднання та очистьте призначення частин."
 
 msgid "Reset Cut"
 msgstr "Скинути розрізання"
@@ -5477,10 +5479,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Вимкніть режим «Спіральна ваза» і задайте значення «Шари верхньої оболонки» більше нуля, щоб змінити товщину верхньої оболонки."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Вимкніть режим «Спіральна ваза» і задайте значення «Шари нижньої оболонки» більше нуля, щоб змінити товщину нижньої оболонки."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Задайте типове прискорення більше нуля, щоб змінювати прискорення для окремих ролей екструзії."
 
@@ -5767,6 +5765,11 @@ msgstr "Виберіть порядок зміни інструментів «Ц
 # Needs human review: Glossary cell for Prime tower / Wipe tower is unsettled; used «підготовча вежа» as the Prime tower label does.
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Увімкніть підготовчу вежу та вимкніть очищення на підготовчій вежі або режим мультиматеріального друку з одним екструдером."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "Підготовча вежа типу 1 використовує обʼєм, заданий для кожного філаменту на його сторінці «Мультиматеріал»."
 
 # AI Translated
 # Needs human review: Glossary cell for Prime tower / Wipe tower is unsettled; used «підготовча вежа» as the Prime tower label does.
@@ -6433,10 +6436,6 @@ msgstr "Некоректний шаблон. Використовуйте N, N#K
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Невірний формат. Очікуваний векторний формат: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Площа виключення столу недійсна. Це має бути простий багатокутник без самоперетинів."
 
 # AI Translated
 msgid "System agents"
@@ -9256,6 +9255,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Помилка завантаження шейдерів"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "Не вдалося активувати OpenGL для 3D-вигляду, тому його неможливо показати."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Вікно розташоване на дисплеї, яким керує «%1%»."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Переконайтеся, що відеоадаптер, який керує дисплеєм цього вікна, увімкнено, а його драйвер встановлено й оновлено."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Якщо в компʼютері кілька відеокарт, може допомогти підключення монітора до іншої."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Якщо проблема не зникає, закрийте всі програми накладання або запису екрана й повторіть спробу."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Верх"
@@ -9597,8 +9619,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Виконує всі нарізані траєкторії. Завжди інструмент 0 — щоб вибрати, який кут столу він займає, використайте «Положення інструмента 0» вище. Його не можна перемістити із сітки."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Виконує всі нарізані траєкторії. Завжди інструмент 1 — щоб вибрати, який кут столу він займає, використайте «Положення інструмента 1» вище. Його не можна перемістити із сітки."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10114,10 +10136,6 @@ msgstr "Цей проєкт містить модель, створену на �
 
 msgid "The file does not contain any geometry data."
 msgstr "Файл не містить геометричних даних."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Недійсну область видалено, задайте її знову за допомогою дійсного багатокутника."
 
 # AI Translated
 # Needs human review: Fixed a line break that split the question: dropped the stray 'підігрів' (heated) and moved 'автоматично' next to 'зменшити'. Check that the question reads naturally.
@@ -10777,6 +10795,11 @@ msgstr "Трикутники: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Використовуйте \"Виправити модель\", щоб виправити сітку."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 # AI Translated
 #, c-format, boost-format
@@ -13568,6 +13591,9 @@ msgstr "G-code кінця філаменту"
 msgid "Wipe tower parameters"
 msgstr "Параметри вежі протирання"
 
+msgid "Prime volume"
+msgstr "Основний обʼєм"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Кілька філаментів"
@@ -13653,6 +13679,16 @@ msgstr "Вибраний принтер не підтримує керуванн
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Задайте ненульові коефіцієнти обʼємної швидкості, перш ніж вмикати адаптивну обʼємну швидкість."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Щоб використовувати цей параметр, виберіть «Тип 1» для «Тип вежі протирання» в налаштуваннях принтера."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Щоб використовувати цей параметр, виберіть «Тип 1» для «Тип вежі протирання» на принтері, екструдер якого має більше одного сопла."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -15669,13 +15705,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Багатокольоровий друк у паралельних режимах IDEX/IQEX потребує інструмента Span на порталі основного інструмента — без нього режим не визначає партнера для багатокольорового друку в межах порталу. Скоротіть друк до одного філаменту, перейдіть у режим «Основний» або відкрийте редактор режимів IDEX/IQEX у налаштуваннях принтера й позначте інструмент на порталі основного інструмента як Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "У цьому режимі Span кольоровий друк можливий лише на %1%, але філамент %2% не спрямовано на жоден інструмент. Використовуйте філаменти, спрямовані на %1%, або перемкніть цю пластину в режим «Основний»."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "У цьому режимі Span кольоровий друк можливий лише на %1%, але філамент %2% спрямовано на T%3%. Використовуйте філаменти, спрямовані на %1%, або перемкніть цю пластину в режим «Основний»."
@@ -20932,12 +20968,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Кількість незалежних головок на одному порталі вздовж X. 2 для систем типу IDEX."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Положення інструмента 0"
+msgid "Tool 1 Position"
+msgstr "Положення інструмента 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Фізичне положення на столі, де розташований інструмент T0 (індекс 0). Визначає, як індекси інструментів відповідають зонам столу. Для систем з одним порталом (IDEX) має значення лише лівий чи правий бік; для систем із двома порталами (IQEX) можна вибрати будь-який із чотирьох кутів (спереду = менший Y / ближче до оператора, ззаду = більший Y / задня частина машини)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Фізичне положення на столі, де розташований інструмент T1. Визначає, як індекси інструментів відповідають зонам столу. Для систем з одним порталом (IDEX) має значення лише лівий чи правий бік; для систем із двома порталами (IQEX) можна вибрати будь-який із чотирьох кутів (спереду = менший Y / ближче до оператора, ззаду = більший Y / задня частина машини)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21892,9 +21928,6 @@ msgstr "Множник змиву (швидкий режим)"
 
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Множник змиву використовується у режимі швидкого очищення."
-
-msgid "Prime volume"
-msgstr "Основний обʼєм"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Обʼєм матеріалу для підготовки екструдера на вежі."
@@ -25259,6 +25292,11 @@ msgid "Enable IFS"
 msgstr "Дозволити IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Калібрування потоку"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25846,14 +25884,8 @@ msgstr ""
 "Налаштування філаменту користувача \n"
 "можна поділитися з іншими користувачами."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Показувати лише назви принтерів зі змінами у пресетах принтера, філаменту та процесу."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Показувати лише назви філаментів зі змінами у пресетах філаменту."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Будуть відображатися лише назви принтерів з пресетами принтера користувача, і кожен обраний пресет буде експортовано у форматі ZIP."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39468,3 +39500,13 @@ msgid ""
 msgstr ""
 "Уникнення деформації\n"
 "Чи знаєте ви, що при друку матеріалами, схильними до деформації, такими як ABS, відповідне підвищення температури столу може зменшити ймовірність деформації?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Вимкніть режим «Спіральна ваза» і задайте значення «Шари нижньої оболонки» більше нуля, щоб змінити товщину нижньої оболонки."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Показувати лише назви принтерів зі змінами у пресетах принтера, філаменту та процесу."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Будуть відображатися лише назви принтерів з пресетами принтера користувача, і кожен обраний пресет буде експортовано у форматі ZIP."

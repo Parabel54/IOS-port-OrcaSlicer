@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: 2025-03-15 10:55+0100\n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -1130,8 +1130,10 @@ msgstr "Després del tall"
 msgid "Cut to parts"
 msgstr "Separa en parts"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Restableix el pla de tall i elimina els connectors"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Restableix el pla de tall, elimina els connectors i esborra les assignacions de peces."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5573,10 +5575,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Desactiveu el mode \"Gerro en Espiral\" i establiu \"Capes sòlides de la carcassa superior\" en un valor superior a zero per editar \"Gruix mínim de la carcassa superior\"."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Desactiveu el mode \"Gerro en Espiral\" i establiu \"Capes de la carcassa inferior\" en un valor superior a zero per editar \"Gruix mínim de la carcassa inferior\"."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Establiu l'acceleració per defecte (\"Impressió normal\") en un valor superior a zero per editar l'acceleració de cada rol d'extrusió."
 
@@ -5839,6 +5837,10 @@ msgstr "Establiu \"Ordre dels canvis d'eina\" a \"Cíclic\" per utilitzar aquest
 # AI Translated
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Activeu la Torre de Purga i desactiveu \"Purgar a la Torre de Purga\" o bé el mode \"Extrusor únic multimaterial\"."
+
+# AI Translated
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "La Torre de Purga de tipus 1 pren el volum de purga de cada filament, a la seva pàgina Multimaterial."
 
 # AI Translated
 msgid "Enable the prime tower to use this setting."
@@ -6493,10 +6495,6 @@ msgstr "Patró no vàlid. Utilitzeu N, N#K, o una llista separada per comes amb 
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Format no vàlid. Format vectorial esperat: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "La zona d'exclusió de la placa no és vàlida. Ha de ser un polígon simple, sense autointersecció."
 
 # AI Translated
 msgid "System agents"
@@ -9290,6 +9288,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Error en carregar ombres"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "No s'ha pogut activar l'OpenGL per a la vista 3D, de manera que no es pot mostrar."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "La finestra és en una pantalla controlada per \"%1%\"."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Assegureu-vos que l'adaptador de pantalla que controla la pantalla d'aquesta finestra estigui activat i que el seu controlador estigui instal·lat i actualitzat."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Si l'ordinador té més d'una targeta gràfica, connectar el monitor a una altra pot ajudar."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Si el problema continua, tanqueu qualsevol programari de superposició o de captura de pantalla i torneu-ho a provar."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Superior"
@@ -9623,8 +9644,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Controla totes les trajectòries laminades. Sempre és l'eina 0 — feu servir \"Posició de l'eina 0\" a dalt per triar quina cantonada del llit ocupa. No es pot treure de la graella."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Controla totes les trajectòries laminades. Sempre és l'eina 1 — feu servir \"Posició de l'eina 1\" a dalt per triar quina cantonada del llit ocupa. No es pot treure de la graella."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10121,10 +10142,6 @@ msgstr "Aquest projecte conté un model creat a la pestanya Disseny i cap altra 
 
 msgid "The file does not contain any geometry data."
 msgstr "El fitxer no conté cap dada de geometria."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "S'ha eliminat l'àrea no vàlida; torneu-la a definir amb un polígon vàlid."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "El teu objecte sembla ser massa gran, Vols reduir-lo per adaptar-lo automàticament al llit?"
@@ -10780,6 +10797,11 @@ msgstr "Triangles: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Utilitzeu \"Repara el model\" per reparar la malla."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13534,6 +13556,9 @@ msgstr "G-code Final del Filament"
 msgid "Wipe tower parameters"
 msgstr "Paràmetres de la Torre de Purga"
 
+msgid "Prime volume"
+msgstr "Volum de purga"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Multifilament"
@@ -13615,6 +13640,14 @@ msgstr "La impressora seleccionada no admet el control de la temperatura de la c
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Establiu uns \"Coeficients multinomials de velocitat volumètrica màxima\" diferents de zero abans d'activar \"Velocitat volumètrica adaptativa\"."
+
+# AI Translated
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Seleccioneu «Tipus 1» a «Tipus de torre de purga» a la configuració de la impressora per utilitzar aquest ajustament."
+
+# AI Translated
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Seleccioneu «Tipus 1» a «Tipus de torre de purga» en una impressora l'extrusor de la qual tingui més d'un broquet per utilitzar aquest ajustament."
 
 # AI Translated
 # Needs human review: Ramming has competing renderings in this catalog (Moldejat de punta, Empenta, embat) and no glossary cell; check the term.
@@ -15587,13 +15620,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Les impressions multicolor en els modes paral·lels IDEX/IQEX requereixen una eina Span al pòrtic de l'eina principal — sense ella, el mode no declara cap parella multicolor dins del pòrtic. Reduïu la impressió a un sol filament, canvieu al mode Principal (Primary), o obriu l'editor de modes IDEX/IQEX a la configuració de la impressora i marqueu una eina del pòrtic de l'eina principal com a Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "En aquest mode Span, els colors només els imprimeix %1%, però el filament %2% no està assignat a cap eina. Feu servir filaments assignats a %1%, o canvieu aquesta placa al mode Principal (Primary)."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "En aquest mode Span, els colors només els imprimeix %1%, però el filament %2% està assignat a T%3%. Feu servir filaments assignats a %1%, o canvieu aquesta placa al mode Principal (Primary)."
@@ -20734,12 +20767,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Nombre de capçals independents per pòrtic al llarg de X. 2 per a l'estil IDEX."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Posició de l'eina 0"
+msgid "Tool 1 Position"
+msgstr "Posició de l'eina 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Posició física al llit on es troba l'eina T0 (índex 0). Determina com es corresponen els índexs de les eines amb les zones del llit. En configuracions d'un sol pòrtic (IDEX) només importa esquerra/dreta; en configuracions de doble pòrtic (IQEX) es poden seleccionar les quatre cantonades (frontal = Y menor / a prop de l'operador, posterior = Y major / part del darrere de la màquina)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Posició física al llit on es troba l'eina T1. Determina com es corresponen els índexs de les eines amb les zones del llit. En configuracions d'un sol pòrtic (IDEX) només importa esquerra/dreta; en configuracions de doble pòrtic (IQEX) es poden seleccionar les quatre cantonades (frontal = Y menor / a prop de l'operador, posterior = Y major / part del darrere de la màquina)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21668,9 +21701,6 @@ msgstr "Multiplicador de purga (mode ràpid)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "El multiplicador de purga utilitzat en el mode de purga ràpida."
-
-msgid "Prime volume"
-msgstr "Volum de purga"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "El volum de material que l'extrusora ha de descarregar a la Torre de Purga."
@@ -24982,6 +25012,11 @@ msgid "Enable IFS"
 msgstr "Activar l'IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Calibratge del flux"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25576,14 +25611,8 @@ msgstr ""
 "Conjunt predefinit de filaments de l'usuari.\n"
 "Es pot compartir amb els altres."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Mostrar només els noms de les impressores amb canvis als perfils d'impressora, filament i processament."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Mostrar només els noms dels filaments amb canvis en els perfils de filament."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Només es mostraran els noms de les impressores amb perfils d'impressora d'usuari i cada perfil que trieu s'exportarà com a fitxer zip."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39107,3 +39136,13 @@ msgid ""
 msgstr ""
 "Evitar la deformació( warping )\n"
 "Sabíeu que quan imprimiu materials propensos a deformar-se, com ara l'ABS, augmentar adequadament la temperatura del llit pot reduir la probabilitat de deformació?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Desactiveu el mode \"Gerro en Espiral\" i establiu \"Capes de la carcassa inferior\" en un valor superior a zero per editar \"Gruix mínim de la carcassa inferior\"."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Mostrar només els noms de les impressores amb canvis als perfils d'impressora, filament i processament."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Només es mostraran els noms de les impressores amb perfils d'impressora d'usuari i cada perfil que trieu s'exportarà com a fitxer zip."

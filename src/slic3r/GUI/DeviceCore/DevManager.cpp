@@ -149,6 +149,40 @@ namespace Slic3r
         }
     }
 
+    void DeviceManager::migrate_local_machine_model(MachineObject& machine, const std::string& agent_id,
+                                                    const std::string& model_name, const std::string& model_id)
+    {
+        // Older connections stored the model name. Upgrade only that model's alias.
+        if (!model_id.empty() && machine.printer_agent_id == agent_id && machine.printer_type == model_name &&
+            machine.printer_type != model_id) {
+            machine.printer_type = model_id;
+            update_local_machine(machine, get_app_config());
+        }
+    }
+
+    MachineObject* DeviceManager::find_local_machine_for_host(const std::string& agent_id, std::string& dev_id) const
+    {
+        if (MachineObject* machine = get_local_machine(dev_id))
+            return machine;
+        for (const auto& [id, machine] : localMachineList) {
+            if (machine && machine->printer_agent_id == agent_id && machine->get_dev_ip() == dev_id) {
+                dev_id = id;
+                return machine;
+            }
+        }
+        return nullptr;
+    }
+
+    bool DeviceManager::local_machine_needs_rebind(const MachineObject& machine, const std::string& agent_id)
+    {
+        if (machine.printer_agent_id == agent_id)
+            return false;
+        if (machine.printer_agent_id == ORCA_PRINTER_AGENT_ID)
+            return true;
+        return machine.printer_agent_id != BBL_PRINTER_AGENT_ID && machine.is_lan_mode_printer() &&
+               machine.get_dev_id() == machine.get_dev_ip();
+    }
+
     DeviceManager::~DeviceManager()
     {
         if (m_refresher)
@@ -502,10 +536,12 @@ namespace Slic3r
             obj->printer_agent_id = get_current_printer_agent_id();
             localMachineList.insert(std::make_pair(machine.dev_id, obj));
         }
-        if (machine.printer_type.empty())
-            obj->printer_type = _parse_printer_type("C11");
-        else
+        // Only Bambu printers use the C11 fallback. Other agents may not report a model,
+        // so leave their existing model unchanged when none is provided.
+        if (!machine.printer_type.empty())
             obj->printer_type = _parse_printer_type(machine.printer_type);
+        else if (obj->printer_agent_id == BBL_PRINTER_AGENT_ID)
+            obj->printer_type = _parse_printer_type("C11");
         obj->dev_connection_type = connection_type == "farm" ? "lan":connection_type;
         obj->bind_state          = connection_type == "farm" ? "free":bind_state;
         obj->bind_sec_link = "secure";
@@ -863,6 +899,23 @@ namespace Slic3r
             m_agent->del_subscribe(unsub_list);
         if (!dev_list.empty())
             m_agent->add_subscribe(subscribe_list_cache);
+    }
+
+    void DeviceManager::reselect_cloud_machine()
+    {
+        if (!m_agent)
+            return;
+
+        // The selection is a cloud subscription, and a LAN printer has none. Selecting one makes the
+        // Bambu network plugin unsubscribe the device, which drops the LAN session that connected it:
+        // a connect still in flight fails, and one that already succeeded stays down with no connect
+        // result to say so.
+        const std::string dev_id = m_agent->get_user_selected_machine();
+        const MachineObject* obj = get_my_machine(dev_id);
+        if (obj && obj->is_lan_mode_printer())
+            return;
+
+        m_agent->set_user_selected_machine(dev_id);
     }
 
     std::map<std::string, MachineObject*> DeviceManager::get_my_machine_list(const std::string& agent_id)

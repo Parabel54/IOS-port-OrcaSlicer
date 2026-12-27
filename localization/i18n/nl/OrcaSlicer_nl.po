@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -1135,8 +1135,9 @@ msgid "Cut to parts"
 msgstr "In delen knippen"
 
 # AI Translated
-msgid "Reset cutting plane and remove connectors"
-msgstr "Snijvlak terugzetten en verbindingsstukken verwijderen"
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Snijvlak terugzetten, verbindingsstukken verwijderen en onderdeeltoewijzingen wissen."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5900,10 +5901,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Schakel 'Spiraalvaas' uit en stel 'Aantal lagen bovenkant' in op meer dan nul om 'Dikte bovenkant' te wijzigen."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Schakel 'Spiraalvaas' uit en stel 'Aantal bodemlagen' in op meer dan nul om 'Bodemdikte' te wijzigen."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Stel de standaardversnelling in op meer dan nul om de versnelling per extrusietype te wijzigen."
 
@@ -6176,6 +6173,11 @@ msgstr "Selecteer 'Cyclisch' bij 'Volgorde van toolwissels' om deze instelling t
 # Needs human review: Glossary cell for Prime tower is unsettled (Prime toren / Afveegblok); used the catalog's 'Prime toren' section label.
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Schakel de prime toren in en schakel 'Spoelen in de prime toren' of 'Multi-material met één extruder' uit."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "De prime toren van type 1 gebruikt het prime-volume van elk filament, op de pagina Multimateriaal daarvan."
 
 # AI Translated
 # Needs human review: Glossary cell for Prime tower is unsettled (Prime toren / Afveegblok); used the catalog's 'Prime toren' section label.
@@ -6907,10 +6909,6 @@ msgstr "Ongeldig patroon. Gebruik N, N#K of een door komma's gescheiden lijst me
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Onjuist formaat. Het Vector formaat wordt verwacht: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Het uitgesloten printbedgebied is ongeldig. Het moet een eenvoudige veelhoek zijn zonder zelfdoorsnijding."
 
 # AI Translated
 msgid "System agents"
@@ -9845,6 +9843,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Fout bij het laden van shaders"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "OpenGL kon niet worden geactiveerd voor de 3D-weergave, dus deze kan niet worden getoond."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Het venster staat op een beeldscherm dat wordt aangestuurd door \"%1%\"."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Zorg ervoor dat de beeldschermadapter die het beeldscherm van dit venster aanstuurt is ingeschakeld en dat het stuurprogramma is geïnstalleerd en up-to-date is."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Als de computer meer dan één videokaart heeft, kan het helpen om de monitor op een andere aan te sluiten."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Als het probleem blijft bestaan, sluit dan alle overlay- of schermopnamesoftware en probeer het opnieuw."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Bovenste"
@@ -10197,9 +10218,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-# Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "gereedschap"; align it once the term is settled.
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Stuurt elk geslicet pad aan. Altijd gereedschap 0 — gebruik Positie gereedschap 0 hierboven om te kiezen welke hoek van het printbed het inneemt. Het kan niet uit het raster worden verplaatst."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Stuurt elk geslicet pad aan. Altijd gereedschap 1 — gebruik Positie gereedschap 1 hierboven om te kiezen welke hoek van het printbed het inneemt. Het kan niet uit het raster worden verplaatst."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10737,10 +10757,6 @@ msgstr "Dit project bevat een model dat in het tabblad Ontwerp is gemaakt en gee
 
 msgid "The file does not contain any geometry data."
 msgstr "Het bestand bevat geen geometriegegevens."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Het ongeldige gebied is verwijderd. Definieer het opnieuw met een geldige veelhoek."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Uw object lijkt te groot. Wilt u het verkleinen zodat het automatisch op het printbed past?"
@@ -11438,6 +11454,11 @@ msgstr "Driehoeken: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Gebruik \"Repareer model\" om de mesh te repareren."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 # AI Translated
 #, c-format, boost-format
@@ -14341,6 +14362,9 @@ msgstr "Filament einde G-code"
 msgid "Wipe tower parameters"
 msgstr "Afveegblokparameters"
 
+msgid "Prime volume"
+msgstr "Prime-volume"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Multifilament"
@@ -14424,6 +14448,16 @@ msgstr "De geselecteerde printer ondersteunt geen regeling van de kamertemperatu
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Stel coëfficiënten voor de volumetrische snelheid in die niet nul zijn, voordat u 'Adaptieve volumetrische snelheid' inschakelt."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Kies \"Type 1\" bij \"Type spoeltoren\" in de printerinstellingen om deze instelling te gebruiken."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Kies \"Type 1\" bij \"Type spoeltoren\" op een printer waarvan de extruder meer dan één mondstuk heeft om deze instelling te gebruiken."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -16507,13 +16541,13 @@ msgstr "Prints in meerdere kleuren in parallelle IDEX/IQEX-modi vereisen een Spa
 
 # AI Translated
 # Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "gereedschap"; align it once the term is settled.
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "In deze Span-modus wordt alleen met %1% in kleur geprint, maar filament %2% is aan geen enkel gereedschap gekoppeld. Gebruik filamenten die aan %1% zijn gekoppeld, of zet dit printbed in de modus Primair."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "In deze Span-modus wordt alleen met %1% in kleur geprint, maar filament %2% is gekoppeld aan T%3%. Gebruik filamenten die aan %1% zijn gekoppeld, of zet dit printbed in de modus Primair."
@@ -22118,14 +22152,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Aantal onafhankelijke printkoppen per portaal langs X. 2 voor IDEX-opstellingen."
 
 # AI Translated
-# Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "gereedschap"; align it once the term is settled.
-msgid "Tool 0 Position"
-msgstr "Positie gereedschap 0"
+msgid "Tool 1 Position"
+msgstr "Positie gereedschap 1"
 
 # AI Translated
-# Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "gereedschap"; align it once the term is settled.
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Fysieke positie op het printbed waar gereedschap T0 (index 0) zich bevindt. Bepaalt hoe gereedschapsindexen aan zones van het printbed worden gekoppeld. Bij opstellingen met één portaal (IDEX) telt alleen links/rechts; bij opstellingen met twee portalen (IQEX) zijn alle vier de hoeken te kiezen (voor = lagere Y / dicht bij de gebruiker, achter = hogere Y / achterkant van de machine)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Fysieke positie op het printbed waar gereedschap T1 zich bevindt. Bepaalt hoe gereedschapsindexen aan zones van het printbed worden gekoppeld. Bij opstellingen met één portaal (IDEX) telt alleen links/rechts; bij opstellingen met twee portalen (IQEX) zijn alle vier de hoeken te kiezen (voor = lagere Y / dicht bij de gebruiker, achter = hogere Y / achterkant van de machine)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -23126,9 +23158,6 @@ msgstr "Spoelvermenigvuldiger (Snelle modus)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "De spoelvermenigvuldiger die in de snelle spoelmodus wordt gebruikt."
-
-msgid "Prime volume"
-msgstr "Prime-volume"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Dit is het volume van het materiaal dat de extruder op de prime toren uitwerpt."
@@ -26697,6 +26726,11 @@ msgid "Enable IFS"
 msgstr "IFS inschakelen"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Flow-kalibratie"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -27315,14 +27349,8 @@ msgstr ""
 "Ingestelde preset vullingsset van de gebruiker.\n"
 "Kan worden gedeeld met anderen."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Alleen printers met wijzigingen in printer-, filament- en proces presets worden weergegeven."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Geef alleen de filamentnamen weer met wijzigingen in filament presets."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Alleen printernamen met gebruikersprinter presets worden weergegeven en elke preset die je kiest, wordt als zip geëxporteerd."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -40998,3 +41026,13 @@ msgid ""
 msgstr ""
 "Kromtrekken voorkomen\n"
 "Wist je dat bij het printen van materialen die gevoelig zijn voor kromtrekken, zoals ABS, een juiste verhoging van de temperatuur van het warmtebed de kans op kromtrekken kan verkleinen?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Schakel 'Spiraalvaas' uit en stel 'Aantal bodemlagen' in op meer dan nul om 'Bodemdikte' te wijzigen."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Alleen printers met wijzigingen in printer-, filament- en proces presets worden weergegeven."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Alleen printernamen met gebruikersprinter presets worden weergegeven en elke preset die je kiest, wordt als zip geëxporteerd."

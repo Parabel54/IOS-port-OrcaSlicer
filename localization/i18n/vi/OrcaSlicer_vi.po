@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: 2025-10-02 17:43+0700\n"
 "Last-Translator: \n"
 "Language-Team: hainguyen.ts13@gmail.com\n"
@@ -1143,8 +1143,10 @@ msgstr "Sau khi cắt"
 msgid "Cut to parts"
 msgstr "Cắt thành phần"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Đặt lại mặt cắt và xóa connector"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Đặt lại mặt cắt, xóa connector và bỏ gán phần."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5724,10 +5726,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Tắt chế độ bình xoắn ốc và đặt số lớp vỏ trên lớn hơn 0 để chỉnh sửa độ dày vỏ trên."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Tắt chế độ bình xoắn ốc và đặt số lớp vỏ dưới lớn hơn 0 để chỉnh sửa độ dày vỏ dưới."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Đặt gia tốc in bình thường lớn hơn 0 để chỉnh sửa gia tốc cho từng vai trò đùn."
 
@@ -5993,6 +5991,10 @@ msgstr "Chọn thứ tự đổi công cụ Tuần hoàn để dùng cài đặt
 # AI Translated
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Bật prime tower và tắt xả trong prime tower hoặc tắt chế độ extruder đơn đa vật liệu."
+
+# AI Translated
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "Prime tower loại 1 lấy khối lượng nạp từ từng filament, trên trang Đa vật liệu của filament đó."
 
 # AI Translated
 msgid "Enable the prime tower to use this setting."
@@ -6707,10 +6709,6 @@ msgstr "Mẫu không hợp lệ. Dùng N, N#K, hoặc danh sách phân cách d�
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Định dạng không hợp lệ. Mong đợi định dạng vector: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Vùng loại trừ bàn in không hợp lệ. Vùng này phải là đa giác đơn giản, không tự cắt nhau."
 
 # AI Translated
 msgid "System agents"
@@ -9582,6 +9580,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Lỗi tải shader"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "Không thể kích hoạt OpenGL cho chế độ xem 3D nên không thể hiển thị."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Cửa sổ đang nằm trên màn hình do \"%1%\" điều khiển."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Hãy đảm bảo bộ điều hợp hiển thị điều khiển màn hình của cửa sổ này đã được bật và trình điều khiển của nó đã được cài đặt và cập nhật."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Nếu máy tính có nhiều card đồ họa, việc cắm màn hình vào card khác có thể giúp ích."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Nếu sự cố vẫn còn, hãy đóng mọi phần mềm overlay hoặc quay màn hình rồi thử lại."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Trên"
@@ -9934,8 +9955,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Điều khiển mọi đường chạy đã slice. Luôn là công cụ 0 — dùng Vị trí công cụ 0 ở trên để chọn góc bàn in mà nó chiếm. Không thể di chuyển nó khỏi lưới."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Điều khiển mọi đường chạy đã slice. Luôn là công cụ 1 — dùng Vị trí công cụ 1 ở trên để chọn góc bàn in mà nó chiếm. Không thể di chuyển nó khỏi lưới."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10449,10 +10470,6 @@ msgstr "Dự án này chứa một mô hình được tạo trong tab Thiết k�
 
 msgid "The file does not contain any geometry data."
 msgstr "File không chứa bất kỳ dữ liệu hình học nào."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Vùng không hợp lệ đã bị xóa, vui lòng xác định lại bằng một đa giác hợp lệ."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Đối tượng của bạn có vẻ quá lớn, bạn có muốn thu nhỏ nó để vừa với bàn in tự động?"
@@ -11131,6 +11148,11 @@ msgstr "Tam giác: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Dùng \"Sửa mô hình\" để sửa lưới."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -14002,6 +14024,9 @@ msgstr "G-code kết thúc filament"
 msgid "Wipe tower parameters"
 msgstr "Tham số wipe tower"
 
+msgid "Prime volume"
+msgstr "Khối lượng nạp"
+
 # AI Translated
 msgid "Multi Filament"
 msgstr "Nhiều filament"
@@ -14083,6 +14108,16 @@ msgstr "Máy in đã chọn không hỗ trợ điều khiển nhiệt độ bu�
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Đặt các hệ số tốc độ thể tích khác 0 trước khi bật tốc độ thể tích thích ứng."
+
+# AI Translated
+# Needs human review: Quotes the catalog's 'Wipe tower type' label, whose word for the tower differs from the glossary's Prime tower / Wipe tower rendering.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Chọn \"Loại 1\" cho \"Loại tháp lau\" trong cài đặt máy in để dùng cài đặt này."
+
+# AI Translated
+# Needs human review: Quotes the catalog's 'Wipe tower type' label, whose word for the tower differs from the glossary's Prime tower / Wipe tower rendering.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Chọn \"Loại 1\" cho \"Loại tháp lau\" trên máy in có extruder chứa nhiều hơn một đầu phun để dùng cài đặt này."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -16122,13 +16157,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Bản in nhiều màu trong các chế độ song song IDEX/IQEX yêu cầu một công cụ Span trên giàn trục của công cụ chính — nếu không có, chế độ này không khai báo cộng sự in nhiều màu trong cùng giàn trục. Hãy giảm bản in xuống một filament, chuyển sang chế độ Chính, hoặc mở trình chỉnh sửa Chế độ IDEX/IQEX trong cài đặt máy in và đánh dấu một công cụ trên giàn trục của công cụ chính là Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Trong chế độ Span này, màu chỉ được in bởi %1%, nhưng filament %2% không được định tuyến đến công cụ nào. Hãy dùng các filament được định tuyến đến %1%, hoặc chuyển plate này sang chế độ Chính."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Trong chế độ Span này, màu chỉ được in bởi %1%, nhưng filament %2% được định tuyến đến T%3%. Hãy dùng các filament được định tuyến đến %1%, hoặc chuyển plate này sang chế độ Chính."
@@ -21321,12 +21356,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Số đầu công cụ độc lập trên mỗi giàn trục theo trục X. 2 cho kiểu IDEX."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Vị trí công cụ 0"
+msgid "Tool 1 Position"
+msgstr "Vị trí công cụ 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Vị trí vật lý trên bàn in nơi đặt công cụ T0 (chỉ số 0). Xác định cách các chỉ số công cụ ánh xạ đến các vùng trên bàn in. Với thiết lập một giàn trục (IDEX), chỉ trái/phải có ý nghĩa; với thiết lập hai giàn trục (IQEX), có thể chọn cả bốn góc (trước = Y thấp hơn / gần người vận hành, sau = Y cao hơn / phía sau máy)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Vị trí vật lý trên bàn in nơi đặt công cụ T1. Xác định cách các chỉ số công cụ ánh xạ đến các vùng trên bàn in. Với thiết lập một giàn trục (IDEX), chỉ trái/phải có ý nghĩa; với thiết lập hai giàn trục (IQEX), có thể chọn cả bốn góc (trước = Y thấp hơn / gần người vận hành, sau = Y cao hơn / phía sau máy)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -22259,9 +22294,6 @@ msgstr "Hệ số nhân xả (Chế độ nhanh)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Hệ số nhân xả dùng trong chế độ xả nhanh."
-
-msgid "Prime volume"
-msgstr "Khối lượng nạp"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Khối lượng vật liệu để nạp extruder trên tower."
@@ -25618,6 +25650,11 @@ msgid "Enable IFS"
 msgstr "Bật IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Hiệu chỉnh lưu lượng"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -26213,14 +26250,8 @@ msgstr ""
 "Bộ cài đặt sẵn filament của người dùng.\n"
 "Có thể chia sẻ với người khác."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Chỉ hiển thị tên máy in có thay đổi đối với cài đặt sẵn máy in, filament và quy trình."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Chỉ hiển thị tên filament có thay đổi đối với cài đặt sẵn filament."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Chỉ tên máy in có cài đặt sẵn máy in người dùng sẽ được hiển thị, và mỗi cài đặt sẵn bạn chọn sẽ được xuất dưới dạng zip."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39746,3 +39777,13 @@ msgid ""
 msgstr ""
 "Tránh cong vênh\n"
 "Bạn có biết rằng khi in vật liệu dễ cong vênh như ABS, tăng nhiệt độ bàn nóng một cách thích hợp có thể giảm xác suất cong vênh không?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Tắt chế độ bình xoắn ốc và đặt số lớp vỏ dưới lớn hơn 0 để chỉnh sửa độ dày vỏ dưới."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Chỉ hiển thị tên máy in có thay đổi đối với cài đặt sẵn máy in, filament và quy trình."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Chỉ tên máy in có cài đặt sẵn máy in người dùng sẽ được hiển thị, và mỗi cài đặt sẵn bạn chọn sẽ được xuất dưới dạng zip."

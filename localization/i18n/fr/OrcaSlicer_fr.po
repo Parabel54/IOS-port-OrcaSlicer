@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: Guislain Cyril, Thomas Lété\n"
@@ -1072,8 +1072,10 @@ msgstr "Après la coupe"
 msgid "Cut to parts"
 msgstr "Couper en plusieurs pièces"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Réinitialiser le plan de coupe et retirer les connecteurs"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Réinitialiser le plan de coupe, retirer les connecteurs et effacer les affectations des pièces."
 
 msgid "Reset Cut"
 msgstr "Réinitialiser la découpe"
@@ -5383,10 +5385,6 @@ msgid "Disable spiral vase mode and set top shell layers above zero to edit top 
 msgstr "Désactivez le mode vase spirale et réglez « Couches supérieures de la coque » sur une valeur supérieure à zéro pour modifier « Épaisseur de la coque supérieure »."
 
 # AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Désactivez le mode vase spirale et réglez « Couches inférieures de la coque » sur une valeur supérieure à zéro pour modifier « Épaisseur de la coque inférieure »."
-
-# AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Réglez l’accélération par défaut (« Impression normale ») sur une valeur supérieure à zéro pour modifier l’accélération de chaque rôle d’extrusion."
 
@@ -5649,6 +5647,10 @@ msgstr "Réglez « Ordre des changements d'outil » sur « Cyclique » pour util
 # AI Translated
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Activez la tour d’amorçage et désactivez soit « Purge dans la tour d’amorçage », soit le mode « Multi-matériaux pour extrudeur unique »."
+
+# AI Translated
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "La tour d’amorçage de type 1 prend le volume d’amorçage de chaque filament, sur sa page Multi-matériaux."
 
 # AI Translated
 msgid "Enable the prime tower to use this setting."
@@ -6301,10 +6303,6 @@ msgstr "Motif invalide. Utilisez N, N#K, ou une liste séparée par des virgules
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Format invalide. Format vectoriel attendu : \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "La zone d'exclusion de plateau n'est pas valide. Ce doit être un polygone simple, sans auto-intersection."
 
 # AI Translated
 msgid "System agents"
@@ -9028,6 +9026,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Erreur lors du chargement des shaders"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "OpenGL n’a pas pu être activé pour la vue 3D, elle ne peut donc pas être affichée."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "La fenêtre se trouve sur un écran piloté par « %1% »."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Assurez-vous que l’adaptateur graphique qui pilote l’écran de cette fenêtre est activé et que son pilote est installé et à jour."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Si l’ordinateur possède plusieurs cartes graphiques, brancher l’écran sur une autre peut aider."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Si le problème persiste, fermez tout logiciel de superposition ou de capture d’écran et réessayez."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Supérieur"
@@ -9358,8 +9379,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Pilote tous les parcours découpés. Toujours l'outil 0 — utilisez « Position de l'outil 0 » ci-dessus pour choisir le coin du plateau qu'il occupe. Il ne peut pas être modifié depuis la grille."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Pilote tous les parcours découpés. Toujours l'outil 1 — utilisez « Position de l'outil 1 » ci-dessus pour choisir le coin du plateau qu'il occupe. Il ne peut pas être modifié depuis la grille."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -9849,10 +9870,6 @@ msgstr "Ce projet contient un modèle créé dans l’onglet Conception et aucun
 
 msgid "The file does not contain any geometry data."
 msgstr "Le fichier ne contient pas de données géométriques."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "La zone non valide a été supprimée ; veuillez la redéfinir à l'aide d'un polygone valide."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Votre objet semble trop grand. Voulez-vous le réduire pour l'adapter automatiquement au plateau d'impression ?"
@@ -10499,6 +10516,11 @@ msgstr "Triangles : %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Utilisez « Réparer le modèle » pour réparer le maillage."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13157,6 +13179,9 @@ msgstr "G-code de fin de filament"
 msgid "Wipe tower parameters"
 msgstr "Paramètres de la tour d’amorçage"
 
+msgid "Prime volume"
+msgstr "Volume d’amorçage"
+
 msgid "Multi Filament"
 msgstr "Multi-filament"
 
@@ -13237,6 +13262,14 @@ msgstr "L’imprimante sélectionnée ne prend pas en charge le contrôle de la 
 # AI Translated
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Définissez des « Coefficients polynomiaux de la vitesse volumétrique maximale » non nuls avant d’activer « Vitesse volumétrique adaptative »."
+
+# AI Translated
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Sélectionnez « Type 1 » pour « Type de tour d'amorçage » dans les paramètres de l’imprimante pour utiliser ce réglage."
+
+# AI Translated
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Sélectionnez « Type 1 » pour « Type de tour d'amorçage » sur une imprimante dont l’extrudeur a plus d’une buse pour utiliser ce réglage."
 
 # AI Translated
 msgid "Enable multitool ramming to edit this setting."
@@ -15161,13 +15194,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Les impressions multicolores en modes parallèles IDEX/IQEX nécessitent un outil Span sur le portique de l'outil principal — sans lui, le mode ne déclare aucun partenaire multicolore sur le même portique. Réduisez l'impression à un seul filament, passez en mode Principal (Primary), ou ouvrez l'éditeur des modes IDEX/IQEX dans les paramètres de l'imprimante et marquez un outil du portique de l'outil principal comme Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Dans ce mode Span, les couleurs sont imprimées uniquement par %1%, mais le filament %2% n’est acheminé vers aucun outil. Utilisez des filaments acheminés vers %1%, ou passez cette plaque en mode Principal (Primary)."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Dans ce mode Span, les couleurs sont imprimées uniquement par %1%, mais le filament %2% est acheminé vers T%3%. Utilisez des filaments acheminés vers %1%, ou passez cette plaque en mode Principal (Primary)."
@@ -20161,12 +20194,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Nombre de têtes d'outil indépendantes par portique le long de X. 2 pour le type IDEX."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Position de l'outil 0"
+msgid "Tool 1 Position"
+msgstr "Position de l'outil 1"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Position physique de l'outil T0 (indice 0) sur le plateau. Détermine la correspondance entre les indices d'outil et les zones du plateau. Pour les configurations à un seul portique (IDEX), seuls gauche/droite comptent ; pour les configurations à double portique (IQEX), les quatre coins peuvent être sélectionnés (avant = Y le plus bas / près de l'opérateur, arrière = Y le plus haut / fond de la machine)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Position physique de l'outil T1 sur le plateau. Détermine la correspondance entre les indices d'outil et les zones du plateau. Pour les configurations à un seul portique (IDEX), seuls gauche/droite comptent ; pour les configurations à double portique (IQEX), les quatre coins peuvent être sélectionnés (avant = Y le plus bas / près de l'opérateur, arrière = Y le plus haut / fond de la machine)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21092,9 +21125,6 @@ msgstr "Multiplicateur de purge (mode rapide)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Le multiplicateur de purge utilisé en mode de purge rapide."
-
-msgid "Prime volume"
-msgstr "Volume d’amorçage"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Le volume de matériau pour amorcer l'extrudeur sur la tour."
@@ -24349,6 +24379,11 @@ msgid "Enable IFS"
 msgstr "Activer l’IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Calibration du débit"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -24924,14 +24959,8 @@ msgstr ""
 "Préréglage du remplissage par l’utilisateur.\n"
 "Peut être partagé avec d’autres."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "N’afficher que les noms d’imprimantes avec les modifications apportées aux préréglages de l’imprimante, du filament et du traitement."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "N’affichez que les noms des filaments lorsque vous modifiez les préréglages des filaments."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Seuls les noms d’imprimantes avec des préréglages d’imprimante utilisateur seront affichés, et chaque préréglage que vous choisissez sera exporté sous forme de fichier zip."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -37997,3 +38026,13 @@ msgid ""
 msgstr ""
 "Éviter la déformation\n"
 "Saviez-vous que lors de l’impression de matériaux susceptibles de se déformer, tels que l’ABS, une augmentation appropriée de la température du plateau chauffant peut réduire la probabilité de déformation?"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Désactivez le mode vase spirale et réglez « Couches inférieures de la coque » sur une valeur supérieure à zéro pour modifier « Épaisseur de la coque inférieure »."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "N’afficher que les noms d’imprimantes avec les modifications apportées aux préréglages de l’imprimante, du filament et du traitement."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Seuls les noms d’imprimantes avec des préréglages d’imprimante utilisateur seront affichés, et chaque préréglage que vous choisissez sera exporté sous forme de fichier zip."

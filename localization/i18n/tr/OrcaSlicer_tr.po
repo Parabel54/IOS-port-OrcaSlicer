@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-14 00:49+0800\n"
+"POT-Creation-Date: 2026-12-13 21:43-0600\n"
 "PO-Revision-Date: 2026-08-21 23:18+0300\n"
 "Last-Translator: GlauTech\n"
 "Language-Team: \n"
@@ -1088,8 +1088,10 @@ msgstr "Kesildikten sonra"
 msgid "Cut to parts"
 msgstr "Parçalara ayır"
 
-msgid "Reset cutting plane and remove connectors"
-msgstr "Kesme düzlemini sıfırlayın ve bağlayıcıları çıkarın"
+# AI Translated
+#. TRN: Part assignments are the upper/lower cut groups changed by right-clicking parts.
+msgid "Reset the cutting plane, remove connectors, and clear part assignments."
+msgstr "Kesme düzlemini sıfırlayın, bağlayıcıları çıkarın ve parça atamalarını temizleyin."
 
 # AI Translated
 msgid "Reset Cut"
@@ -5499,9 +5501,6 @@ msgstr "Bu ayarı düzenlemek için sıfırdan farklı bir dolgu yoğunluğu ya 
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "Üst katman kalınlığını düzenlemek için spiral vazo modunu kapatın ve üst katmanları sıfırın üzerine ayarlayın."
 
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Alt katman kalınlığını düzenlemek için spiral vazo modunu kapatın ve alt katmanları sıfırın üzerine ayarlayın."
-
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Her ekstrüzyon rolünün ivmesini ayrı düzenlemek için varsayılan ivmeyi sıfırın üzerine ayarlayın."
 
@@ -5701,6 +5700,11 @@ msgstr "Bu ayarı kullanmak için Döngüsel takım değişimi sıralamasını s
 
 msgid "Enable the prime tower and either disable purging in the prime tower or disable single extruder multimaterial mode."
 msgstr "Prime kulesini etkinleştirin ve ya prime kulesinde temizlemeyi ya da tek ekstruder çoklu malzeme modunu kapatın."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "The Type 1 prime tower takes the prime volume from each filament, on its Multimaterial page."
+msgstr "Tip 1 prime kulesi, ana hacmi her filamentin kendi Çoklu Malzeme sayfasından alır."
 
 msgid "Enable the prime tower to use this setting."
 msgstr "Bu ayarı kullanmak için prime kulesini etkinleştirin."
@@ -6307,10 +6311,6 @@ msgstr "Geçersiz kalıp. N, N#K veya giriş başına isteğe bağlı #K ile vir
 #, boost-format
 msgid "Invalid format. Expected vector format: \"%1%\""
 msgstr "Geçersiz format. Beklenen vektör formatı: \"%1%\""
-
-# AI Translated
-msgid "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon."
-msgstr "Hariç tutulan tabla bölgesi geçersiz. Kendisiyle kesişmeyen basit bir çokgen olmalıdır."
 
 # AI Translated
 msgid "System agents"
@@ -9094,6 +9094,29 @@ msgstr ""
 msgid "Error loading shaders"
 msgstr "Gölgelendiriciler yüklenirken hata oluştu"
 
+# AI Translated
+#. TRN The OpenGL context could not be made current, so nothing can be drawn in the 3D view.
+msgid "OpenGL could not be activated for the 3D view, so it cannot be shown."
+msgstr "3D görünüm için OpenGL etkinleştirilemedi, bu nedenle görüntülenemiyor."
+
+# AI Translated
+#. TRN %1% is the name of a graphics card or display adapter as Windows reports it, such as "Microsoft Basic Display Adapter".
+#, boost-format
+msgid "The window is on a display driven by \"%1%\"."
+msgstr "Pencere, \"%1%\" tarafından yönetilen bir ekranda bulunuyor."
+
+# AI Translated
+msgid "Make sure the display adapter driving this window's display is enabled and its driver is installed and up to date."
+msgstr "Bu pencerenin ekranını yöneten ekran bağdaştırıcısının etkin olduğundan ve sürücüsünün yüklü ve güncel olduğundan emin olun."
+
+# AI Translated
+msgid "If the computer has more than one graphics card, connecting the monitor to another one may help."
+msgstr "Bilgisayarda birden fazla ekran kartı varsa monitörü başka birine bağlamak işe yarayabilir."
+
+# AI Translated
+msgid "If the problem remains, close any overlay or screen capture software and try again."
+msgstr "Sorun devam ederse tüm overlay veya ekran kaydı yazılımlarını kapatın ve tekrar deneyin."
+
 msgctxt "Layers"
 msgid "Top"
 msgstr "Üst"
@@ -9422,9 +9445,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-# Needs human review: "grid" here is the role-tile grid of the IDEX/IQEX Modes editor (Printer Settings), not the Grid pattern, so it is "Izgara" rather than the glossary "Kafes"; check it reads right next to the tiles; Unsettled glossary term (⚠) "Tool (printer)": this entry uses "araç"; align it once the term is settled.
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Tüm dilimlenmiş yolları yürütür. Her zaman araç 0'dır — yatağın hangi köşesinde bulunacağını seçmek için yukarıdaki Araç 0 Konumu ayarını kullanın. Izgarada yeri değiştirilemez."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Tüm dilimlenmiş yolları yürütür. Her zaman araç 1'dir — yatağın hangi köşesinde bulunacağını seçmek için yukarıdaki Araç 1 Konumu ayarını kullanın. Izgarada yeri değiştirilemez."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -9919,10 +9941,6 @@ msgstr "Bu proje, Tasarım sekmesinde oluşturulmuş bir model içeriyor ve baş
 
 msgid "The file does not contain any geometry data."
 msgstr "Dosya herhangi bir geometri verisi içermiyor."
-
-# AI Translated
-msgid "The invalid area has been removed, so please define it again using a valid polygon."
-msgstr "Geçersiz bölge kaldırıldı, lütfen geçerli bir çokgen kullanarak yeniden tanımlayın."
 
 msgid "Your object appears to be too large, do you want to scale it down to fit the print bed automatically?"
 msgstr "Nesneniz çok büyük görünüyor. Plakaya sığacak şekilde otomatik olarak küçültmek istiyor musunuz?"
@@ -10578,6 +10596,11 @@ msgstr "Üçgenler: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Mesh'i onarmak için \"Modeli Onar\" özelliğini kullanın."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -13333,6 +13356,9 @@ msgstr "Filament Bitiş G-code"
 msgid "Wipe tower parameters"
 msgstr "Silme Kulesi Parametreleri"
 
+msgid "Prime volume"
+msgstr "Ana hacim"
+
 msgid "Multi Filament"
 msgstr "Çoklu Filament"
 
@@ -13398,6 +13424,16 @@ msgstr "Seçili yazıcı bölme sıcaklığı kontrolünü desteklemiyor."
 
 msgid "Set nonzero volumetric speed coefficients before enabling adaptive volumetric speed."
 msgstr "Uyarlanabilir hacimsel hızı etkinleştirmeden önce sıfırdan farklı hacimsel hız katsayıları ayarlayın."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 in the printer settings to use this setting."
+msgstr "Bu ayarı kullanmak için yazıcı ayarlarında \"Temizleme kulesi tipi\" için \"Tip 1\" seçin."
+
+# AI Translated
+# Needs human review: The glossary cell for Prime tower / Wipe tower is unsettled; this follows the catalog's existing wording.
+msgid "Select wipe tower Type 1 on a printer whose extruder holds more than one nozzle to use this setting."
+msgstr "Bu ayarı kullanmak için ekstruderinde birden fazla nozul bulunan bir yazıcıda \"Temizleme kulesi tipi\" için \"Tip 1\" seçin."
 
 msgid "Enable multitool ramming to edit this setting."
 msgstr "Bu ayarı düzenlemek için çoklu takım ramming'ini etkinleştirin."
@@ -15324,14 +15360,14 @@ msgstr "IDEX/IQEX paralel modlarında çok renkli baskılar, birincil aracın po
 
 # AI Translated
 # Needs human review: 'Tool' is rendered 'araç' as in the old translation; the glossary row Tool (printer) is unsettled (Takım / Araç). %1% is a list such as T0/T1.
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Bu Span modunda renkleri yalnızca %1% basar, ancak filament %2% hiçbir araca yönlendirilmemiş. %1% üzerine yönlendirilmiş filamentleri kullanın veya bu plakayı Birincil moda geçirin."
 
 # AI Translated
 # Needs human review: %1% is a list of tools such as T0/T1 and %3% a tool number; check the phrasing reads right with both substitutions.
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Bu Span modunda renkleri yalnızca %1% basar, ancak filament %2%, T%3% üzerine yönlendirilmiş. %1% üzerine yönlendirilmiş filamentleri kullanın veya bu plakayı Birincil moda geçirin."
@@ -20457,14 +20493,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "X boyunca portal başına bağımsız baskı kafası sayısı. IDEX tipi için 2."
 
 # AI Translated
-# Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "araç"; align it once the term is settled.
-msgid "Tool 0 Position"
-msgstr "Araç 0 Konumu"
+msgid "Tool 1 Position"
+msgstr "Araç 1 Konumu"
 
 # AI Translated
-# Needs human review: Unsettled glossary term (⚠) "Tool (printer)": this entry uses "araç"; align it once the term is settled.
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "T0 aracının (indeks 0) yatak üzerindeki fiziksel konumu. Araç indekslerinin yatak bölgelerine nasıl eşleneceğini belirler. Tek portallı kurulumlarda (IDEX) yalnızca sol/sağ önemlidir; çift portallı kurulumlarda (IQEX) dört köşenin tümü seçilebilir (ön = düşük Y / operatöre yakın, arka = yüksek Y / makinenin arkası)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "T1 aracının yatak üzerindeki fiziksel konumu. Araç indekslerinin yatak bölgelerine nasıl eşleneceğini belirler. Tek portallı kurulumlarda (IDEX) yalnızca sol/sağ önemlidir; çift portallı kurulumlarda (IQEX) dört köşenin tümü seçilebilir (ön = düşük Y / operatöre yakın, arka = yüksek Y / makinenin arkası)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21407,9 +21441,6 @@ msgstr "Yıkama çarpanı (Hızlı mod)"
 # AI Translated
 msgid "The flush multiplier used in fast purge mode."
 msgstr "Hızlı yıkama modunda kullanılan yıkama çarpanı."
-
-msgid "Prime volume"
-msgstr "Ana hacim"
 
 msgid "This is the volume of material to prime the extruder with on the tower."
 msgstr "Kule üzerindeki ana ekstruder malzeme hacmi."
@@ -24735,6 +24766,11 @@ msgid "Enable IFS"
 msgstr "IFS'yi etkinleştir"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Akış kalibrasyonu"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25328,14 +25364,8 @@ msgstr ""
 "Kullanıcının filament ön ayarı.\n"
 "Başkalarıyla paylaşılabilir."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Yazıcı adlarını yalnızca yazıcı, filament ve işlem ön ayarlarında yapılan değişikliklerle görüntüleyin."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Filament adlarını yalnızca filament ön ayarlarında yapılan değişikliklerle görüntüleyin."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Yalnızca kullanıcı yazıcı ön ayarlarına sahip yazıcı adları görüntülenecek ve seçtiğiniz her ön ayar zip olarak dışa aktarılacaktır."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -38874,3 +38904,12 @@ msgid ""
 msgstr ""
 "Eğilmeyi önleyin\n"
 "ABS gibi bükülmeye yatkın malzemelere baskı yaparken, ısıtma yatağı sıcaklığının uygun şekilde arttırılmasının bükülme olasılığını azaltabileceğini biliyor muydunuz?"
+
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Alt katman kalınlığını düzenlemek için spiral vazo modunu kapatın ve alt katmanları sıfırın üzerine ayarlayın."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Yazıcı adlarını yalnızca yazıcı, filament ve işlem ön ayarlarında yapılan değişikliklerle görüntüleyin."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Yalnızca kullanıcı yazıcı ön ayarlarına sahip yazıcı adları görüntülenecek ve seçtiğiniz her ön ayar zip olarak dışa aktarılacaktır."
