@@ -153,25 +153,12 @@ struct CrealityPrintUploadedJob: Sendable {
     let filename: String
     let folder: String
     fileprivate let model: CrealityPrintInfo
-    fileprivate let fileVersion: CrealityFileVersion
+    fileprivate let fileVersion: PrinterHostHTTP.FileVersion
 
     var remotePath: String { folder.isEmpty ? filename : "\(folder)/\(filename)" }
 
     func matches(endpoint: URL?, source: URL?) -> Bool {
         self.endpoint == endpoint && self.source == source
-    }
-}
-
-private struct CrealityFileVersion: Equatable, Sendable {
-    let size: Int
-    let modified: Date
-
-    init(_ url: URL) throws {
-        size = try PrinterHostHTTP.gcodeFileSize(url)
-        guard let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
-            throw PrinterFileTransferError.invalidFile
-        }
-        modified = date
     }
 }
 
@@ -243,7 +230,7 @@ struct CrealityPrintClient: Sendable {
     }
 
     func upload(source: URL, folder: String = "") async throws -> CrealityPrintUploadedJob {
-        let version = try CrealityFileVersion(source)
+        let version = try PrinterHostHTTP.FileVersion(source)
         let folder = try PrinterHostHTTP.uploadFolder(folder)
         let info = try await connect()
         guard !info.supportsCFS || folder.isEmpty else { throw CrealityPrintError.folder }
@@ -259,7 +246,7 @@ struct CrealityPrintClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(body.boundary)", forHTTPHeaderField: "Content-Type")
         _ = try await PrinterHostHTTP.performTransfer(request, session: session, file: body.url)
-        guard try CrealityFileVersion(source) == version else { throw CrealityPrintError.wrongJob }
+        guard try PrinterHostHTTP.FileVersion(source) == version else { throw CrealityPrintError.wrongJob }
         return CrealityPrintUploadedJob(endpoint: endpoint, source: source, filename: filename, folder: folder,
                                         model: info, fileVersion: version)
     }
@@ -313,13 +300,13 @@ struct CrealityPrintClient: Sendable {
             ]
         }
         let path = try await withSocket(url, timeout: .seconds(5)) { try await listedPath(job.remotePath, on: $0) }
-        guard path == plan.filePath, await isCurrent(), try CrealityFileVersion(source) == job.fileVersion else {
+        guard path == plan.filePath, await isCurrent(), try PrinterHostHTTP.FileVersion(source) == job.fileVersion else {
             throw CrealityPrintError.wrongJob
         }
         // Send the confirmed commands on a fresh connection, in desktop order.
         try await withSocket(url, timeout: .seconds(5)) { socket in
             for command in commands {
-                guard await isCurrent(), try CrealityFileVersion(source) == job.fileVersion else {
+                guard await isCurrent(), try PrinterHostHTTP.FileVersion(source) == job.fileVersion else {
                     throw CrealityPrintError.wrongJob
                 }
                 try Task.checkCancellation()
@@ -331,7 +318,7 @@ struct CrealityPrintClient: Sendable {
     }
 
     private func verifyJob(_ job: CrealityPrintUploadedJob, source: URL) async throws -> URL {
-        guard job.matches(endpoint: endpoint, source: source), try CrealityFileVersion(source) == job.fileVersion else {
+        guard job.matches(endpoint: endpoint, source: source), try PrinterHostHTTP.FileVersion(source) == job.fileVersion else {
             throw CrealityPrintError.wrongJob
         }
         guard let url = Self.webSocketURL(for: endpoint) else { throw CrealityPrintError.route }

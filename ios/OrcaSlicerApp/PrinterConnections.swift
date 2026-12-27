@@ -661,14 +661,35 @@ enum PrinterHostHTTP {
         return URLSession(configuration: configuration, delegate: PrinterHostNoRedirect(digest: digest), delegateQueue: nil)
     }
 
+    // URL resource values may be cached until the next run-loop turn on Apple
+    // platforms. Always stat the path again before confirming an uploaded job.
+    struct FileVersion: Sendable, Equatable {
+        let size: Int
+        let modified: Date
+        let fileNumber: UInt64
+        let deviceNumber: UInt64
+
+        init(_ source: URL) throws {
+            let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\\"/"))
+            guard source.isFileURL, ["gcode", "gco", "g"].contains(source.pathExtension.lowercased()),
+                  source.lastPathComponent.rangeOfCharacter(from: forbidden) == nil,
+                  let info = try? FileManager.default.attributesOfItem(atPath: source.path),
+                  info[.type] as? FileAttributeType == .typeRegular,
+                  let length = (info[.size] as? NSNumber)?.intValue, length > 0,
+                  let modified = info[.modificationDate] as? Date,
+                  let inode = info[.systemFileNumber] as? NSNumber,
+                  let device = info[.systemNumber] as? NSNumber else {
+                throw PrinterFileTransferError.invalidFile
+            }
+            size = length
+            self.modified = modified
+            fileNumber = inode.uint64Value
+            deviceNumber = device.uint64Value
+        }
+    }
+
     static func gcodeFileSize(_ source: URL) throws -> Int {
-        let filename = source.lastPathComponent
-        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\\"/"))
-        guard source.isFileURL, ["gcode", "gco", "g"].contains(source.pathExtension.lowercased()),
-              filename.rangeOfCharacter(from: forbidden) == nil,
-              let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let size = values.fileSize, size > 0 else { throw PrinterFileTransferError.invalidFile }
-        return size
+        try FileVersion(source).size
     }
 
     static func prepareUpload(source: URL, fileField: String, fields: [(String, String)], filename: String? = nil) throws -> UploadBody {

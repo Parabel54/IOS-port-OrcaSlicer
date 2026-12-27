@@ -1,9 +1,28 @@
 import Foundation
 
+private func report(_ text: String) {
+    FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+private func fail(_ message: String, line: Int = #line) -> Never {
+    report("FAIL: elegoo_link line \(line) · \(message)")
+    exit(1)
+}
+
+private func verify(_ condition: @autoclosure () -> Bool, line: Int = #line) {
+    if !condition() { fail("assertion failed", line: line) }
+}
+
 @main
 struct ElegooLinkSmoke {
     @MainActor
-    static func main() async throws {
+    static func main() async {
+        do { try await run() }
+        catch { fail("unexpected error: \(error)") }
+    }
+
+    @MainActor
+    static func run() async throws {
         let fixture = Process()
         let stdout = Pipe()
         fixture.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -27,24 +46,24 @@ struct ElegooLinkSmoke {
         let connections = PrinterConnections(defaults: defaults, credentials: credentials)
         connections.save(name: "Fixture", address: "elegoo.local", kind: ElegooLinkMode.sdcp.rawValue, apiKey: "test-sdcp")
         let saved = connections.printers[0]
-        precondition(saved.address == "http://elegoo.local")
-        precondition(connections.setRemoteRoute(for: saved, address: "127.0.0.1:\(port)", enabled: true))
+        verify(saved.address == "http://elegoo.local")
+        verify(connections.setRemoteRoute(for: saved, address: "127.0.0.1:\(port)", enabled: true))
         let restored = PrinterConnections(defaults: defaults, credentials: credentials)
         let printer = restored.printers[0]
         let key = try restored.apiKey(for: printer)
-        precondition(printer.connectionAddress == address && key == "test-sdcp")
+        verify(printer.connectionAddress == address && key == "test-sdcp")
         let metadata = defaults.data(forKey: "orca.ios.printer-connections.v1")!
-        precondition(!String(decoding: metadata, as: UTF8.self).contains(key))
+        verify(!String(decoding: metadata, as: UTF8.self).contains(key))
 
         let session = PrinterHostHTTP.makeSession()
         defer { session.invalidateAndCancel() }
         let sdcp = try ElegooLinkClient(address: printer.connectionAddress, mode: .sdcp, apiKey: key, session: session, socketURL: { url in
-            precondition(url == URL(string: "ws://127.0.0.1:3030/websocket"))
+            verify(url == URL(string: "ws://127.0.0.1:3030/websocket"))
             return URL(string: "ws://127.0.0.1:\(port)/websocket")!
         })
         let cc2 = try ElegooLinkClient(address: address + "/cc2", mode: .cc2, apiKey: "test+cc2#token", session: session)
-        precondition(ElegooLinkClient.webSocketURL(for: cc2.endpoint) == nil)
-        precondition(ElegooLinkClient.webSocketURL(for: URL(string: "https://127.0.0.1")) == nil)
+        verify(ElegooLinkClient.webSocketURL(for: cc2.endpoint) == nil)
+        verify(ElegooLinkClient.webSocketURL(for: URL(string: "https://127.0.0.1")) == nil)
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -56,56 +75,56 @@ struct ElegooLinkSmoke {
 
         let job = try await sdcp.upload(source: source)
         let cc2Job = try await cc2.upload(source: source)
-        precondition(job.mode == .sdcp && cc2Job.mode == .cc2)
+        verify(job.mode == .sdcp && cc2Job.mode == .cc2)
         let info = try await cc2.connect()
-        precondition(info == "fixture-cc2")
+        verify(info == "fixture-cc2")
         let defaultCC2 = try ElegooLinkClient(address: address + "/default", mode: .cc2, apiKey: "", session: session)
         let defaultInfo = try await defaultCC2.connect()
-        precondition(defaultInfo == "fixture-default-token")
+        verify(defaultInfo == "fixture-default-token")
         do {
             _ = try await ElegooLinkClient(address: address + "/cc2", mode: .cc2, apiKey: "wrong", session: session).connect()
-            preconditionFailure("Accepted an invalid CC2 code")
+            fail("Accepted an invalid CC2 code")
         } catch ElegooLinkError.credentials {}
         do {
             try await cc2.start(cc2Job, source: source, options: ElegooLinkStartOptions())
-            preconditionFailure("Issued a CC2 start")
+            fail("Issued a CC2 start")
         } catch ElegooLinkError.route {}
         do {
             try await sdcp.start(cc2Job, source: source, options: ElegooLinkStartOptions())
-            preconditionFailure("Started an upload across transport routes")
+            fail("Started an upload across transport routes")
         } catch ElegooLinkError.fileChanged {}
 
         let options = ElegooLinkStartOptions(calibrate: true, recordTimelapse: true, pcBuildPlate: true)
         try await sdcp.start(job, source: source, options: options)
         do {
             try await sdcp.start(job, source: source, options: options)
-            preconditionFailure("Accepted an unmatched acknowledgement before the rejection")
+            fail("Accepted an unmatched acknowledgement before the rejection")
         } catch ElegooLinkError.rejected(1) {}
         do {
             _ = try await ElegooLinkClient(address: address + "/failure", mode: .sdcp, apiKey: "test-sdcp", session: session)
                 .upload(source: source)
-            preconditionFailure("Accepted a rejected multipart chunk")
+            fail("Accepted a rejected multipart chunk")
         } catch ElegooLinkError.response {}
         do {
             _ = try await ElegooLinkClient(address: address + "/redirect", mode: .sdcp, apiKey: "test-sdcp", session: session)
                 .connect()
-            preconditionFailure("Followed a credential-bearing redirect")
+            fail("Followed a credential-bearing redirect")
         } catch PrinterFileTransferError.http(307) {}
         try Data("G28\n".utf8).write(to: source)
         do {
             try await sdcp.start(job, source: source, options: options)
-            preconditionFailure("Started a stale file")
+            fail("Started a stale file")
         } catch ElegooLinkError.fileChanged {}
 
         let (data, _) = try await session.data(from: URL(string: address + "/fixture-state")!)
         let events = try JSONSerialization.jsonObject(with: data) as! [Any]
-        precondition(events.compactMap { $0 as? String } == ["start", "start"])
+        verify(events.compactMap { $0 as? String } == ["start", "start"])
         let uploads = events.compactMap { $0 as? [Any] }
-        precondition(uploads.compactMap { $0.first as? String } == [
+        verify(uploads.compactMap { $0.first as? String } == [
             "/uploadFile/upload", "/uploadFile/upload", "/cc2/upload", "/cc2/upload", "/failure/uploadFile/upload"
         ])
-        precondition(uploads.compactMap { $0[1] as? Int } == [0, 1_048_576, 0, 1_048_576, 0])
-        precondition(uploads[0][2] as? String == uploads[1][2] as? String)
+        verify(uploads.compactMap { $0[1] as? Int } == [0, 1_048_576, 0, 1_048_576, 0])
+        verify(uploads[0][2] as? String == uploads[1][2] as? String)
         print("PASS: Elegoo SDCP and CC2 probes, authenticated chunk protocols and confirmed SDCP start")
     }
 }

@@ -36,6 +36,9 @@ jobs:
           ORCA_IOS_SKIP_HOST_FIXTURES: '1'
         run: bash scripts/check_ios_swift.sh iphonesimulator
       - name: Exercise camera and progressive toolpath rendering
+        # This standalone simulator app does not depend on Mac host tests.
+        # Keep both results when a fixture fails. Neither failure is waived.
+        if: success() || failure()
         run: bash scripts/test_ios_preview.sh
       - name: Preserve renderer evidence
         if: always()

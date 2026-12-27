@@ -30,23 +30,10 @@ struct ElegooLinkUploadedJob: Sendable {
     let source: URL
     let filename: String
     let mode: ElegooLinkMode
-    fileprivate let version: ElegooFileVersion
+    fileprivate let version: PrinterHostHTTP.FileVersion
 
     func matches(endpoint: URL?, source: URL?, mode: ElegooLinkMode?) -> Bool {
         self.endpoint == endpoint && self.source == source && self.mode == mode
-    }
-}
-
-private struct ElegooFileVersion: Equatable, Sendable {
-    let size: Int
-    let modified: Date
-
-    init(_ source: URL) throws {
-        size = try PrinterHostHTTP.gcodeFileSize(source)
-        guard let modified = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
-            throw PrinterFileTransferError.invalidFile
-        }
-        self.modified = modified
     }
 }
 
@@ -101,7 +88,7 @@ struct ElegooLinkClient: Sendable {
     }
 
     func upload(source: URL) async throws -> ElegooLinkUploadedJob {
-        let version = try ElegooFileVersion(source)
+        let version = try PrinterHostHTTP.FileVersion(source)
         let filename = source.lastPathComponent
         if mode == .cc2, !filename.utf8.allSatisfy({ (32...126).contains($0) }) {
             throw ElegooLinkError.filename
@@ -116,7 +103,7 @@ struct ElegooLinkClient: Sendable {
             digest.update(data: data)
             bytesRead += data.count
         }
-        guard bytesRead == version.size, try ElegooFileVersion(source) == version else { throw ElegooLinkError.fileChanged }
+        guard bytesRead == version.size, try PrinterHostHTTP.FileVersion(source) == version else { throw ElegooLinkError.fileChanged }
         let checksum = digest.finalize().map { String(format: mode == .cc2 ? "%02x" : "%02X", $0) }.joined()
         try input.seek(toOffset: 0)
 
@@ -154,7 +141,7 @@ struct ElegooLinkClient: Sendable {
             offset += length
         }
         let uploadedChecksum = transmitted.finalize().map { String(format: mode == .cc2 ? "%02x" : "%02X", $0) }.joined()
-        guard try ElegooFileVersion(source) == version, checksum == uploadedChecksum else { throw ElegooLinkError.fileChanged }
+        guard try PrinterHostHTTP.FileVersion(source) == version, checksum == uploadedChecksum else { throw ElegooLinkError.fileChanged }
         return ElegooLinkUploadedJob(endpoint: endpoint, source: source, filename: filename, mode: mode, version: version)
     }
 
@@ -162,7 +149,7 @@ struct ElegooLinkClient: Sendable {
                isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async throws {
         guard mode == .sdcp, let url = Self.webSocketURL(for: endpoint) else { throw ElegooLinkError.route }
         guard job.matches(endpoint: endpoint, source: source, mode: mode),
-              try ElegooFileVersion(source) == job.version, await isCurrent() else { throw ElegooLinkError.fileChanged }
+              try PrinterHostHTTP.FileVersion(source) == job.version, await isCurrent() else { throw ElegooLinkError.fileChanged }
         try await connect()
         let socket = CrealityURLSessionSocket(url: socketURL(url), session: session)
         defer { socket.close() }
@@ -185,7 +172,7 @@ struct ElegooLinkClient: Sendable {
             }
         }
         try await Self.bounded(socket, seconds: 30) {
-            guard await isCurrent(), try ElegooFileVersion(source) == job.version else { throw ElegooLinkError.fileChanged }
+            guard await isCurrent(), try PrinterHostHTTP.FileVersion(source) == job.version else { throw ElegooLinkError.fileChanged }
             let requestID = UUID().uuidString.lowercased()
             try Task.checkCancellation()
             try await socket.send(Self.command(128, id: requestID, parameters: [
