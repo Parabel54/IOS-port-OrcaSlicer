@@ -179,6 +179,7 @@ struct OrcaRootView: View {
     @State private var paintToolState: Int = 1
     @State private var paintBrushRadius: Float = 2.0
     @State private var paintMMUExtruder: Int = 1
+    @State private var showMMUPalette = false
     @State private var paintStrokeNeedsUndo = true
     /// Brim ear radius (mm); 0 = engine auto default
     @State private var brimEarRadius: Float = 5.0
@@ -220,10 +221,14 @@ struct OrcaRootView: View {
         }
     }
 
+    private var selectedMMUFilament: Int {
+        min(max(1, paintMMUExtruder), max(1, min(engine.maximumPaintFilaments, engine.projectFilamentColors.count)))
+    }
+
     private var currentPaintState: Int {
         switch gizmoMode {
         case .paintMMU:
-            return paintToolState == 0 ? 0 : max(1, min(engine.maximumPaintFilaments, paintMMUExtruder))
+            return paintToolState == 0 ? 0 : selectedMMUFilament
         case .paintFuzzy:
             return paintToolState == 0 ? 0 : 1
         case .paintSupport, .paintSeam:
@@ -3751,6 +3756,84 @@ struct OrcaRootView: View {
         }
     }
 
+    private var mmuPaletteButton: some View {
+        let colors = engine.projectFilamentColors
+        let current = selectedMMUFilament
+        return Button { showMMUPalette = true } label: {
+            HStack(spacing: 5) {
+                FilamentSwatch(colors: engine.filamentSwatch(current - 1, colors: colors))
+                    .frame(width: 18, height: 18)
+                Text("Filament \(current)").font(.caption.weight(.semibold))
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("mmu-paint-palette")
+        .accessibilityHint("Choose the filament to paint")
+        .sheet(isPresented: $showMMUPalette) { mmuPalette }
+    }
+
+    private var mmuPalette: some View {
+        let colors = engine.projectFilamentColors
+        let physical = engine.physicalFilamentIndices
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], spacing: 8) {
+                        ForEach(0..<min(colors.count, engine.maximumPaintFilaments), id: \.self) { index in
+                            Button {
+                                chooseMMUFilament(index)
+                                showMMUPalette = false
+                            } label: {
+                                VStack(spacing: 6) {
+                                    FilamentSwatch(colors: engine.filamentSwatch(index, colors: colors))
+                                        .frame(height: 34)
+                                    if physical.contains(index) {
+                                        Text("Filament \(index + 1)").font(.caption)
+                                    } else {
+                                        Text("Mix \(index + 1)").font(.caption)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(paintToolState != 0 && selectedMMUFilament == index + 1 ? OrcaTheme.accent : .secondary)
+                            .accessibilityAddTraits(paintToolState != 0 && selectedMMUFilament == index + 1 ? .isSelected : [])
+                            .accessibilityIdentifier("mmu-paint-filament-\(index + 1)")
+                        }
+                    }
+                    if !physical.contains(selectedMMUFilament - 1) {
+                        NavigationLink("Edit selected mix") {
+                            MixedFilamentEditor(engine: engine, slot: selectedMMUFilament - 1)
+                        }
+                    }
+                    NavigationLink("Add mixed filament…") {
+                        MixedFilamentEditor(engine: engine, onAdded: chooseMMUFilament)
+                    }
+                    .disabled(physical.count < 2 || colors.count >= engine.maximumPaintFilaments)
+                }
+                .padding()
+            }
+            .navigationTitle("Paint filaments")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showMMUPalette = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func chooseMMUFilament(_ index: Int) {
+        guard index >= 0, index < engine.maximumPaintFilaments else { return }
+        paintMMUExtruder = index + 1
+        paintToolState = 1
+        status = String(localized: "Paint with filament \(index + 1)")
+    }
+
     @ViewBuilder
     private var paintToolChips: some View {
         Group {
@@ -3762,11 +3845,7 @@ struct OrcaRootView: View {
                     paintToolState = 2; status = "Brush: blocker"
                 }
             } else if gizmoMode == .paintMMU {
-                toolChip("Filament \(paintMMUExtruder)", "paintpalette", selected: paintToolState != 0) {
-                    paintToolState = 1
-                    paintMMUExtruder = paintMMUExtruder >= min(engine.maximumPaintFilaments, engine.projectFilamentColors.count) ? 1 : paintMMUExtruder + 1
-                    status = "MMU extruder \(paintMMUExtruder)"
-                }
+                mmuPaletteButton
             } else if gizmoMode == .paintFuzzy {
                 toolChip("Fuzzy", "scribble.variable", selected: paintToolState == 1) {
                     paintToolState = 1; status = "Brush: fuzzy skin"

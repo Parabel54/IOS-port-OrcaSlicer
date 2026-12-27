@@ -533,7 +533,8 @@ struct ProcessSettingsBrowser: View {
                         HStack {
                             Text("Mixed filament \(index + 1)")
                             Spacer()
-                            Circle().fill(colorValue(hex)).frame(width: 24, height: 24)
+                            FilamentSwatch(colors: engine.filamentSwatch(index, colors: engine.projectFilamentColors))
+                                .frame(width: 24, height: 24)
                         }
                     }
                 }
@@ -1184,9 +1185,28 @@ private struct MixedGradientCurveEditor: View {
     }
 }
 
-private struct MixedFilamentEditor: View {
+struct FilamentSwatch: View {
+    let colors: [String]
+
+    var body: some View {
+        let palette = colors.map { Color(uiColor: FilamentColor.uiColor($0)) }
+        ZStack {
+            if palette.count > 1 {
+                LinearGradient(colors: palette, startPoint: .bottom, endPoint: .top)
+            } else {
+                palette.first ?? Color.secondary.opacity(0.2)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.15)) }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MixedFilamentEditor: View {
     @ObservedObject var engine: OrcaEngine
     var slot: Int? = nil
+    var onAdded: ((Int) -> Void)? = nil
     @State private var original: OrcaEngine.MixedFilamentInfo?
     @State private var initialRatios: [Int] = []
     @State private var loaded = false
@@ -1204,6 +1224,40 @@ private struct MixedFilamentEditor: View {
     @State private var curve = ""
     @State private var perPart = false
     @State private var error: String?
+    @State private var liveSwatch: [String] = []
+
+    init(engine: OrcaEngine, slot: Int? = nil, onAdded: ((Int) -> Void)? = nil) {
+        self.engine = engine
+        self.slot = slot
+        self.onAdded = onAdded
+    }
+
+    private struct SwatchInput: Equatable, Sendable {
+        let colors: [String]
+        let weights: [Int]
+        let range: String?
+        let curve: String
+    }
+
+    private var components: [Int] { count == 2 ? [first, second] : [first, second, third] }
+    private var proportions: [Int] {
+        count == 2 ? [Int(firstRatio), 100 - Int(firstRatio)] :
+            [Int(firstRatio), Int(secondRatio), 100 - Int(firstRatio) - Int(secondRatio)]
+    }
+
+    private var swatchInput: SwatchInput? {
+        let colors = engine.projectFilamentColors
+        guard Set(components).count == count, components.allSatisfy({ colors.indices.contains($0) }) else { return nil }
+        let weights: [Int]
+        if let original, proportions == initialRatios {
+            weights = original.ratios.map { max(1, Int(($0 * 1_000_000).rounded())) }
+        } else {
+            weights = proportions
+        }
+        let range = count == 2 && gradient
+            ? String(format: "%.12g,%.12g", locale: Locale(identifier: "en_US_POSIX"), gradientStart, gradientEnd) : nil
+        return SwatchInput(colors: components.map { colors[$0] }, weights: weights, range: range, curve: useCurve ? curve : "")
+    }
 
     var body: some View {
         Form {
@@ -1221,6 +1275,9 @@ private struct MixedFilamentEditor: View {
                 if slot != nil { Text("Painting assignments stay attached to this mix.").font(.caption).foregroundStyle(.secondary) }
             }
             Section("Mix proportions") {
+                if !liveSwatch.isEmpty {
+                    LabeledContent("Mixed color") { FilamentSwatch(colors: liveSwatch).frame(width: 72, height: 40) }
+                }
                 if slot != nil { Text("Unchanged imported proportions keep their original precision.").font(.caption).foregroundStyle(.secondary) }
                 Text("First: \(Int(firstRatio))%")
                 Slider(value: $firstRatio, in: 1...Double(count == 2 ? 99 : 98), step: 1)
@@ -1234,9 +1291,7 @@ private struct MixedFilamentEditor: View {
             else { Text("Height gradients are available for two-color mixes.").font(.caption).foregroundStyle(.secondary) }
             if let error { Text(error).foregroundStyle(.red) }
             Button(slot == nil ? "Add mixed filament" : "Save changes") {
-                let components = count == 2 ? [first, second] : [first, second, third]
-                let ratios = count == 2 ? [Int(firstRatio), 100-Int(firstRatio)] :
-                    [Int(firstRatio), Int(secondRatio), 100-Int(firstRatio)-Int(secondRatio)]
+                let ratios = proportions
                 let ok: Bool
                 if let slot, let original {
                     let componentsChanged = components.map { $0 + 1 } != original.components
@@ -1261,10 +1316,22 @@ private struct MixedFilamentEditor: View {
                     ok = engine.addMixedFilament(components: components, ratios: ratios,
                         gradient: count == 2 && gradient, reverse: false, perPart: perPart, gradientEdit: edit)
                 }
-                if ok { dismiss() } else { error = engine.lastMessage }
+                if ok {
+                    if slot == nil { onAdded?(engine.projectFilamentColors.count - 1) }
+                    dismiss()
+                } else { error = engine.lastMessage }
             }.disabled(slot == nil ? engine.projectFilamentColors.count >= engine.maximumPaintFilaments : original == nil)
         }
         .navigationTitle("Mixed filament")
+        .task(id: swatchInput) {
+            guard let input = swatchInput else { liveSwatch = []; return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let colors = await Task.detached(priority: .userInitiated) {
+                OrcaEngine.previewMixedFilamentSwatch(colors: input.colors, weights: input.weights,
+                    range: input.range, curve: input.curve)
+            }.value
+            if !Task.isCancelled { liveSwatch = colors }
+        }
         .onAppear {
             guard !loaded else { return }
             loaded = true

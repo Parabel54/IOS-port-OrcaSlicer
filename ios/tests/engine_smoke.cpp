@@ -2019,6 +2019,24 @@ int main(int argc, char **argv)
                  std::string(restored_value).find("1,2") != std::string::npos, "mixed physical component metadata") ||
         !require(orca_session_get_option(reopened.get(), "filament_mixed_gradient_range", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value).find("0.9000,0.1000") != std::string::npos, "desktop linear gradient metadata")) return 17;
+    {
+        auto swatch = [&](const char *range, const char *curve) {
+            const char *json = orca_mixed_filament_swatch_json("#E02331;#3975D0", mix_ratios, 2, range, curve);
+            return json ? std::string(json) : std::string{};
+        };
+        const std::string fixed = swatch(nullptr, nullptr);
+        const std::string linear = swatch("0.9,0.1", "");
+        const std::string custom = swatch("0.9,0.1", "0,0.9|0.5,0.8|1,0.1");
+        const char *ramps = orca_session_filament_gradient_swatches_json(reopened.get());
+        if (!require(std::count(fixed.begin(), fixed.end(), '#') == 1, "fixed mix shows one native pigment color") ||
+            !require(std::count(linear.begin(), linear.end(), '#') == 64 && swatch("0.1,0.9", "") != linear,
+                     "gradient swatches display 64 native colors and reverse with endpoints") ||
+            !require(custom != linear && custom == swatch("0.1,0.9", "0,0.9|0.5,0.8|1,0.1"),
+                     "the native custom curve controls the swatch rather than the linear range") ||
+            !require(ramps && std::string(ramps).find("[[],[],[") == 0 &&
+                     std::count(ramps, ramps + std::char_traits<char>::length(ramps), '#') == 64,
+                     "project swatches keep physical slots empty and sample the gradient mix")) return 17;
+    }
     diagnostic_session = reopened.get();
     const char *mix_info = orca_session_mixed_filament_json(reopened.get(), 2);
     if (!require(mix_info != nullptr, "read existing mixed slot")) return 17;

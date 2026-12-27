@@ -58,6 +58,15 @@ std::string serialize_gradient_curve(const GradientCurve& c);
 // curve has fewer than 2 points (a safety fallback; callers should check empty()).
 double sample_gradient_curve(const GradientCurve& c, double t);
 
+// Resolve a stored custom curve or the linear legacy gradient range.
+GradientCurve resolve_mixed_gradient_curve(const std::string& curve, const std::string& range);
+
+// Sample the actual pigment colors from bottom to top. The curve gives the
+// first component's share, with the remainder supplied by the second.
+std::vector<std::string> sample_mixed_gradient_colors(const std::string& first, const std::string& second,
+                                                       const GradientCurve& curve, size_t steps);
+
+
 // Compute Fritsch-Carlson PCHIP default tangents for a sorted-by-x anchor list.
 // Result size == pts.size(). Useful for callers that need to know what tangent the
 // sampler would synthesize when m_in / m_out are NaN (e.g. the GUI's segment-bend

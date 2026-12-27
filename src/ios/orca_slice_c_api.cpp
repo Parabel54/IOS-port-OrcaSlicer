@@ -2456,6 +2456,79 @@ const char *orca_session_mixed_filament_json(orca_session_t *s, int slot)
     }
 }
 
+const char *orca_session_filament_gradient_swatches_json(orca_session_t *s)
+{
+    static thread_local std::string result;
+    if (!s)
+        return nullptr;
+    try {
+        ensure_default_config(s);
+        const auto &cfg = s->config;
+        const auto *colors = cfg.option<ConfigOptionStrings>("filament_colour");
+        const auto *flags = cfg.option<ConfigOptionBools>("filament_is_mixed");
+        const auto *gradients = cfg.option<ConfigOptionBools>("filament_mixed_gradient");
+        const auto *components = cfg.option<ConfigOptionStrings>("filament_mixed_components");
+        const auto *range = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_range");
+        const auto *curve = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_curve");
+        std::vector<std::vector<std::string>> ramps(colors ? colors->size() : 0);
+        if (colors && flags && gradients && components) {
+            const size_t count = std::min({ramps.size(), flags->size(), gradients->size(), components->size()});
+            for (size_t slot = 0; slot < count; ++slot) {
+                if (!flags->values[slot] || !gradients->values[slot])
+                    continue;
+                const auto ids = parse_mixed_components(components->values[slot]);
+                if (ids.size() != 2 || ids.front() == ids.back())
+                    continue;
+                std::vector<std::string> rgb;
+                for (const unsigned id : ids) {
+                    ColorRGBA color;
+                    if (id == 0 || id > colors->size() || id > flags->size() || flags->values[id - 1] ||
+                        !decode_color(colors->values[id - 1], color))
+                        break;
+                    rgb.push_back(encode_color(to_rgb(color)));
+                }
+                if (rgb.size() != 2)
+                    continue;
+                const auto shape = resolve_mixed_gradient_curve(
+                    curve && slot < curve->size() ? curve->values[slot] : std::string{},
+                    range && slot < range->size() ? range->values[slot] : std::string{});
+                ramps[slot] = sample_mixed_gradient_colors(rgb[0], rgb[1], shape, 64);
+            }
+        }
+        result = nlohmann::json(ramps).dump();
+        return result.c_str();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+const char *orca_mixed_filament_swatch_json(const char *colors, const int *weights, size_t count,
+                                           const char *range, const char *curve)
+{
+    static thread_local std::string result;
+    if (!colors || !weights || count < 2 || count > 3 || (range && count != 2))
+        return nullptr;
+    try {
+        std::istringstream encoded(colors);
+        std::vector<std::string> rgb;
+        for (std::string value; std::getline(encoded, value, ';');) {
+            ColorRGBA color;
+            if (rgb.size() == count || !decode_color(value, color))
+                return nullptr;
+            rgb.push_back(encode_color(to_rgb(color)));
+        }
+        if (rgb.size() != count || std::any_of(weights, weights + count, [](int weight) { return weight <= 0 || weight > 1000000; }))
+            return nullptr;
+        const std::vector<std::string> swatch = range
+            ? sample_mixed_gradient_colors(rgb[0], rgb[1], resolve_mixed_gradient_curve(curve ? curve : "", range), 64)
+            : std::vector<std::string>{blend_color_multi(rgb, std::vector<int>(weights, weights + count))};
+        result = nlohmann::json(swatch).dump();
+        return result.c_str();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 static int assign_project_filament_material(orca_session_t *s, int slot, const char *name,
                                            const DynamicPrintConfig *project_override, bool allow_mixed);
 

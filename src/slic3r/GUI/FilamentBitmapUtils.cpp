@@ -5,8 +5,6 @@
 #include <vector>
 #include <cstddef>
 #include "libslic3r/Config.hpp"
-#include "libslic3r/LocalesUtils.hpp"
-#include <cstdio>
 #include <wx/chartype.h>
 #include <array>
 #include <wx/dcmemory.h>
@@ -218,43 +216,22 @@ std::vector<wxColour> sample_gradient_ramp(const wxColour& first,
                                            int steps)
 {
     std::vector<wxColour> ramp;
-    if (steps <= 0 || curve.points.size() < 2) return ramp;
-
-    ramp.reserve(steps);
-    for (int i = 0; i < steps; ++i) {
-        const double t  = (steps > 1) ? (i + 0.5) / steps : 0.5;
-        const double r1 = Slic3r::sample_gradient_curve(curve, t);
-        ramp.push_back(blend_n_colors({first, second}, {r1, 1.0 - r1}));
+    if (steps <= 0)
+        return ramp;
+    for (const std::string& color : sample_mixed_gradient_colors(to_hex(first), to_hex(second), curve, size_t(steps))) {
+        const wxColour sampled(color);
+        ramp.push_back(sampled.IsOk() ? sampled : wxColour(128, 128, 128));
     }
     return ramp;
 }
 
-// Resolve the curve a gradient slot is sampled with, mirroring the slicer's fallback in
-// ToolOrdering: a custom curve wins, otherwise a straight line between gradient_range's
-// endpoints, otherwise the 0.10 -> 0.90 default.
 Slic3r::GradientCurve mixed_gradient_curve(const Slic3r::DynamicPrintConfig& cfg, size_t slot)
 {
-    const auto* curve_opt = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_curve");
-    if (curve_opt && slot < curve_opt->values.size() && !curve_opt->values[slot].empty()) {
-        Slic3r::GradientCurve custom = Slic3r::parse_gradient_curve(curve_opt->values[slot]);
-        if (custom.points.size() >= 2) return custom;
-    }
-
-    double start = kGradientMinRatio, end = kGradientMaxRatio;
-    const auto* range_opt = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_range");
-    if (range_opt && slot < range_opt->values.size() && !range_opt->values[slot].empty()) {
-        CNumericLocalesSetter c_locale_setter;
-        float v0 = 0, v1 = 0;
-        if (std::sscanf(range_opt->values[slot].c_str(), "%f,%f", &v0, &v1) == 2 &&
-            v0 > 0 && v0 < 1.0 && v1 > 0 && v1 < 1.0) {
-            start = v0;
-            end   = v1;
-        }
-    }
-
-    Slic3r::GradientCurve curve;
-    curve.points = {{0.0, start, NAN, NAN}, {1.0, end, NAN, NAN}};
-    return curve;
+    const auto* curve = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_curve");
+    const auto* range = cfg.option<ConfigOptionStrings>("filament_mixed_gradient_range");
+    return resolve_mixed_gradient_curve(
+        curve && slot < curve->size() ? curve->values[slot] : std::string{},
+        range && slot < range->size() ? range->values[slot] : std::string{});
 }
 
 std::vector<wxColour> mixed_gradient_ramp(const Slic3r::DynamicPrintConfig& cfg, size_t slot, int steps)

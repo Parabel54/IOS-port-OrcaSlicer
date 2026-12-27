@@ -332,6 +332,15 @@ ORCA_API int orca_session_add_mixed_filament(orca_session_t *s, const int *compo
 
 /** Existing mixed slot data as JSON. Null on error; copy before the next call. */
 ORCA_API const char *orca_session_mixed_filament_json(orca_session_t *s, int slot);
+
+/* Per-slot RGB swatches for gradient mixes. Unblended and fixed slots return empty
+ * arrays. Colors are sampled bottom to top. The returned JSON is thread-local. */
+ORCA_API const char *orca_session_filament_gradient_swatches_json(orca_session_t *s);
+
+/* Preview an unsaved mix from two or three semicolon-separated sRGB colors.
+ * A nonnull range enables the two-color gradient. The JSON is thread-local. */
+ORCA_API const char *orca_mixed_filament_swatch_json(const char *colors, const int *weights,
+                                                    size_t count, const char *range, const char *curve);
 /** Edit an existing mix without changing its slot/components/painting IDs.
  * Optional integer percentages must total 100; count=0 preserves original ratios.
  * gradient_mode: -1 preserves all gradient fields, 0 disables, 1/2 use forward/

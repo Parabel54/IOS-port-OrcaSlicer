@@ -55,6 +55,42 @@ inline float to_f01(unsigned char x)
 
 } // namespace
 
+GradientCurve resolve_mixed_gradient_curve(const std::string& encoded, const std::string& range)
+{
+    GradientCurve curve = parse_gradient_curve(encoded);
+    if (curve.points.size() >= 2)
+        return curve;
+
+    double start = kGradientMinRatio, end = kGradientMaxRatio;
+    if (!range.empty()) {
+        CNumericLocalesSetter locale;
+        float low = 0, high = 0;
+        if (std::sscanf(range.c_str(), "%f,%f", &low, &high) == 2 &&
+            low > 0 && low < 1 && high > 0 && high < 1) {
+            start = low;
+            end = high;
+        }
+    }
+    curve.points = {{0.0, start, NAN, NAN}, {1.0, end, NAN, NAN}};
+    return curve;
+}
+
+std::vector<std::string> sample_mixed_gradient_colors(const std::string& first, const std::string& second,
+                                                       const GradientCurve& curve, size_t steps)
+{
+    if (curve.points.size() < 2)
+        return {};
+    const std::vector<std::string> colors{first, second};
+    std::vector<std::string> ramp;
+    ramp.reserve(steps);
+    for (size_t i = 0; i < steps; ++i) {
+        const double ratio = sample_gradient_curve(curve, (i + 0.5) / steps);
+        ramp.push_back(blend_color_multi(colors, {int(std::lround(ratio * 10000)),
+                                                int(std::lround((1.0 - ratio) * 10000))}));
+    }
+    return ramp;
+}
+
 void filament_mixer_lerp(unsigned char r1, unsigned char g1, unsigned char b1,
                          unsigned char r2, unsigned char g2, unsigned char b2,
                          float t,

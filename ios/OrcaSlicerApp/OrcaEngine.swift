@@ -2097,10 +2097,59 @@ final class OrcaEngine: ObservableObject {
 
     @Published private(set) var objectFilamentColors: [UIColor] = []
     @Published private(set) var projectDisplayColors: [UIColor] = []
+    @Published private(set) var projectGradientSwatches: [[String]] = []
+    private var gradientSwatchConfig: [String?] = []
+
+    func filamentSwatch(_ index: Int, colors: [String]) -> [String] {
+        if projectGradientSwatches.indices.contains(index), !projectGradientSwatches[index].isEmpty {
+            return projectGradientSwatches[index]
+        }
+        return [colors.indices.contains(index) ? colors[index] : "#009688"]
+    }
+
+    static func previewMixedFilamentSwatch(colors: [String], weights: [Int], range: String?, curve: String) -> [String] {
+        #if ORCA_LINKED
+        guard colors.count == weights.count else { return [] }
+        let ratios = weights.map(Int32.init)
+        let encoded = colors.joined(separator: ";")
+        return ratios.withUnsafeBufferPointer { ratios in
+            encoded.withCString { colors in
+                curve.withCString { curve in
+                    func decode(_ range: UnsafePointer<CChar>?) -> [String] {
+                        guard let raw = orca_mixed_filament_swatch_json(colors, ratios.baseAddress, ratios.count, range, curve) else {
+                            return []
+                        }
+                        return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
+                    }
+                    if let range { return range.withCString(decode) }
+                    return decode(nil)
+                }
+            }
+        }
+        #else
+        return []
+        #endif
+    }
+
+    private func refreshFilamentGradientSwatches() {
+        #if ORCA_LINKED
+        guard let session else { return }
+        let keys = ["filament_colour", "filament_is_mixed", "filament_mixed_components", "filament_mixed_gradient",
+                    "filament_mixed_gradient_curve", "filament_mixed_gradient_range"]
+        let config = keys.map(readOption)
+        guard config != gradientSwatchConfig,
+              let raw = orca_session_filament_gradient_swatches_json(session),
+              let swatches = try? JSONDecoder().decode([[String]].self, from: Data(String(cString: raw).utf8)) else { return }
+        gradientSwatchConfig = config
+        projectGradientSwatches = swatches
+        #endif
+    }
+
 
     private func refreshObjectFilamentColors() {
         let colors = Self.filamentColors(from: readOption("filament_colour"))
         projectDisplayColors = colors.map(FilamentColor.uiColor)
+        refreshFilamentGradientSwatches()
         filamentPaintRevision += 1
         objectFilamentColors = objectNames.indices.map { index in
             let slot = max(0, (Int(readObjectOption(index: index, key: "extruder") ?? "1") ?? 1) - 1)
