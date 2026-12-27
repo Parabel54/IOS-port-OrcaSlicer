@@ -67,3 +67,10 @@ resolved Z range, including on an empty bed. Its default shortcut is Ctrl+Shift+
 (Command+Shift+K on macOS), configurable through Orca's shortcut settings. The
 application remembers this display preference independently of printer presets;
 it changes neither collision checking nor slicing results.
+
+On iOS, the persisted View toggle shows full-height prisms and bed outlines in
+Prepare, including on an empty plate. It uses the current printer's native
+resolved nozzle offsets and Z ranges. The outlines show nozzle ownership when
+collision volumes are configured per nozzle or relative to nozzle offsets. The overlay does not participate in hit testing or
+slicing. Automatic previews limited by nearby models, filled bed ribbons and red
+mesh-intersection highlights remain desktop features.

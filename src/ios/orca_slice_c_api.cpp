@@ -39,6 +39,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Emboss.hpp"
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
+#include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/format.hpp"
 #include "libslic3r/LayOnFace.hpp"
@@ -53,6 +54,7 @@
 #include "libslic3r/PNGReadWrite.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/TextConfiguration.hpp"
+#include "libslic3r/Tesselate.hpp"
 #include "libslic3r/TextureDisplacement.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/GCodeStatistics.hpp"
@@ -3137,6 +3139,96 @@ int orca_session_clear_model(orca_session_t *s)
     } catch (...) {
         s->set_error("clear_model: unknown error");
         return -2;
+    }
+}
+
+// Use the same physical nozzle grouping and top-cap triangulation as the
+// desktop full-volume preview. The mobile plate has no desktop origin offset.
+const char *orca_session_collision_volume_preview_json(orca_session_t *s)
+{
+    static thread_local std::string result;
+    if (!s || !s->has_config)
+        return nullptr;
+    try {
+        std::vector<float> positions, footprint, colors;
+        std::vector<uint32_t> indices;
+        const DynamicPrintConfig &config = s->config;
+        if (has_bed_exclude_volumes(config)) {
+            const auto groups = get_bed_excluded_regions_by_extruder(config);
+            const auto mode = active_bed_exclude_volume_mode(config);
+            const bool shared = mode == BedExcludeVolumeMode::Shared;
+            const bool colored = !shared && groups.size() > 1;
+            constexpr size_t fallback_count = 6;
+            const std::array<ColorRGBA, fallback_count> fallback = {{
+                {.18f, .52f, .95f, .92f}, {.95f, .35f, .22f, .92f}, {.25f, .72f, .38f, .92f},
+                {.72f, .34f, .88f, .92f}, {.95f, .68f, .16f, .92f}, {.18f, .76f, .78f, .92f}
+            }};
+            const auto *nozzle_colors = config.option<ConfigOptionStrings>("extruder_colour");
+            const auto *filament_colors = config.option<ConfigOptionStrings>("filament_colour");
+            const auto *map = config.option<ConfigOptionInts>("filament_map");
+            const auto *map_mode = config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+            const bool is_bambu = s->preset_bundle && s->preset_bundle->is_bbl_vendor();
+            const std::vector<int> configured_map = map ? map->values : std::vector<int>{};
+            const auto mapping = map_mode ? map_mode->value : FilamentMapMode::fmmAutoForFlush;
+            std::vector<std::string> mapped_colors(groups.size());
+            if (colored && filament_colors) {
+                for (size_t i = 0; i < filament_colors->size(); ++i) {
+                    // iOS has no resolved desktop plate-level automatic grouping.
+                    const int nozzle = bed_exclusion_extruder_for_filament(
+                        i, configured_map, mapping, is_bambu, false, groups.size());
+                    if (nozzle >= 0 && size_t(nozzle) < groups.size() && mapped_colors[nozzle].empty())
+                        mapped_colors[nozzle] = filament_colors->values[i];
+                }
+            }
+            for (size_t nozzle = 0; nozzle < groups.size() && (!shared || nozzle == 0); ++nozzle) {
+                ColorRGBA color{.60f, .60f, .60f, .70f};
+                if (colored) {
+                    color = fallback[nozzle % fallback_count];
+                    ColorRGBA decoded;
+                    if (decode_color(mapped_colors[nozzle], decoded) ||
+                        (nozzle_colors && nozzle < nozzle_colors->size() && decode_color(nozzle_colors->values[nozzle], decoded))) {
+                        color = decoded;
+                        color.a(.92f);
+                    }
+                }
+                for (const auto &region : groups[nozzle]) {
+                    const float low = float(region.has_z_range ? region.z_min : 0.0);
+                    const float high = float(region.z_max);
+                    if (!region.is_collision_volume() || !std::isfinite(low) || !std::isfinite(high) ||
+                        high <= low || region.polygon.points.size() < 3)
+                        continue;
+                    auto polygon = region.polygon;
+                    polygon.make_counter_clockwise();
+                    const auto base = uint32_t(positions.size() / 3);
+                    const auto count = uint32_t(polygon.points.size());
+                    for (const Point &point : polygon.points) {
+                        const float x = unscale<float>(point.x()), y = unscale<float>(point.y());
+                        positions.insert(positions.end(), {x, y, low, x, y, high});
+                    }
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const uint32_t a = base + 2 * i, b = base + 2 * ((i + 1) % count);
+                        indices.insert(indices.end(), {a, b, b + 1, a, b + 1, a + 1});
+                        const size_t first = 3 * size_t(a), second = 3 * size_t(b);
+                        footprint.insert(footprint.end(), {
+                            positions[first], positions[first + 1], .026f,
+                            positions[second], positions[second + 1], .026f});
+                        colors.insert(colors.end(), {color.r(), color.g(), color.b(), color.a(),
+                                                     color.r(), color.g(), color.b(), color.a()});
+                    }
+                    for (const Vec2f &vertex : triangulate_expolygon_2f(ExPolygon(std::move(polygon)), NORMALS_UP)) {
+                        indices.push_back(uint32_t(positions.size() / 3));
+                        positions.insert(positions.end(), {vertex.x(), vertex.y(), high});
+                    }
+                }
+            }
+        }
+        result = nlohmann::json{
+            {"positions", std::move(positions)}, {"indices", std::move(indices)},
+            {"footprint", std::move(footprint)}, {"colors", std::move(colors)}
+        }.dump();
+        return result.c_str();
+    } catch (...) {
+        return nullptr;
     }
 }
 

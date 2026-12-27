@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -293,6 +294,72 @@ static bool test_model_clipboard(const std::string &directory, const char *resou
     return true;
 }
 
+static bool test_collision_volume_preview(const char *resources)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+        session(orca_session_create(resources), orca_session_destroy);
+    if (!session)
+        return false;
+    auto *s = session.get();
+    auto set = [s](const char *key, const char *value) {
+        if (orca_session_set_option(s, key, value) == 0)
+            return true;
+        std::fprintf(stderr, "Collision preview fixture %s: %s\n", key, orca_session_last_error(s));
+        return false;
+    };
+    auto array = [s](const char *key) {
+        std::vector<double> values;
+        const char *raw = orca_session_collision_volume_preview_json(s);
+        if (!raw)
+            return values;
+        const std::string json(raw);
+        const auto field = json.find(std::string("\"") + key + "\":[");
+        if (field == std::string::npos)
+            return values;
+        std::istringstream tokens(json.substr(json.find('[', field) + 1));
+        for (double value; tokens >> value;) {
+            values.push_back(value);
+            char delimiter = 0;
+            tokens >> delimiter;
+            if (delimiter != ',')
+                break;
+        }
+        return values;
+    };
+    const char *default_volume = "10x10,20x10,20x20,10x20";
+    const char *concave_raised = "30..50;25x10,45x10,45x15,35x15,35x25,25x25";
+    const std::string two_volumes = std::string(default_volume) + "|" + concave_raised;
+    if (!set("printable_height", "100") || !set("bed_exclude_area", "70x70,80x70,80x80,70x80") ||
+        !set("bed_exclude_volume_mode", "shared") || !set("bed_exclude_volumes", two_volumes.c_str()))
+        return false;
+
+    auto positions = array("positions");
+    bool full_height = false, raised_floor = false, raised_cap = false;
+    for (size_t i = 0; i + 2 < positions.size(); i += 3) {
+        const double x = positions[i], z = positions[i + 2];
+        if (x >= 70.)
+            return false; // legacy material keep-out is omitted
+        full_height |= x <= 20. && std::abs(z - 100.) < 1e-6;
+        raised_floor |= x >= 25. && std::abs(z - 30.) < 1e-6;
+        raised_cap |= x >= 25. && std::abs(z - 50.) < 1e-6;
+    }
+    if (!full_height || !raised_floor || !raised_cap || array("indices").size() != 78 ||
+        array("footprint").size() != 60 || orca_session_object_count(s) != 0)
+        return false;
+
+    if (!set("bed_exclude_volumes", default_volume) || !set("nozzle_diameter", "0.4,0.4") ||
+        !set("extruder_offset", "0x0,7x5") || !set("bed_exclude_volume_mode", "toolhead_offset"))
+        return false;
+    positions = array("positions");
+    bool shifted = false;
+    for (size_t i = 0; i + 2 < positions.size(); i += 3)
+        shifted |= std::abs(positions[i] - 27.) < 1e-6 && std::abs(positions[i + 1] - 25.) < 1e-6;
+    if (!shifted || array("indices").size() != 60 || array("colors").size() != 64)
+        return false;
+    std::printf("PASS: native full Z range, concave cap, nozzle offsets and collision-only geometry on an empty plate\n");
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
@@ -303,7 +370,7 @@ int main(int argc, char **argv)
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
-    if (!test_model_exports(directory, argv[2]))
+    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]))
         return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";

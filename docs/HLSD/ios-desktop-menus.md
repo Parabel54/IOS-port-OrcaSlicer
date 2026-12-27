@@ -86,7 +86,7 @@ The desktop uses `add_common_view_menu_items` for camera presets and adds displa
 | `View → Reset Window Layout` | All | Available. **View → Reset window layout** restores the regular-width sidebar, settings sheet height, camera, navigator and zoom control, and closes Preview controls. Models and settings are kept. |
 | `View → Show 3Dconnexion Settings` | All | Missing. No 3Dconnexion device controller or settings dialog. |
 | `View → Show Labels` | All | Partial. **View → Labels** shows object and copy names in Prepare. Labels hide while a gizmo is active and omit desktop sequential print order. |
-| `View → Show all collision volumes` | All | Missing. There is no full-height rendering of configured exclusion volumes on an empty or populated bed. Configuring a volume in printer settings does not display it. |
+| `View → Show all collision volumes` | All | Available. In **Prepare → View**, the persisted toggle shows full-height native collision prisms on empty and populated beds, with nozzle-colored outlines for nozzle-specific volumes. Automatic height-limited previews and red model intersections remain desktop features. |
 | `View → Show Overhang` | All | Available. **Prepare → View → Overhangs** toggles overhang highlighting. |
 | `View → Show Selected Outline (beta)` | All | Available. **Prepare → View → Outline** toggles the selected object's contour. |
 

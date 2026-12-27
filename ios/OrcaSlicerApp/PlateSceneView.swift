@@ -31,6 +31,13 @@ enum FilamentColor {
     }
 }
 
+struct CollisionVolumePreview: Decodable, Equatable {
+    let positions: [Float]
+    let indices: [UInt32]
+    let footprint: [Float]
+    let colors: [Float]
+}
+
 /// Native MMU annotations retain their own subdivided topology and filament ID.
 /// Keep them under the corresponding object so live transforms move both.
 struct PaintedFilamentRegion {
@@ -517,6 +524,10 @@ struct PlateSceneView: UIViewRepresentable {
     var paintedFilaments: [PaintedFilamentRegion] = []
     var filamentColors: [UIColor] = []
     var filamentPaintRevision: Int = 0
+    var collisionVolumePreview: CollisionVolumePreview?
+    var collisionVolumeRevision = 0
+    private static let collisionVolumeCategory = 1 << 2
+
     var selectedObjectIndex: Int = -1
     var gcodeNode: SCNNode? = nil
     var showGCode: Bool = false
@@ -1141,6 +1152,15 @@ struct PlateSceneView: UIViewRepresentable {
         }
         if let bed = content.childNode(withName: "bed", recursively: false) { updateBedVisibility(bed) }
 
+        let collisionRevision = collisionVolumePreview == nil || showGCode ? nil : collisionVolumeRevision
+        if context.coordinator.lastCollisionVolumeRevision != collisionRevision {
+            content.childNode(withName: "collision-volumes", recursively: false)?.removeFromParentNode()
+            if collisionRevision != nil, let preview = collisionVolumePreview {
+                content.addChildNode(Self.makeCollisionVolumeNode(preview))
+            }
+            context.coordinator.lastCollisionVolumeRevision = collisionRevision
+        }
+
         // Mesh model(s) — per-object nodes for hit-test/select; skip rebuild while dragging.
         // Include full AABB so instance translate always invalidates the SceneKit nodes.
         let perKey = objectMeshes.enumerated().map { i, m in
@@ -1287,6 +1307,83 @@ struct PlateSceneView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private static func makeCollisionVolumeNode(_ preview: CollisionVolumePreview) -> SCNNode {
+        let root = SCNNode()
+        root.name = "collision-volumes"
+        root.categoryBitMask = collisionVolumeCategory
+
+        func source(_ data: [Float], semantic: SCNGeometrySource.Semantic, components: Int) -> SCNGeometrySource {
+            SCNGeometrySource(data: data.withUnsafeBytes { Data($0) }, semantic: semantic,
+                vectorCount: data.count / components, usesFloatComponents: true, componentsPerVector: components,
+                bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                dataStride: components * MemoryLayout<Float>.size)
+        }
+
+        func add(_ sources: [SCNGeometrySource], _ indices: [UInt32],
+                 primitive: SCNGeometryPrimitiveType, size: Int, color: UIColor, order: Int) {
+            let element = SCNGeometryElement(data: indices.withUnsafeBytes { Data($0) },
+                primitiveType: primitive, primitiveCount: indices.count / size,
+                bytesPerIndex: MemoryLayout<UInt32>.size)
+            let geometry = SCNGeometry(sources: sources, elements: [element])
+            let material = SCNMaterial()
+            material.diffuse.contents = color
+            material.lightingModel = .constant
+            material.isDoubleSided = true
+            material.writesToDepthBuffer = false
+            geometry.materials = [material]
+            let node = SCNNode(geometry: geometry)
+            node.castsShadow = false
+            node.categoryBitMask = collisionVolumeCategory
+            node.renderingOrder = order
+            root.addChildNode(node)
+        }
+
+        if !preview.indices.isEmpty {
+            add([source(preview.positions, semantic: .vertex, components: 3)], preview.indices,
+                primitive: .triangles, size: 3, color: UIColor(white: 0.52, alpha: 0.38), order: 2)
+        }
+        let footprintCount = preview.footprint.count / 3
+        if footprintCount > 0 && preview.colors.count == footprintCount * 4 {
+            add([source(preview.footprint, semantic: .vertex, components: 3),
+                 source(preview.colors, semantic: .color, components: 4)], Array(0..<UInt32(footprintCount)),
+                primitive: .line, size: 2, color: .white, order: 3)
+        }
+        return root
+    }
+
+    static func collisionVolumeSmokeTest() -> Bool {
+        let data = CollisionVolumePreview(
+            positions: [-1,-1,0.6, 1,-1,0.6, 0,1,0.6], indices: [0,1,2],
+            footprint: [-1,-1,0.026, 1,-1,0.026], colors: [1,0,0,1, 1,0,0,1])
+        let overlay = makeCollisionVolumeNode(data)
+        guard overlay.childNodes.count == 2, let prism = overlay.childNodes.first,
+              prism.geometry?.elements.first?.primitiveCount == 1,
+              prism.geometry?.firstMaterial?.writesToDepthBuffer == false,
+              !prism.castsShadow,
+              overlay.childNodes.last?.geometry?.elements.first?.primitiveType == .line else { return false }
+
+        let view = SCNView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let scene = SCNScene()
+        let part = SCNNode(geometry: SCNPlane(width: 2, height: 2))
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.camera?.usesOrthographicProjection = true
+        camera.camera?.orthographicScale = 2
+        camera.position.z = 10
+        scene.rootNode.addChildNode(part)
+        scene.rootNode.addChildNode(overlay)
+        scene.rootNode.addChildNode(camera)
+        view.scene = scene
+        view.pointOfView = camera
+        let target = CGPoint(x: 32, y: 32)
+        let volumeHits = view.hitTest(target, options: [
+            .categoryBitMask: collisionVolumeCategory, .searchMode: SCNHitTestSearchMode.all.rawValue])
+        let modelHits = view.hitTest(target, options: [
+            .categoryBitMask: Coordinator.selectableCategories, .searchMode: SCNHitTestSearchMode.all.rawValue])
+        return volumeHits.contains { $0.node === prism } &&
+            modelHits.first?.node === part && !modelHits.contains { $0.node === prism }
+    }
 
     private static func makeFilamentPaintNode(regions: [PaintedFilamentRegion], colors: [UIColor], fallback: UIColor) -> SCNNode {
         let root = SCNNode()
@@ -1639,7 +1736,9 @@ struct PlateSceneView: UIViewRepresentable {
             content.addChildNode(group)
         }
         var lastFilamentPaintRevision = -1
+        var lastCollisionVolumeRevision: Int?
         private static let outlineCategory = 1 << 1
+        fileprivate static let selectableCategories = ~(outlineCategory | PlateSceneView.collisionVolumeCategory)
         private weak var selectionOutline: SCNNode?
         var overhangTask: Task<Void, Never>?
         private var lastOverhangSettings: PrepareOverhangSettings?
@@ -2168,7 +2267,7 @@ struct PlateSceneView: UIViewRepresentable {
 
         private func measureHit(view: SCNView, screen: CGPoint, parent: PlateSceneView) -> PlateMeasurement.Pick? {
             let hits = view.hitTest(screen, options: [
-                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
+                SCNHitTestOption.categoryBitMask: Self.selectableCategories,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
             // SceneKit returns all hits in near-to-far order. Only a direct
@@ -2186,7 +2285,7 @@ struct PlateSceneView: UIViewRepresentable {
 
         private func hitModelSlic3r(view: SCNView, screen: CGPoint) -> SIMD3<Float>? {
             let hits = view.hitTest(screen, options: [
-                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
+                SCNHitTestOption.categoryBitMask: Self.selectableCategories,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
             if let h = hits.first(where: {
@@ -2206,7 +2305,7 @@ struct PlateSceneView: UIViewRepresentable {
 
         private func hitObject(view: SCNView, screen: CGPoint) -> (index: Int, point: SIMD3<Float>)? {
             let hits = view.hitTest(screen, options: [
-                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
+                SCNHitTestOption.categoryBitMask: Self.selectableCategories,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
             for h in hits {

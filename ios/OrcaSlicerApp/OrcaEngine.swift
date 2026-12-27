@@ -34,6 +34,10 @@ final class OrcaEngine: ObservableObject {
     @Published var objectMeshes: [MeshGeometry] = []
     @Published private(set) var paintedFilaments: [PaintedFilamentRegion] = []
     @Published private(set) var filamentPaintRevision = 0
+    @Published private(set) var collisionVolumePreview: CollisionVolumePreview?
+    private(set) var collisionVolumeRevision = 0
+    private var collisionVolumesRequested = false
+
     @Published var gcodePathNode: SCNNode?
     @Published var gcodeGeometry: GCodePathGeometry? {
         didSet {
@@ -1293,6 +1297,34 @@ final class OrcaEngine: ObservableObject {
         readBedSize()
     }
 
+    func setCollisionVolumesRequested(_ requested: Bool) {
+        collisionVolumesRequested = requested
+        if !requested {
+            publishCollisionVolumePreview(nil)
+        } else if !sessionBusy && !sliceRunning && !presetsLoading {
+            refreshCollisionVolumePreview()
+        }
+    }
+
+    private func publishCollisionVolumePreview(_ preview: CollisionVolumePreview?) {
+        guard preview != collisionVolumePreview else { return }
+        collisionVolumeRevision += 1
+        collisionVolumePreview = preview
+    }
+
+    private func refreshCollisionVolumePreview() {
+        #if ORCA_LINKED
+        guard collisionVolumesRequested else { return }
+        guard let session, let raw = orca_session_collision_volume_preview_json(session),
+              let preview = try? JSONDecoder().decode(CollisionVolumePreview.self, from: Data(String(cString: raw).utf8)),
+              !preview.indices.isEmpty else {
+            publishCollisionVolumePreview(nil)
+            return
+        }
+        publishCollisionVolumePreview(preview)
+        #endif
+    }
+
     private func readBedSize() {
         #if ORCA_LINKED
         guard let s = session else { return }
@@ -1301,6 +1333,7 @@ final class OrcaEngine: ObservableObject {
             bedSize = SIMD2(w, d)
             bedHeight = h
         }
+        refreshCollisionVolumePreview()
         #endif
     }
 
@@ -1827,6 +1860,13 @@ final class OrcaEngine: ObservableObject {
         }
         if rc == 0 {
             invalidateSlice()
+            switch key {
+            case "bed_exclude_volumes", "bed_exclude_volume_mode", "extruder_bed_exclude_volumes",
+                 "extruder_offset", "master_extruder_id", "nozzle_diameter", "printable_height",
+                 "extruder_colour", "filament_colour", "filament_map", "filament_map_mode":
+                refreshCollisionVolumePreview()
+            default: break
+            }
             lastMessage = "set \(key)=\(value)"
         } else {
             let err = orca_session_last_error(s).map { String(cString: $0) } ?? "unknown"
@@ -2245,6 +2285,7 @@ final class OrcaEngine: ObservableObject {
         let colors = Self.filamentColors(from: readOption("filament_colour"))
         projectDisplayColors = colors.map(FilamentColor.uiColor)
         refreshFilamentGradientSwatches()
+        refreshCollisionVolumePreview()
         filamentPaintRevision += 1
         objectFilamentColors = objectNames.indices.map { index in
             let slot = max(0, (Int(readObjectOption(index: index, key: "extruder") ?? "1") ?? 1) - 1)

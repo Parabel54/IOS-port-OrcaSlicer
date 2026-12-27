@@ -418,6 +418,11 @@ ORCA_API int orca_session_clear_model(orca_session_t *s);
  */
 ORCA_API int orca_session_bed_size(orca_session_t *s, float *width, float *depth, float *height);
 
+/** Read full-height configured collision prisms and their colored bed footprints.
+ * The JSON contains flat XYZ position arrays, triangle indices, and footprint
+ * RGBA values. The pointer is thread-local. This does not change the session. */
+ORCA_API const char *orca_session_collision_volume_preview_json(orca_session_t *s);
+
 /**
  * Convenience: set rectangular printable area 0..w × 0..d and printable_height h (mm).
  * Writes printable_area + printable_height into DynamicPrintConfig.

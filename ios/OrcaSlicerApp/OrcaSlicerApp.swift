@@ -165,6 +165,7 @@ struct OrcaRootView: View {
     @AppStorage("orca.realisticShadows") private var realisticShadows = false
     @State private var showPrepareWireframe = false
     @State private var showPrepareXRay = false
+    @AppStorage("orca.showCollisionVolumes") private var showCollisionVolumes = false
     @State private var cameraViewPolicy = CameraViewPolicy()
     @State private var gizmoMode: GizmoMode = .select
     @State private var showPreferences = false
@@ -546,6 +547,7 @@ struct OrcaRootView: View {
         }
         .onAppear {
             engine.previewGlossyToolpaths = glossyPreview
+            engine.setCollisionVolumesRequested(showCollisionVolumes && mainTab == .prepare)
             importPendingDocuments()
             testDocumentPickerWhenReady()
             if ProcessInfo.processInfo.arguments.contains("--test-view-metadata") {
@@ -556,6 +558,10 @@ struct OrcaRootView: View {
         .onChange(of: glossyPreview) { engine.previewGlossyToolpaths = $0 }
         .onChange(of: mainTab) { tab in
             if tab != .preview { engine.pauseToolheadPlayback() }
+            engine.setCollisionVolumesRequested(showCollisionVolumes && tab == .prepare)
+        }
+        .onChange(of: showCollisionVolumes) { enabled in
+            engine.setCollisionVolumesRequested(enabled && mainTab == .prepare)
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active { engine.pauseToolheadPlayback() }
@@ -564,7 +570,15 @@ struct OrcaRootView: View {
         .task(id: cloudAccount.signedIn) { await cloudAccount.syncWhileSignedIn() }
         .onChange(of: cloudAccount.busy) { busy in if !busy { importCloudPresetsIfReady() } }
         .onChange(of: cloudAccount.profileRevision) { _ in importCloudPresetsIfReady() }
-        .onChange(of: engine.sessionBusy) { importing in if !importing { importPendingDocuments(); importCloudPresetsIfReady() } }
+        .onChange(of: engine.sessionBusy) { importing in
+            if !importing {
+                if showCollisionVolumes && mainTab == .prepare && engine.collisionVolumePreview == nil {
+                    engine.setCollisionVolumesRequested(true)
+                }
+                importPendingDocuments()
+                importCloudPresetsIfReady()
+            }
+        }
         .onChange(of: engine.gcodeURL) { source in
             if let job = serialHostUploadedJob, job.source != source { invalidateSerialHostUpload() }
             if let request = obicoPrintRequest, request.source != source {
@@ -4158,6 +4172,8 @@ struct OrcaRootView: View {
                 paintedFilaments: engine.paintedFilaments,
                 filamentColors: engine.projectDisplayColors,
                 filamentPaintRevision: engine.filamentPaintRevision,
+                collisionVolumePreview: showCollisionVolumes && mainTab == .prepare ? engine.collisionVolumePreview : nil,
+                collisionVolumeRevision: engine.collisionVolumeRevision,
                 selectedObjectIndex: engine.selectedObjectIndex,
                 gcodeNode: engine.gcodePathNode,
                 showGCode: mainTab == .preview,
@@ -4403,6 +4419,8 @@ struct OrcaRootView: View {
             Toggle("Outline", isOn: $showPrepareOutline)
             Toggle("Wireframe", isOn: $showPrepareWireframe)
             Toggle("X-Ray", isOn: $showPrepareXRay)
+            Toggle("Show all collision volumes", isOn: $showCollisionVolumes)
+                .accessibilityIdentifier("prepare-collision-volumes")
             Toggle("Labels", isOn: $showPrepareLabels)
         }
         .disabled(mainTab != .prepare)
