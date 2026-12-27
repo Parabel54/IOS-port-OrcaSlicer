@@ -209,6 +209,7 @@ struct PrinterConnectionsSmoke {
         try await testRepetier(address: remoteRepetier.connectionAddress, apiKey: remoteRepetierKey)
         try await testPrintHostTransfers()
         try await testPrusaLink(address: remotePrusa.connectionAddress, options: restoredOptions)
+        try await testPrusaConnect()
         try await testAstroBox(address: savedAstro.connectionAddress, key: persistedAstroKey)
         try await testFlashAir(address: savedFlash.connectionAddress)
         try await testSerialHosts(mksAddress: mks.connectionAddress, esp3dAddress: savedESP3D.connectionAddress)
@@ -641,6 +642,112 @@ struct PrinterConnectionsSmoke {
         do { _ = try await compatible.upload(source: source, storage: nil, start: true); preconditionFailure("Failed credentials permitted an upload") }
         catch PrusaLinkError.credentials {}
         print("PASS: PrusaLink saved credential migration, Digest credential scope, direct PUT, filtered storage, job controls and legacy multipart")
+    }
+
+    @MainActor
+    static func testPrusaConnect() async throws {
+        let domain = "OrcaPrusaConnectTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var keys: [UUID: String] = [:]
+        let store = PrinterConnections(defaults: defaults, credentials: PrinterCredentialStore(
+            read: { keys[$0] ?? "" }, write: { keys[$0] = $1 }, remove: { keys.removeValue(forKey: $0) }
+        ))
+        let service = PrusaConnectClient.defaultAddress
+        let kind = PrusaConnectClient.kind
+        store.save(name: "Workshop MK4", address: service, kind: kind, apiKey: "fixture-key-one")
+        store.save(name: "Office CORE One", address: service, kind: kind, apiKey: "fixture-key-two")
+        precondition(store.printers.count == 2)
+        let first = store.printers[0]
+        store.save(name: first.name, address: service, kind: kind, apiKey: "fixture-key-updated")
+        precondition(store.printers.count == 2 && store.printers[0].id == first.id)
+        let firstKey = try store.apiKey(for: first)
+        let secondKey = try store.apiKey(for: store.printers[1])
+        precondition(firstKey == "fixture-key-updated" && secondKey == "fixture-key-two")
+        let saved = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
+        precondition(!saved.contains("fixture-key"))
+        precondition(!store.setRemoteRoute(for: first, address: "https://elsewhere.example", enabled: true))
+        precondition(PrinterConnection.validatedAddress("http://outside.example", kind: kind) == nil)
+        precondition(PrinterConnection.validatedAddress("https://user:secret@example.test", kind: kind) == nil)
+        do {
+            _ = try PrusaConnectClient.validatedAPIKey("bad\r\nkey")
+            preconditionFailure("A multiline API key was accepted")
+        } catch PrusaConnectError.credentials {}
+
+        try await testPrusaConnectLoopback(fixture: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("prusa_connect_fixture.py"))
+    }
+
+    static func testPrusaConnectLoopback(fixture: URL) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let ready = directory.appendingPathComponent("port")
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        server.arguments = ["python3", fixture.path, ready.path]
+        try server.run()
+        defer {
+            _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
+            server.waitUntilExit()
+        }
+        var port: UInt16?
+        for _ in 0..<100 {
+            if let bytes = try? Data(contentsOf: ready), let value = UInt16(String(decoding: bytes, as: UTF8.self)) {
+                port = value
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard let port else { throw URLError(.cannotConnectToHost) }
+
+        let key = "fixture-prusa-connect-key"
+        let source = directory.appendingPathComponent("Prusa + % #.gcode")
+        try Data("; local fixture only\nG90\n; exact upload bytes\n".utf8).write(to: source)
+        let folder = "/Workshop jobs/v2/"
+        func client(_ service: String) throws -> PrusaConnectClient {
+            try PrusaConnectClient(address: "http://127.0.0.1:\(port)/\(service)", apiKey: key, language: "cs-CZ")
+        }
+
+        let legacy = try client("legacy")
+        let version = try await legacy.connect()
+        precondition(version == "OctoPrint 1.10")
+        let stored = try await legacy.upload(source: source, folder: folder, action: .store)
+        precondition(stored.filename == source.lastPathComponent && stored.message == "Stored by POST" && !stored.warning)
+        let queued = try await legacy.upload(source: source, folder: folder, action: .queue)
+        precondition(queued.message == "Queued by POST" && !queued.warning)
+        let warning = try await legacy.upload(source: source, folder: folder, action: .print)
+        precondition(warning.warning && warning.message == "Check the sheet; key ••••")
+
+        let modern = try client("modern")
+        let raw = try await modern.upload(source: source, folder: folder, action: .store)
+        let rawPrint = try await modern.upload(source: source, folder: folder, action: .print)
+        let queuedModern = try await modern.upload(source: source, folder: folder, action: .queue)
+        precondition(raw.message == "Stored by PUT" && rawPrint.message == "Started by PUT")
+        precondition(queuedModern.message == "Queued by POST")
+
+        do {
+            _ = try await client("unauthorized").upload(source: source, folder: folder, action: .print)
+            preconditionFailure("A rejected API key permitted upload")
+        } catch PrusaConnectError.credentials {}
+        do {
+            _ = try await client("wrong").connect()
+            preconditionFailure("An incompatible host passed the version probe")
+        } catch PrusaConnectError.wrongServer {}
+        do {
+            _ = try await client("redirect").connect()
+            preconditionFailure("The API key followed a redirect")
+        } catch PrusaConnectError.http(307) {}
+        do {
+            _ = try await client("rejected").upload(source: source, folder: folder, action: .store)
+            preconditionFailure("A rejected upload was shown as completed")
+        } catch PrusaConnectError.http(409) {}
+        do {
+            _ = try await modern.upload(source: source, folder: "../wrong", action: .print)
+            preconditionFailure("An invalid upload folder was accepted")
+        } catch PrinterFileTransferError.invalidFolder {}
+        print("PASS: Prusa Connect API key and language, exact streamed PUT and multipart bytes, queue, 202 warning and HTTP failures")
     }
 
     static func testAstroBox(address: String, key: String) async throws {
