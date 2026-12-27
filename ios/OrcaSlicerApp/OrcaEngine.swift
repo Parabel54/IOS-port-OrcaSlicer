@@ -84,7 +84,30 @@ final class OrcaEngine: ObservableObject {
     /// Layer scrubber bounds in Z for Cartesian jobs and native layer IDs for belt jobs.
     @Published var previewMaxZ: Float = 100
     @Published var previewMinZ: Float = 0
-    @Published var previewLayerHeights: [Float] = []
+    @Published var previewLayerHeights: [Float] = [] {
+        didSet {
+            previewLayers = PreviewLayerSelection(count: previewLayerHeights.count)
+            previewMoveRange = nil
+        }
+    }
+    @Published private(set) var previewLayers = PreviewLayerSelection()
+    @Published private(set) var previewMoveRange: ClosedRange<Double>?
+
+    func changePreviewLayers(_ edit: (inout PreviewLayerSelection) -> Void) {
+        var next = previewLayers
+        edit(&next)
+        guard next != previewLayers, next.count > 0 else { return }
+        // Invalidate immediately, including during the 60 ms coalescing interval.
+        previewBuildTask?.cancel()
+        previewGeneration = UUID()
+        previewBuilding = true
+        previewLayers = next
+        previewMinZ = previewLayerHeights[next.lower]
+        previewMaxZ = previewLayerHeights[next.upper]
+        previewMoveRange = nil
+        resetPreviewSequence()
+        requestPreviewLayer()
+    }
     @Published var gcodeZMin: Float = 0
     @Published var gcodeZMax: Float = 20
     /// Assembly explode factor (0 = collapsed layout)
@@ -1411,18 +1434,9 @@ final class OrcaEngine: ObservableObject {
     }
 
     func playToolhead() {
-        guard let geometry = gcodeGeometry, geometry.moveCount > 0 else { return }
+        guard let range = previewMoveRange, range.lowerBound < range.upperBound else { return }
         pauseToolheadPlayback()
-        // Restrict playback to the selected layer range; feature filters affect
-        // visibility, while physical nozzle travel still belongs to the route.
-        var first: Int?, last: Int?
-        for segment in geometry.segments {
-            guard geometry.includes(segment, minZ: previewMinZ, maxZ: previewMaxZ) else { continue }
-            first = first ?? segment.firstMove
-            last = segment.lastMove
-        }
-        guard let first, let last else { return }
-        let start = Double(first - 1), end = Double(last)
+        let start = range.lowerBound, end = range.upperBound
         let cursor = previewToolheadMove ?? start
         updateToolhead(to: cursor < start || cursor >= end ? start : cursor)
         previewPlaybackRunning = true
@@ -1445,7 +1459,8 @@ final class OrcaEngine: ObservableObject {
 
     private func updateToolhead(to value: Double) {
         guard let geometry = displayedGCodeGeometry, value.isFinite else { return }
-        let cursor = max(-1, min(value, Double(max(0, geometry.moveCount - 1))))
+        guard let range = previewMoveRange else { return }
+        let cursor = max(range.lowerBound, min(value, range.upperBound))
         previewThroughMove = max(0, Int(cursor))
         previewToolheadMove = cursor
         previewShowToolMarker = true
@@ -1462,8 +1477,8 @@ final class OrcaEngine: ObservableObject {
     }
 
     func stepToolhead(_ direction: Int) {
-        guard let geometry = gcodeGeometry, geometry.moveCount > 0 else { return }
-        let cursor = previewToolheadMove ?? Double(min(previewThroughMove, geometry.moveCount - 1))
+        guard let range = previewMoveRange else { return }
+        let cursor = previewToolheadMove ?? range.upperBound
         scrubToolhead(to: max(-1, direction > 0 ? floor(cursor) + 1 : ceil(cursor) - 1))
     }
 
@@ -1478,7 +1493,7 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
-    private var previewBuildTask: Task<SCNNode, Never>?
+    private var previewBuildTask: Task<(SCNNode, ClosedRange<Double>?), Never>?
     private var previewGeneration = UUID()
 
     /// Build CPU geometry away from UIKit's event/termination thread. A cancelled
@@ -1504,14 +1519,19 @@ final class OrcaEngine: ObservableObject {
         let work = Task.detached(priority: .userInitiated) {
             let filtered = geo.filtered(minZ: lo, maxZ: hi, hiddenFeatures: hidden,
                 enabledMoves: moves, hiddenTools: tools, hiddenFilaments: filaments, throughMove: through, cancelled: { Task.isCancelled })
-            return filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker,
+            // Derive the physical cursor range on the worker, independent of visibility
+            // filters. A single layer must be scrubbable across the entire slider.
+            let range = geo.moveRange(minZ: lo, maxZ: hi, cancelled: { Task.isCancelled })
+            let node = filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker,
                 showCenterOfGravity: cog, lightweight: lightweight, glossy: glossy, trackCursor: true,
                 cursorSource: geo, cancelled: { Task.isCancelled })
+            return (node, range)
         }
         previewBuildTask = work
         Task { @MainActor [weak self] in
-            let node = await work.value
+            let (node, range) = await work.value
             guard let self, self.previewGeneration == generation, !work.isCancelled else { return }
+            self.previewMoveRange = range
             self.gcodePathNode = node
             self.previewBuilding = false
         }

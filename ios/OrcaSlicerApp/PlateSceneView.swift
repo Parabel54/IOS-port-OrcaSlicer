@@ -2702,6 +2702,14 @@ struct GCodePathGeometry {
         return max(a.z, b.z) >= minZ - 0.001 && min(a.z, b.z) <= maxZ + 0.001
     }
 
+    func moveRange(minZ: Float, maxZ: Float, cancelled: () -> Bool = { false }) -> ClosedRange<Double>? {
+        guard let first = segments.first(where: { cancelled() || includes($0, minZ: minZ, maxZ: maxZ) }),
+              !cancelled(),
+              let last = segments.last(where: { cancelled() || includes($0, minZ: minZ, maxZ: maxZ) }),
+              !cancelled(), first.firstMove <= last.lastMove else { return nil }
+        return Double(first.firstMove - 1)...Double(last.lastMove)
+    }
+
     var features: [String] { featureNames }
     var moveCount: Int { (segments.last?.lastMove ?? -1) + 1 }
 
@@ -3257,6 +3265,14 @@ struct GCodePathGeometry {
                                    pressureAdvance: 0.04, acceleration: 1000, jerk: 8, layerTime: 30, tool: 1, colorID: 2)
         detailed.firstMove = 0; detailed.lastMove = 1
         detailed.points.append(SCNVector3(10, 10, 1))
+        var elevated = detailed
+        elevated.firstMove = 2
+        elevated.lastMove = 3
+        elevated.points = elevated.points.map { SCNVector3($0.x, $0.y, 3) }
+        let twoLevels = GCodePathGeometry(segments: [detailed, elevated])
+        guard twoLevels.moveRange(minZ: 3, maxZ: 3) == 1...3,
+              twoLevels.moveRange(minZ: 4, maxZ: 4) == nil,
+              twoLevels.moveRange(minZ: 0, maxZ: 4, cancelled: { true }) == nil else { return false }
         var data = GCodePathGeometry(segments: [detailed])
         data.prepareColorRanges()
         guard data.colorRange(for: .actualSpeed) == 12...12,

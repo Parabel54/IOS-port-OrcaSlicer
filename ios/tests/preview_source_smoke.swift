@@ -3,6 +3,27 @@ import Foundation
 @main
 struct PreviewSourceSmoke {
     static func main() async throws {
+        var selection = PreviewLayerSelection(count: 240)
+        precondition(selection.index(for: " 1 ") == 0 && selection.index(for: "240") == 239)
+        for invalid in ["", "-1", "0", "241", "2.5", "1e2", "+12", String(repeating: "9", count: 200)] {
+            precondition(selection.index(for: invalid) == nil)
+        }
+        selection.showOne(true)
+        precondition(selection.upper == 119 && selection.lower == 119)
+        selection.selectUpper(207)
+        selection.selectLower(4)
+        precondition(selection.lower == 207 && selection.upper == 207)
+        selection.showOne(false)
+        precondition(selection.lower == 0 && selection.upper == 239)
+        selection.showOne(true)
+        precondition(selection.upper == 207 && selection.lower == 207)
+        selection.showOne(false)
+        selection.selectLower(100)
+        selection.selectUpper(44)
+        precondition(selection.lower == 44 && selection.upper == 44)
+        selection.selectLower(144)
+        precondition(selection.lower == 144 && selection.upper == 144)
+        print("PASS: one-based layer jumps, span crossing and restoring a locked single layer")
         let mass = try JSONDecoder().decode([PreviewMassTimeline.Sample].self, from: Data("""
         [{"layer":1,"grams":2,"x":12,"y":10,"z":0.1},
          {"layer":3,"grams":4,"x":12,"y":11,"z":0.2},

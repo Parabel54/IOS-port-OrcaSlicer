@@ -3933,29 +3933,39 @@ struct OrcaRootView: View {
         .buttonStyle(.plain)
     }
 
-    private var lowerPreviewLayer: Int {
-        engine.previewLayerHeights.firstIndex(where: { $0 >= engine.previewMinZ - 0.001 }) ?? 0
-    }
-    private var upperPreviewLayer: Int {
-        engine.previewLayerHeights.lastIndex(where: { $0 <= engine.previewMaxZ + 0.001 }) ?? 0
-    }
+    @State private var showLayerJump = false
+    @State private var layerJumpText = ""
+    private var upperPreviewLayer: Int { engine.previewLayers.upper }
+    private var lowerPreviewLayer: Int { engine.previewLayers.lower }
     private var upperLayerBinding: Binding<Double> {
         Binding(get: { Double(upperPreviewLayer) }, set: { value in
-            let i = Int(value.rounded())
-            guard engine.previewLayerHeights.indices.contains(i) else { return }
-            let z = engine.previewLayerHeights[i]
-            guard z != engine.previewMaxZ else { return }
-            engine.previewMaxZ = z
-            engine.previewMinZ = min(engine.previewMinZ, z)
-            engine.resetPreviewSequence()
-            engine.requestPreviewLayer()
+            engine.changePreviewLayers { $0.selectUpper(Int(value.rounded())) }
         })
     }
 
     private var previewLayerBar: some View {
         VStack(spacing: 2) {
             HStack {
-                Text("Layer \(upperPreviewLayer + 1) / \(engine.previewLayerHeights.count)")
+                Button {
+                    engine.pauseToolheadPlayback()
+                    layerJumpText = ""
+                    showLayerJump = true
+                } label: {
+                    Label("Layer \(upperPreviewLayer + 1) / \(engine.previewLayerHeights.count)", systemImage: "number")
+                }
+                .accessibilityIdentifier("preview-jump-to-layer")
+                .accessibilityHint("Jump to layer")
+                .alert("Jump to layer", isPresented: $showLayerJump) {
+                    TextField("Layer number", text: $layerJumpText).keyboardType(.numberPad)
+                    Button("Go") {
+                        if let index = engine.previewLayers.index(for: layerJumpText) {
+                            engine.changePreviewLayers { $0.selectUpper(index) }
+                        }
+                    }.disabled(engine.previewLayers.index(for: layerJumpText) == nil)
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Enter a layer from 1 to \(engine.previewLayerHeights.count).")
+                }
                 Spacer()
                 if let height = engine.previewUpperLayerHeight {
                     Text(String.localizedStringWithFormat("Z %.2f mm", height))
@@ -4016,7 +4026,8 @@ struct OrcaRootView: View {
     private var toolpathScrubber: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let geometry = engine.gcodeGeometry {
-                let cursor = max(-1, engine.previewToolheadMove ?? Double(min(engine.previewThroughMove, max(0, geometry.moveCount - 1))))
+                let range = engine.previewMoveRange ?? (0...0)
+                let cursor = engine.previewToolheadMove ?? range.upperBound
                 HStack {
                     Text("Toolhead position").font(.subheadline.weight(.semibold))
                     Spacer()
@@ -4025,13 +4036,13 @@ struct OrcaRootView: View {
                 }
                 HStack(spacing: 8) {
                     Button { engine.stepToolhead(-1) } label: { Image(systemName: "backward.end.fill").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Previous toolpath move").disabled(cursor <= -1)
+                        .accessibilityLabel("Previous toolpath move").disabled(cursor <= range.lowerBound)
                     ManualToolpathScrubber(value: Binding(
                         get: { cursor },
-                        set: { engine.scrubToolhead(to: $0) }), range: -1...Double(max(0, geometry.moveCount - 1)),
+                        set: { engine.scrubToolhead(to: $0) }), range: range,
                         onEditingChanged: { engine.setToolheadScrubbing($0) })
                     Button { engine.stepToolhead(1) } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Next toolpath move").disabled(cursor >= Double(geometry.moveCount - 1))
+                        .accessibilityLabel("Next toolpath move").disabled(cursor >= range.upperBound)
                 }
                 HStack {
                     Button {
@@ -4040,7 +4051,7 @@ struct OrcaRootView: View {
                     } label: {
                         Label(engine.previewPlaybackRunning ? "Pause" : "Play",
                               systemImage: engine.previewPlaybackRunning ? "pause.fill" : "play.fill")
-                    }.accessibilityIdentifier("toolhead-playback")
+                    }.accessibilityIdentifier("toolhead-playback").disabled(engine.previewMoveRange == nil)
                     Spacer()
                     Picker("Playback speed", selection: $engine.previewPlaybackRate) {
                         Text("1×").tag(1.0)
@@ -4258,23 +4269,20 @@ struct OrcaRootView: View {
                     Text("Toolpaths are reduced to fit available memory.").font(.caption).foregroundStyle(.secondary)
                 }
                 toolpathScrubber
-                Text("Lower layer \(lowerPreviewLayer + 1)").font(.caption)
-                Slider(value: Binding(get: { Double(lowerPreviewLayer) }, set: { value in
-                    let i = Int(value.rounded())
-                    guard engine.previewLayerHeights.indices.contains(i) else { return }
-                    let z = engine.previewLayerHeights[i]
-                    guard z != engine.previewMinZ else { return }
-                    engine.previewMinZ = z
-                    engine.previewMaxZ = max(engine.previewMaxZ, z)
-                    engine.resetPreviewSequence()
-                    engine.requestPreviewLayer()
-                }), in: 0...Double(max(1, engine.previewLayerHeights.count - 1)), step: 1)
-                    .disabled(engine.previewLayerHeights.count < 2)
+                Toggle("Single layer", isOn: Binding(get: { engine.previewLayers.isolated }, set: { enabled in
+                    engine.changePreviewLayers { $0.showOne(enabled) }
+                })).accessibilityIdentifier("preview-single-layer")
+                if !engine.previewLayers.isolated {
+                    Text("Lower layer \(lowerPreviewLayer + 1)").font(.caption)
+                    Slider(value: Binding(get: { Double(lowerPreviewLayer) }, set: { value in
+                        engine.changePreviewLayers { $0.selectLower(Int(value.rounded())) }
+                    }), in: 0...Double(max(1, engine.previewLayerHeights.count - 1)), step: 1)
+                        .disabled(engine.previewLayerHeights.count < 2)
+                        .accessibilityLabel("Lower preview layer")
+                }
                 Button("Show all layers") {
-                    engine.previewMinZ = engine.gcodeZMin
-                    engine.previewMaxZ = engine.gcodeZMax
                     engine.resetPreviewSequence()
-                    engine.requestPreviewLayer()
+                    engine.changePreviewLayers { $0.showOne(false) }
                 }
             }
             if engine.previewLightweight || (engine.gcodeGeometry?.moveCount ?? 0) > 250_000 {
@@ -4284,11 +4292,6 @@ struct OrcaRootView: View {
                 ProgressView("Updating toolpaths…").accessibilityIdentifier("preview-building")
             }
             if let geometry = engine.displayedGCodeGeometry {
-                Button("Show current layer only") {
-                    engine.previewMinZ = engine.previewMaxZ
-                    engine.resetPreviewSequence()
-                    engine.requestPreviewLayer()
-                }
                 DisclosureGroup("Line types") {
                     HStack {
                         Button("All") { engine.previewHiddenFeatures = []; engine.requestPreviewLayer() }

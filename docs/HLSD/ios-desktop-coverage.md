@@ -57,6 +57,8 @@ Desktop Section View is a separate canvas toolbar action. iOS Preview uses layer
 
 On the current mobile branch, **Information → Object information** measures an object, copy or solid part using the transformed hull, volume and actual triangle count. This follows the desktop object information panel in [Plater.cpp](../../src/slic3r/GUI/Plater.cpp). Changing units affects the readout only. Choosing a copy here does not enable independent transform editing.
 
+**Layer navigation** follows desktop `IMSlider`. Tap the layer number to jump. Single layer keeps both ends of the range together and restores the last isolated layer when re-enabled from the full model. Manual scrubbing and playback use the selected layer range. The command index stays absolute within the job.
+
 **Preview controls** include normal-mode estimates, per-role timing, usage, movement and event counts and a command window tied to the layer or move cursor. A native slice keeps a mapping of the pre-processing source to preserve the original movement line IDs. A separately imported file uses its own commands. For the reference cube, desktop standalone reports no total length despite the header recording 1215.32 mm. Mobile reports the processor's calculated length. Unknown material density must not be replaced with an assumed PLA weight. Simulator verification and additional time modes remain outstanding.
 
 ## Slice and print actions

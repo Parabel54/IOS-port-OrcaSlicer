@@ -226,3 +226,51 @@ struct GCodePreviewJobSource {
         return moveLineIDs[index]
     }
 }
+
+/// The desktop slider restores the previous isolated layer when toggled back
+/// on from the full range. UI labels are one-based, model indices are zero-based.
+struct PreviewLayerSelection: Equatable {
+    let count: Int
+    private(set) var lower = 0
+    private(set) var upper: Int
+    private(set) var isolated = false
+    private var lastIsolated: Int?
+
+    init(count: Int = 0) {
+        self.count = max(0, count)
+        upper = max(0, count - 1)
+    }
+
+    func index(for text: String) -> Int? {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let n = Int(digits), n > 0, n <= count else { return nil }
+        return n - 1
+    }
+
+    mutating func selectUpper(_ index: Int) {
+        guard index >= 0 && index < count else { return }
+        upper = index
+        lower = isolated ? index : min(lower, index)
+    }
+
+    mutating func selectLower(_ index: Int) {
+        guard !isolated && index >= 0 && index < count else { return }
+        lower = index
+        upper = max(upper, lower)
+    }
+
+    mutating func showOne(_ enabled: Bool) {
+        guard count > 0 else { return }
+        if enabled {
+            guard !isolated else { return }
+            isolated = true
+            selectUpper(upper == count - 1 ? lastIsolated ?? ((count - 1) / 2) : upper)
+        } else {
+            if isolated { lastIsolated = upper }
+            isolated = false
+            lower = 0
+            upper = count - 1
+        }
+    }
+}

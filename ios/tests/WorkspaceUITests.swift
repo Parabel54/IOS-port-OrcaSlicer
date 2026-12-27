@@ -310,6 +310,19 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["Hide preview controls"].tap()
         waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         attachScreenshot("standalone-gcode-preview")
+        let jump = app.buttons["preview-jump-to-layer"]
+        jump.tap()
+        let prompt = app.alerts["Jump to layer"]
+        let number = prompt.textFields.firstMatch
+        XCTAssertTrue(number.waitForExistence(timeout: 8))
+        number.tap()
+        number.typeText("2")
+        let go = prompt.buttons["Go"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: go)], timeout: 5), .completed)
+        go.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in jump.label.contains("2 /") }, object: nil)], timeout: 8), .completed)
         app.buttons["Prepare"].tap()
         XCTAssertFalse(app.buttons["slice-plate"].isEnabled, "The viewed G-code must not become an editable mesh")
     }
