@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 
 // A simulator-only harness for the real SceneKit code. It does not link the
@@ -41,7 +42,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
     }
 
     private func writeReceipt(_ results: [String: Bool], diagnostics: [String: String], completed: Bool) {
-        let receipt: [String: Any] = [
+        var receipt: [String: Any] = [
             "source": ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] ?? "unknown",
             "tests": results, "diagnostics": diagnostics, "completed": completed,
             "passed": completed && results.values.allSatisfy { $0 },
@@ -49,6 +50,9 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         ]
         do {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-renderer.json")
+            if completed, let bytes = try? Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent("layered-beads.png")) {
+                receipt["frameSHA256"] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            }
             try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: .atomic)
         } catch { NSLog("Cannot write graphics test receipt: %@", error.localizedDescription) }
     }

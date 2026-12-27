@@ -1,4 +1,5 @@
 """Keep SDK/runtime selection shared by engine and standalone graphics checks."""
+import hashlib
 import json
 import importlib.util
 from pathlib import Path
@@ -74,6 +75,20 @@ class RendererReceiptTests(unittest.TestCase):
 
     def test_accepts_all_required_checks_from_current_source(self):
         self.assertEqual(set(self.module.validate(self.receipt(), 'current-checkout')), self.module.EXPECTED_TESTS)
+
+    def test_requires_the_frame_written_by_this_renderer_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / 'preview-renderer.json'
+            frame = receipt.with_name('layered-beads.png')
+            payload = b'\x89PNG\r\n\x1a\n' + b'frame digest test'
+            receipt.write_text(json.dumps(dict(self.receipt(), frameSHA256=hashlib.sha256(payload).hexdigest())))
+            with self.assertRaises(FileNotFoundError):
+                self.module.validate_archive(receipt, 'current-checkout')
+            frame.write_bytes(payload + b'changed')
+            with self.assertRaises(ValueError):
+                self.module.validate_archive(receipt, 'current-checkout')
+            frame.write_bytes(payload)
+            self.assertEqual(set(self.module.validate_archive(receipt, 'current-checkout')), self.module.EXPECTED_TESTS)
 
     def test_rejects_stale_missing_and_inconsistent_green_receipts(self):
         cases = []
