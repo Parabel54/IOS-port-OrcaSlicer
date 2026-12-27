@@ -9,6 +9,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     let kind: String
     var cloudPrinterID: String? = nil
     var serialNumber: String? = nil
+    var queueSlug: String? = nil
     var remoteAddress: String? = nil
     var useRemote: Bool? = nil
     var connectionAddress: String { useRemote == true ? (remoteAddress ?? address) : address }
@@ -43,7 +44,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     static func validatedAddress(_ address: String, kind: String) -> URL? {
         switch kind {
         case "Flashforge TCP": return validatedTCPURL(address)
-        case DuetClient.kind:
+        case DuetClient.kind, RepetierClient.kind:
             let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
             return validatedURL(text.contains("://") ? text : "http://" + text)
         default: return validatedURL(address)
@@ -140,7 +141,8 @@ final class PrinterConnections: ObservableObject {
         }
     }
 
-    func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil) {
+    func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil,
+              queueSlug: String? = nil) {
         guard canSave else { return }
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -153,11 +155,14 @@ final class PrinterConnections: ObservableObject {
                 throw ConnectionError.invalidAddress
             }
             let address = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let existing = printers.firstIndex { $0.address == address && $0.kind == kind }
+            let queue = kind == RepetierClient.kind ? queueSlug : nil
+            if kind == RepetierClient.kind, !RepetierClient.validQueueSlug(queue ?? "") { throw RepetierError.queue }
+            let existing = printers.firstIndex { $0.address == address && $0.kind == kind && $0.queueSlug == queue }
             let printer = PrinterConnection(id: existing.map { printers[$0].id } ?? UUID(),
                                             name: name, address: address, kind: kind,
                                             cloudPrinterID: existing.flatMap { printers[$0].cloudPrinterID },
                                             serialNumber: serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                            queueSlug: queue,
                                             remoteAddress: existing.flatMap { printers[$0].remoteAddress },
                                             useRemote: existing.flatMap { printers[$0].useRemote })
             var updated = printers
@@ -183,7 +188,8 @@ final class PrinterConnections: ObservableObject {
                 throw ConnectionError.invalidAddress
             }
             var updated = printers
-            updated[index].remoteAddress = printers[index].kind == DuetClient.kind ? route?.absoluteString : (trimmed.isEmpty ? nil : trimmed)
+            let usesBareAddress = [DuetClient.kind, RepetierClient.kind].contains(printer.kind)
+            updated[index].remoteAddress = usesBareAddress ? route?.absoluteString : (trimmed.isEmpty ? nil : trimmed)
             updated[index].useRemote = enabled
             defaults.set(try JSONEncoder().encode(updated), forKey: storageKey)
             printers = updated
@@ -302,14 +308,6 @@ struct DuetClient {
     }
 
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-    private static let session = makeSession()
-
-    static func makeSession(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration, delegate: DuetNoRedirect(), delegateQueue: nil)
-    }
-
     let endpoint: URL
     private let password: String
     private let session: URLSession
@@ -320,7 +318,7 @@ struct DuetClient {
         }
         self.endpoint = endpoint
         self.password = password.isEmpty ? "reprap" : password
-        self.session = session ?? Self.session
+        self.session = session ?? PrinterHostHTTP.session
     }
 
     func status() async throws -> DuetStatus {
@@ -507,9 +505,302 @@ struct DuetClient {
     }
 }
 
-private final class DuetNoRedirect: NSObject, URLSessionTaskDelegate {
+enum PrinterHostHTTP {
+    struct UploadBody {
+        let url: URL
+        let boundary: String
+        let filename: String
+    }
+
+    static let session = makeSession()
+
+    static func makeSession(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: PrinterHostNoRedirect(), delegateQueue: nil)
+    }
+
+    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)]) throws -> UploadBody {
+        let filename = source.lastPathComponent
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\\"/"))
+        guard source.isFileURL, ["gcode", "gco", "g"].contains(source.pathExtension.lowercased()),
+              filename.rangeOfCharacter(from: forbidden) == nil,
+              let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size > 0,
+              let input = try? FileHandle(forReadingFrom: source) else { throw PrinterFileTransferError.invalidFile }
+        defer { try? input.close() }
+
+        let boundary = "OrcaGCode\(UUID().uuidString)"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("orca-upload-\(UUID().uuidString)")
+        var finished = false
+        defer { if !finished { try? FileManager.default.removeItem(at: file) } }
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        let output = try FileHandle(forWritingTo: file)
+        defer { try? output.close() }
+        for (key, value) in fields {
+            try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8))
+        var written = 0
+        while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
+            try Task.checkCancellation()
+            try output.write(contentsOf: chunk)
+            written += chunk.count
+        }
+        guard written == size else { throw PrinterFileTransferError.invalidFile }
+        try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+        finished = true
+        return UploadBody(url: file, boundary: boundary, filename: filename)
+    }
+}
+
+private final class PrinterHostNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+struct RepetierQueue: Decodable, Identifiable {
+    let slug: String
+    let name: String?
+    let online: Bool?
+    let active: Bool?
+    let job: String?
+    var id: String { slug }
+    var displayName: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? slug }
+    var displayLabel: String {
+        displayName == slug ? slug : String(localized: "\(displayName) (\(slug))")
+    }
+
+    private enum CodingKeys: String, CodingKey { case slug, name, online, active, job }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        slug = try fields.decode(String.self, forKey: .slug)
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        let numericOnline = try? fields.decode(Int.self, forKey: .online)
+        online = (try? fields.decode(Bool.self, forKey: .online)) ?? numericOnline.map { $0 != 0 }
+        active = try fields.decodeIfPresent(Bool.self, forKey: .active)
+        job = try fields.decodeIfPresent(String.self, forKey: .job)
+    }
+}
+
+enum RepetierError: LocalizedError {
+    case apiKey, wrongServer, queue, invalidResponse, rejected, unreachable, http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .apiKey: return String(localized: "Check your Repetier Server API key.")
+        case .wrongServer: return String(localized: "The host did not identify itself as Repetier Server.")
+        case .queue: return String(localized: "Connect to Repetier Server and choose an available printer queue.")
+        case .invalidResponse: return String(localized: "The host returned an invalid Repetier Server response.")
+        case .rejected: return String(localized: "Repetier Server rejected the request. Check the API key and printer queue.")
+        case .unreachable: return String(localized: "Could not reach Repetier Server. Check its address and network connection.")
+        case .http(let status): return String(localized: "Repetier Server returned HTTP status \(status).")
+        }
+    }
+}
+
+struct RepetierClient {
+    static let kind = "Repetier Server"
+    enum UploadAction { case store, print }
+
+    private struct ServerInfo: Decodable {
+        let software: String?
+        let name: String?
+        let version: String?
+    }
+
+    private struct QueueResponse: Decodable { let data: [RepetierQueue] }
+
+    let endpoint: URL
+    private let apiKey: String
+    private let session: URLSession
+
+    init(address: String, apiKey: String, session: URLSession? = nil) throws {
+        guard let endpoint = PrinterConnection.validatedAddress(address, kind: Self.kind) else {
+            throw ConnectionError.invalidAddress
+        }
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw RepetierError.apiKey }
+        self.endpoint = endpoint
+        self.apiKey = key
+        self.session = session ?? PrinterHostHTTP.session
+    }
+
+    static func validQueueSlug(_ slug: String) -> Bool {
+        !slug.isEmpty && slug.utf8.allSatisfy { byte in
+            (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+        }
+    }
+
+    func queues() async throws -> [RepetierQueue] {
+        try await checkServer()
+        let data = try await send("printer/list")
+        let queues = try decode(QueueResponse.self, data).data.filter { Self.validQueueSlug($0.slug) }
+        guard Set(queues.map(\.slug)).count == queues.count else { throw RepetierError.invalidResponse }
+        return queues
+    }
+
+    func upload(source: URL, queue: String, action: UploadAction) async throws -> String {
+        guard Self.validQueueSlug(queue) else { throw RepetierError.queue }
+        let upload = try prepareUpload(source: source, action: action)
+        defer { try? FileManager.default.removeItem(at: upload.url) }
+        let available = try await queues()
+        guard available.contains(where: { $0.slug == queue }) else { throw RepetierError.queue }
+        // As on desktop, sending a print is a separate operation from storing a model.
+        let command = action == .print ? "job" : "model"
+        _ = try await send("printer/\(command)/\(queue)", upload: upload)
+        return upload.filename
+    }
+
+    func prepareUpload(source: URL, action: UploadAction) throws -> PrinterHostHTTP.UploadBody {
+        var fields = [("a", "upload")]
+        if action == .print { fields += [("name", source.lastPathComponent), ("autostart", "true")] }
+        return try PrinterHostHTTP.prepareUpload(source: source, fileField: "filename", fields: fields)
+    }
+
+    private func checkServer() async throws {
+        let data = try await send("printer/info")
+        let info = try decode(ServerInfo.self, data)
+        // New servers may be rebranded. Older servers use the name to identify themselves.
+        let matches = info.software.map { $0 == "Repetier-Server" }
+            ?? info.name.map { $0.hasPrefix("Repetier") } ?? (info.version != nil)
+        guard matches else { throw RepetierError.wrongServer }
+    }
+
+    private func send(_ path: String, upload: PrinterHostHTTP.UploadBody? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: upload == nil ? 5 : 120)
+        if !apiKey.isEmpty { request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key") }
+        if let upload {
+            request.httpMethod = "POST"
+            request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            if let upload { (data, response) = try await session.upload(for: request, fromFile: upload.url) }
+            else { (data, response) = try await session.data(for: request) }
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw RepetierError.unreachable
+        }
+        guard let http = response as? HTTPURLResponse else { throw RepetierError.invalidResponse }
+        if http.statusCode == 401 || http.statusCode == 403 { throw RepetierError.apiKey }
+        guard (200...299).contains(http.statusCode) else { throw RepetierError.http(http.statusCode) }
+        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           reply["ok"] as? Bool == false || reply["error"].map({ !($0 is NSNull) }) == true {
+            throw RepetierError.rejected
+        }
+        return data
+    }
+
+    private func decode<Value: Decodable>(_ type: Value.Type, _ data: Data) throws -> Value {
+        do { return try JSONDecoder().decode(type, from: data) }
+        catch { throw RepetierError.invalidResponse }
+    }
+}
+
+enum PrinterFileTransferError: LocalizedError {
+    case invalidFile, invalidResponse, unreachable, http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidFile: return String(localized: "Choose a readable, nonempty G-code file with a valid filename.")
+        case .invalidResponse: return String(localized: "The printer returned an invalid file transfer response.")
+        case .unreachable: return String(localized: "The printer request did not complete. Check its status before retrying.")
+        case .http(let status): return String(localized: "The printer request failed with HTTP status \(status).")
+        }
+    }
+}
+
+struct PrinterFileTransfer {
+    enum API { case moonraker, octoPrint }
+
+    private let api: API
+    private let endpoint: URL
+    private let apiKey: String
+    private let session: URLSession
+
+    init(api: API, endpoint: URL, apiKey: String, session: URLSession? = nil) {
+        self.api = api
+        self.endpoint = endpoint
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.session = session ?? PrinterHostHTTP.session
+    }
+
+    func prepareUpload(source: URL, start: Bool) throws -> PrinterHostHTTP.UploadBody {
+        let fields = api == .moonraker ? [("root", "gcodes"), ("print", "false")] : [("print", start ? "true" : "false")]
+        return try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: fields)
+    }
+
+    func send(source: URL, start: Bool) async throws -> String {
+        let upload = try prepareUpload(source: source, start: start)
+        defer { try? FileManager.default.removeItem(at: upload.url) }
+        let uploadPath = api == .moonraker ? "server/files/upload" : "api/files/local"
+        var request = post(uploadPath, timeout: 120)
+        request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        let data = try await perform(request, file: upload.url)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+        if api == .octoPrint {
+            // OctoPrint and PrusaLink can start the exact file in the upload request.
+            // The global /api/job start endpoint may refer to someone else's selection.
+            let files = json?["files"] as? [String: Any]
+            let local = files?["local"] as? [String: Any]
+            return (local?["path"] as? String) ?? (local?["name"] as? String) ?? upload.filename
+        }
+
+        guard let result = json?["result"] as? [String: Any], let item = result["item"] as? [String: Any],
+              let path = item["path"] as? String, Self.validRemotePath(path),
+              item["root"].map({ $0 as? String == "gcodes" }) ?? true else {
+            throw PrinterFileTransferError.invalidResponse
+        }
+        if start {
+            var startRequest = post("printer/print/start", timeout: 15)
+            startRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            startRequest.httpBody = try JSONEncoder().encode(["filename": path])
+            _ = try await perform(startRequest)
+        }
+        return path
+    }
+
+    private static func validRemotePath(_ path: String) -> Bool {
+        !path.isEmpty && path.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\"))) == nil
+            && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    private func post(_ path: String, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        if !apiKey.isEmpty { request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key") }
+        return request
+    }
+
+    private func perform(_ request: URLRequest, file: URL? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        let data: Data
+        let response: URLResponse
+        do {
+            if let file { (data, response) = try await session.upload(for: request, fromFile: file) }
+            else { (data, response) = try await session.data(for: request) }
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PrinterFileTransferError.unreachable
+        }
+        guard let http = response as? HTTPURLResponse else { throw PrinterFileTransferError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw PrinterFileTransferError.http(http.statusCode) }
+        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let error = reply["error"], !(error is NSNull) { throw PrinterFileTransferError.invalidResponse }
+        return data
     }
 }

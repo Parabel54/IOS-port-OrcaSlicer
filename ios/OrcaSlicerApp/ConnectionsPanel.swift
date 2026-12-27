@@ -19,6 +19,7 @@ struct PrinterConnectionsPanel: View {
     let kind: String
     let apiKey: String
     let serialNumber: String?
+    var queueSlug: String? = nil
     let onSelect: (PrinterConnection) -> Void
     @State private var name = ""
     @State private var remotePrinter: PrinterConnection?
@@ -30,7 +31,9 @@ struct PrinterConnectionsPanel: View {
     }
 
     private var printerWebURL: URL? {
-        if kind == DuetClient.kind { return PrinterConnection.validatedAddress(address, kind: kind) }
+        if [DuetClient.kind, RepetierClient.kind].contains(kind) {
+            return PrinterConnection.validatedAddress(address, kind: kind)
+        }
         return PrinterConnection.validatedURL(address)
     }
 
@@ -48,6 +51,7 @@ struct PrinterConnectionsPanel: View {
                         VStack(alignment: .leading) {
                             Text(printer.name)
                             Text("\(printer.kind) · \(printer.connectionAddress)").font(.caption)
+                            if let queue = printer.queueSlug { Text("Printer queue: \(queue)").font(.caption) }
                         }
                     }
                     Spacer()
@@ -62,7 +66,8 @@ struct PrinterConnectionsPanel: View {
             TextField("Printer name", text: $name)
                 .textFieldStyle(.roundedBorder)
             Button("Save current connection") {
-                connections.save(name: name, address: address, kind: kind, apiKey: apiKey, serialNumber: serialNumber)
+                connections.save(name: name, address: address, kind: kind, apiKey: apiKey,
+                                 serialNumber: serialNumber, queueSlug: queueSlug)
             }
             if !connections.message.isEmpty {
                 Text(connections.message).font(.caption)

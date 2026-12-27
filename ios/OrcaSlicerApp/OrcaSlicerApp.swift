@@ -609,6 +609,7 @@ struct OrcaRootView: View {
         case octoprint = "OctoPrint"
         case prusalink = "PrusaLink"
         case duet = "Duet"
+        case repetier = "Repetier Server"
         case flashforge = "Flashforge"
         case flashforgeTCP = "Flashforge TCP"
         var id: String { rawValue }
@@ -619,6 +620,7 @@ struct OrcaRootView: View {
             case .octoprint: return "OctoPrint host"
             case .prusalink: return "PrusaLink host"
             case .duet: return "Duet / RepRapFirmware host"
+            case .repetier: return "Repetier Server host"
             case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
             case .flashforgeTCP: return "Flashforge legacy TCP host (port 8899)"
             }
@@ -630,6 +632,7 @@ struct OrcaRootView: View {
             case .octoprint: return "http://octopi.local"
             case .prusalink: return "http://prusa.local"
             case .duet: return "duet.local"
+            case .repetier: return "http://repetier.local:3344"
             case .flashforge: return "http://192.168.1.100:8898"
             case .flashforgeTCP: return "tcp://printer.local:8899"
             }
@@ -638,6 +641,7 @@ struct OrcaRootView: View {
         var credentialLabel: LocalizedStringKey {
             switch self {
             case .duet: return "Duet password (optional)"
+            case .repetier: return "Repetier Server API key"
             case .flashforge: return "Flashforge LAN access code"
             default: return "API key (optional)"
             }
@@ -652,7 +656,10 @@ struct OrcaRootView: View {
     @State private var flashforgeUploadedJob: FlashforgeUploadedJob?
     @State private var flashforgeTCPUploadedJob: FlashforgeTCPUploadedJob?
     @State private var duetUploadedJob: DuetUploadedJob?
-    @State private var confirmDuetStart = false
+    @State private var repetierQueues: [RepetierQueue] = []
+    @State private var repetierQueueSlug = ""
+    @State private var repetierPrintRequest: RepetierPrintRequest?
+    @State private var confirmHostStart = false
     @State private var flashforgeUseStation = false
     @State private var flashforgeLeveling = true
     @State private var flashforgeToolSlots = [1, 2, 3, 4]
@@ -677,6 +684,12 @@ struct OrcaRootView: View {
     @State private var isDiscovering = false
     @State private var discoveryBrowsers: [NWBrowser] = []
     @State private var discoveryStatus = ""
+
+    private struct RepetierPrintRequest {
+        let source: URL
+        let endpoint: URL
+        let queue: RepetierQueue
+    }
 
     struct DiscoveredPrinter: Identifiable, Hashable {
         let id: String
@@ -721,7 +734,8 @@ struct OrcaRootView: View {
 
                 PrinterConnectionsPanel(account: cloudAccount, engine: engine, connections: connections, address: printerHost,
                                         kind: hostType.rawValue, apiKey: hostType == .flashforgeTCP ? "" : octoApiKey,
-                                        serialNumber: hostType == .flashforge ? flashforgeSerial : nil) { printer in
+                                        serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
+                                        queueSlug: hostType == .repetier ? repetierQueueSlug : nil) { printer in
                     selectPrinterConnection(printer)
                 }
                 .disabled(isConnecting || isJobBusy)
@@ -874,6 +888,7 @@ struct OrcaRootView: View {
                 }
 
                 if hostType == .flashforge { flashforgeConnectionOptions }
+                if hostType == .repetier { repetierQueueOptions }
                 if hostType == .flashforgeTCP {
                     Text("Use this for Flashforge firmware with the desktop TCP protocol enabled. Upload and Start print are separate actions. For AD5X material mapping, live temperatures and Cancel, use Flashforge with its LAN access code. TCP can also use your saved Tailscale or WireGuard route.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -904,11 +919,11 @@ struct OrcaRootView: View {
                             .fontWeight(.bold)
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
-                            .background(engine.gcodeURL != nil ? OrcaTheme.elevated : OrcaTheme.elevated.opacity(0.5))
-                            .foregroundStyle(engine.gcodeURL != nil ? OrcaTheme.accent : OrcaTheme.muted)
+                            .background(canUploadGCode ? OrcaTheme.elevated : OrcaTheme.elevated.opacity(0.5))
+                            .foregroundStyle(canUploadGCode ? OrcaTheme.accent : OrcaTheme.muted)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .disabled(engine.gcodeURL == nil || isConnecting || isJobBusy)
+                    .disabled(!canUploadGCode || isConnecting || isJobBusy)
                     .buttonStyle(.plain)
                 }
 
@@ -956,10 +971,14 @@ struct OrcaRootView: View {
                         }
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
-                        .confirmationDialog("Start this print on Duet?", isPresented: $confirmDuetStart, titleVisibility: .visible) {
-                            Button("Start print") { Task { await startDuetJob(.print) } }
+                        .confirmationDialog("Start this print?", isPresented: $confirmHostStart, titleVisibility: .visible) {
+                            Button("Start print") { Task { await startConfirmedHostPrint() } }
                         } message: {
-                            if let job = duetUploadedJob { Text("Print \(job.filename) on \(job.endpoint.absoluteString)?") }
+                            if let request = repetierPrintRequest {
+                                Text("Send \(request.source.lastPathComponent) to \(request.queue.displayLabel) on \(request.endpoint.absoluteString)?")
+                            } else if let job = duetUploadedJob {
+                                Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
+                            }
                         }
 
                         Button {
@@ -973,7 +992,7 @@ struct OrcaRootView: View {
                                 .foregroundStyle(OrcaTheme.danger)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .disabled(isJobBusy || isConnecting || hostType == .flashforgeTCP || hostType == .duet)
+                        .disabled(isJobBusy || isConnecting || hostType == .flashforgeTCP || hostType == .duet || hostType == .repetier)
                         .buttonStyle(.plain)
 
                         Button {
@@ -1059,6 +1078,7 @@ struct OrcaRootView: View {
     }
 
     private var canStartPrint: Bool {
+        if hostType == .repetier { return canUploadGCode }
         if hostType == .duet {
             return duetUploadedJob != nil && engine.gcodeURL == duetUploadedJob?.source
                 && PrinterConnection.validatedAddress(printerHost, kind: DuetClient.kind) == duetUploadedJob?.endpoint
@@ -1070,7 +1090,11 @@ struct OrcaRootView: View {
         if hostType == .flashforge {
             return flashforgeUploadedJob != nil && engine.gcodeURL == flashforgeUploadedJob?.source
         }
-        return lastUploadedFilename != nil || engine.gcodeURL != nil
+        return engine.gcodeURL != nil
+    }
+
+    private var canUploadGCode: Bool {
+        engine.gcodeURL != nil && (hostType != .repetier || selectedRepetierQueue != nil)
     }
 
     private func tempField(_ title: String, text: Binding<String>, apply: @escaping () -> Void) -> some View {
@@ -1102,7 +1126,10 @@ struct OrcaRootView: View {
         flashforgeUploadedJob = nil
         flashforgeTCPUploadedJob = nil
         duetUploadedJob = nil
-        confirmDuetStart = false
+        repetierQueues = []
+        repetierQueueSlug = ""
+        repetierPrintRequest = nil
+        confirmHostStart = false
         flashforgeStatus = nil
         jobState = ""
         jobMessage = ""
@@ -1124,6 +1151,7 @@ struct OrcaRootView: View {
             printerHost = printer.connectionAddress
             octoApiKey = key
             flashforgeSerial = printer.serialNumber ?? ""
+            repetierQueueSlug = printer.queueSlug ?? ""
             printerStatus = "Selected \(printer.name)"
         } catch { connections.message = error.localizedDescription }
     }
@@ -1139,6 +1167,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await connectMoonraker()
         case .duet: await refreshDuetStatus()
+        case .repetier: await refreshRepetierQueues()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint, .prusalink: await connectOctoPrint() // PrusaLink speaks OctoPrint-compatible API
@@ -1148,22 +1177,26 @@ struct OrcaRootView: View {
     private func uploadGCodeToHost() async {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
-        case .moonraker: await uploadGCodeToMoonraker()
+        case .moonraker, .octoprint, .prusalink: await transferFileHostGCode(start: false)
         case .duet: await uploadGCodeToDuet()
+        case .repetier: await sendRepetierGCode(.store)
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
-        case .octoprint, .prusalink: await uploadGCodeToOctoPrint()
         }
     }
 
     private func startHostPrint() async {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
-        case .moonraker: await startMoonrakerPrint()
-        case .duet: confirmDuetStart = canStartPrint
+        case .moonraker, .octoprint, .prusalink: await transferFileHostGCode(start: true)
+        case .duet: confirmHostStart = canStartPrint
+        case .repetier:
+            guard let source = engine.gcodeURL, let queue = selectedRepetierQueue,
+                  let endpoint = PrinterConnection.validatedAddress(printerHost, kind: RepetierClient.kind) else { return }
+            repetierPrintRequest = RepetierPrintRequest(source: source, endpoint: endpoint, queue: queue)
+            confirmHostStart = true
         case .flashforge: await startFlashforgePrint()
         case .flashforgeTCP: await startFlashforgeTCPPrint()
-        case .octoprint, .prusalink: await startOctoPrint()
         }
     }
 
@@ -1172,7 +1205,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet: return
+        case .flashforgeTCP, .duet, .repetier: return
         case .octoprint, .prusalink: await cancelOctoPrint()
         }
     }
@@ -1182,6 +1215,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await refreshMoonrakerJobStatus()
         case .duet: await refreshDuetStatus()
+        case .repetier: await refreshRepetierQueues()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint, .prusalink: await refreshOctoPrintJobStatus()
@@ -1429,11 +1463,129 @@ struct OrcaRootView: View {
         } catch { printerStatus = error.localizedDescription }
     }
 
+    private var selectedRepetierQueue: RepetierQueue? {
+        repetierQueues.first { $0.slug == repetierQueueSlug }
+    }
+
+    private var repetierQueueOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if repetierQueues.isEmpty {
+                Text("Connect to list Repetier Server printer queues.").font(.caption)
+            } else {
+                Picker("Printer queue", selection: Binding(get: { repetierQueueSlug }, set: { slug in
+                    repetierQueueSlug = slug
+                    lastUploadedFilename = nil
+                    repetierPrintRequest = nil
+                    confirmHostStart = false
+                })) {
+                    Text("Choose a printer queue").tag("")
+                    ForEach(repetierQueues) { queue in Text(queue.displayLabel).tag(queue.slug) }
+                }
+                .pickerStyle(.menu)
+                .disabled(isConnecting || isJobBusy)
+                if let queue = selectedRepetierQueue {
+                    if queue.active == false { Text("Queue inactive").font(.caption) }
+                    else if let online = queue.online { Text(online ? "Printer online" : "Printer offline").font(.caption) }
+                    if let job = queue.job, !job.isEmpty, job.lowercased() != "none" {
+                        Text("Current job: \(job)").font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshRepetierQueues() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try RepetierClient(address: printerHost, apiKey: octoApiKey)
+            let queues = try await client.queues()
+            try Task.checkCancellation()
+            repetierQueues = queues
+            if !repetierQueueSlug.isEmpty && selectedRepetierQueue == nil {
+                repetierQueueSlug = ""
+                lastUploadedFilename = nil
+                printerStatus = String(localized: "The saved Repetier Server printer queue is unavailable.")
+            } else if queues.isEmpty {
+                printerStatus = String(localized: "Repetier Server has no printer queues.")
+            } else {
+                if repetierQueueSlug.isEmpty && queues.count == 1 { repetierQueueSlug = queues[0].slug }
+                printerStatus = String(localized: "Connected to Repetier Server")
+            }
+        } catch {
+            repetierQueues = []
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func startConfirmedHostPrint() async {
+        if hostType == .duet {
+            await startDuetJob(.print)
+        } else if hostType == .repetier, let request = repetierPrintRequest {
+            repetierPrintRequest = nil
+            await sendRepetierGCode(.print, confirmed: request)
+        }
+    }
+
+    private func sendRepetierGCode(_ action: RepetierClient.UploadAction, confirmed: RepetierPrintRequest? = nil) async {
+        guard hostType == .repetier, !isConnecting, !isJobBusy,
+              let source = engine.gcodeURL, let queue = selectedRepetierQueue else { return }
+        isJobBusy = true
+        defer { isJobBusy = false }
+        do {
+            let client = try RepetierClient(address: printerHost, apiKey: octoApiKey)
+            if action == .print {
+                guard confirmed?.source == source, confirmed?.queue.slug == queue.slug, confirmed?.endpoint == client.endpoint else { return }
+            }
+            let filename = try await client.upload(source: source, queue: queue.slug, action: action)
+            try Task.checkCancellation()
+            if action == .store {
+                lastUploadedFilename = filename
+                printerStatus = String(localized: "Uploaded \(filename) to \(queue.displayName)")
+            } else {
+                lastUploadedFilename = nil
+                printerStatus = String(localized: "Print start requested on \(queue.displayName)")
+            }
+            engine.recordHostJob(host: client.endpoint.absoluteString, file: filename, hostType: RepetierClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
     private func printerHeaders(for req: inout URLRequest) {
         let key = octoApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty {
             req.setValue(key, forHTTPHeaderField: "X-Api-Key")
         }
+    }
+
+    private func transferFileHostGCode(start: Bool) async {
+        guard let source = engine.gcodeURL else {
+            printerStatus = String(localized: "Slice first to produce G-code")
+            return
+        }
+        guard let endpoint = printerBaseURL() else {
+            printerStatus = ConnectionError.invalidAddress.localizedDescription
+            return
+        }
+        isJobBusy = true
+        lastUploadedFilename = nil
+        defer { isJobBusy = false }
+        do {
+            let api: PrinterFileTransfer.API = hostType == .moonraker ? .moonraker : .octoPrint
+            let client = PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: octoApiKey)
+            let filename = try await client.send(source: source, start: start)
+            try Task.checkCancellation()
+            engine.recordHostJob(host: endpoint.absoluteString, file: filename, hostType: hostType.rawValue)
+            if start {
+                jobState = String(localized: "Print start requested")
+                jobProgress = 0
+                jobMessage = filename
+                printerStatus = String(localized: "Print start requested for \(filename)")
+                startJobStatusPolling()
+            } else {
+                lastUploadedFilename = filename
+                printerStatus = String(localized: "Uploaded \(filename)")
+            }
+        } catch { printerStatus = error.localizedDescription }
     }
 
     private func connectMoonraker() async {
@@ -1519,116 +1671,6 @@ struct OrcaRootView: View {
                 await refreshLiveTemps()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
-        }
-    }
-
-    private func uploadGCodeToMoonraker() async {
-        guard let gcode = engine.gcodeURL else {
-            printerStatus = "Slice first to produce G-code"
-            return
-        }
-        guard let base = moonrakerBaseURL() else {
-            printerStatus = "Invalid host URL"
-            return
-        }
-        isConnecting = true
-        defer { isConnecting = false }
-        // Moonraker multipart upload: POST /server/files/upload
-        let uploadURL = base.appendingPathComponent("server/files/upload")
-        let boundary = "OrcaBoundary\(UUID().uuidString)"
-        var req = URLRequest(url: uploadURL)
-        printerHeaders(for: &req)
-        req.httpMethod = "POST"
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 60
-        guard let fileData = try? Data(contentsOf: gcode) else {
-            printerStatus = "Could not read G-code file"
-            return
-        }
-        var body = Data()
-        let filename = gcode.lastPathComponent
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        body.append(fileData)
-        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"root\"\r\n\r\n".data(using: .utf8)!)
-        body.append("gcodes\r\n".data(using: .utf8)!)
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-        req.httpBody = body
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard !Task.isCancelled else { return }
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...299).contains(code) {
-                // Prefer path returned by Moonraker; fall back to filename in gcodes/
-                var remoteName = filename
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let result = json["result"] as? [String: Any],
-                   let item = result["item"] as? [String: Any],
-                   let path = item["path"] as? String, !path.isEmpty {
-                    remoteName = path
-                }
-                lastUploadedFilename = remoteName
-                printerStatus = "Uploaded \(remoteName)"
-                jobMessage = "Upload OK — Start print when ready"
-                engine.recordHostJob(host: self.printerHost, file: remoteName, hostType: "Moonraker")
-            } else {
-                printerStatus = "Upload failed HTTP \(code)"
-            }
-        } catch {
-            printerStatus = "Upload error: \(error.localizedDescription)"
-        }
-    }
-
-    /// POST /printer/print/start?filename=
-    private func startMoonrakerPrint() async {
-        guard let base = moonrakerBaseURL() else {
-            printerStatus = "Invalid host URL"
-            return
-        }
-        var filename = lastUploadedFilename
-        if filename == nil, let gcode = engine.gcodeURL {
-            // Auto-upload then start
-            await uploadGCodeToMoonraker()
-            filename = lastUploadedFilename ?? gcode.lastPathComponent
-        }
-        guard let filename, !filename.isEmpty else {
-            printerStatus = "Upload G-code first"
-            return
-        }
-        isJobBusy = true
-        defer { isJobBusy = false }
-        var comps = URLComponents(
-            url: base.appendingPathComponent("printer/print/start"),
-            resolvingAgainstBaseURL: false
-        )
-        comps?.queryItems = [URLQueryItem(name: "filename", value: filename)]
-        guard let url = comps?.url else {
-            printerStatus = "Bad start URL"
-            return
-        }
-        var req = URLRequest(url: url)
-        printerHeaders(for: &req)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 15
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard !Task.isCancelled else { return }
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...299).contains(code) {
-                jobState = "printing"
-                jobProgress = 0
-                jobMessage = "Started \(filename)"
-                printerStatus = "Print started · \(filename)"
-                startJobStatusPolling()
-            } else {
-                let errBody = String(data: data, encoding: .utf8) ?? ""
-                printerStatus = "Start failed HTTP \(code)"
-                jobMessage = errBody.isEmpty ? "HTTP \(code)" : String(errBody.prefix(160))
-            }
-        } catch {
-            printerStatus = "Start error: \(error.localizedDescription)"
         }
     }
 
@@ -1788,7 +1830,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet: return
+        case .flashforgeTCP, .duet, .repetier: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll
@@ -1984,114 +2026,6 @@ struct OrcaRootView: View {
     }
 
     // MARK: OctoPrint REST
-
-    /// POST /api/files/local multipart upload
-    private func uploadGCodeToOctoPrint() async {
-        guard let gcode = engine.gcodeURL else {
-            printerStatus = "Slice first to produce G-code"
-            return
-        }
-        guard let base = printerBaseURL() else {
-            printerStatus = "Invalid host URL"
-            return
-        }
-        isConnecting = true
-        defer { isConnecting = false }
-        let uploadURL = base.appendingPathComponent("api/files/local")
-        let boundary = "OrcaBoundary\(UUID().uuidString)"
-        var req = URLRequest(url: uploadURL)
-        req.httpMethod = "POST"
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        printerHeaders(for: &req)
-        req.timeoutInterval = 90
-        guard let fileData = try? Data(contentsOf: gcode) else {
-            printerStatus = "Could not read G-code file"
-            return
-        }
-        let filename = gcode.lastPathComponent
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append(
-            "Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n"
-                .data(using: .utf8)!
-        )
-        body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        body.append(fileData)
-        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"select\"\r\n\r\n".data(using: .utf8)!)
-        body.append("true\r\n".data(using: .utf8)!)
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-        req.httpBody = body
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard !Task.isCancelled else { return }
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...299).contains(code) {
-                var remoteName = filename
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let files = json["files"] as? [String: Any],
-                   let local = files["local"] as? [String: Any],
-                   let name = local["name"] as? String {
-                    remoteName = name
-                }
-                lastUploadedFilename = remoteName
-                printerStatus = "OctoPrint uploaded \(remoteName)"
-                jobMessage = "Upload OK — Start print when ready"
-                engine.recordHostJob(
-                    host: self.printerHost,
-                    file: remoteName,
-                    hostType: hostType.rawValue
-                )
-            } else if code == 403 {
-                printerStatus = "Upload 403 — check API key"
-            } else {
-                printerStatus = "OctoPrint upload HTTP \(code)"
-            }
-        } catch {
-            printerStatus = "Upload error: \(error.localizedDescription)"
-        }
-    }
-
-    /// POST /api/job { "command": "start" } — file must be selected
-    private func startOctoPrint() async {
-        guard let base = printerBaseURL() else {
-            printerStatus = "Invalid host URL"
-            return
-        }
-        if lastUploadedFilename == nil, engine.gcodeURL != nil {
-            await uploadGCodeToOctoPrint()
-        }
-        guard lastUploadedFilename != nil || engine.gcodeURL != nil else {
-            printerStatus = "Upload G-code first"
-            return
-        }
-        isJobBusy = true
-        defer { isJobBusy = false }
-        var req = URLRequest(url: base.appendingPathComponent("api/job"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        printerHeaders(for: &req)
-        req.timeoutInterval = 15
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["command": "start"])
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard !Task.isCancelled else { return }
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...299).contains(code) {
-                jobState = "Printing"
-                jobProgress = 0
-                jobMessage = lastUploadedFilename ?? "job"
-                printerStatus = "OctoPrint print started"
-                startJobStatusPolling()
-            } else {
-                let errBody = String(data: data, encoding: .utf8) ?? ""
-                printerStatus = "Start failed HTTP \(code)"
-                jobMessage = errBody.isEmpty ? "HTTP \(code)" : String(errBody.prefix(160))
-            }
-        } catch {
-            printerStatus = "Start error: \(error.localizedDescription)"
-        }
-    }
 
     /// POST /api/job { "command": "cancel" }
     private func cancelOctoPrint() async {
