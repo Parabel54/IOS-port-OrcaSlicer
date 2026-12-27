@@ -55,11 +55,22 @@ cp "$ROOT/ios/OrcaSlicerApp/OrcaSlicerLogo.png" "$ROOT"/ios/OrcaSlicerApp/proces
 cp "$ROOT/resources/data/hints.ini" "$APP/"
 printf '%s\n' "$SOURCE_COMMIT" "SDK $SDK_VERSION" "$RUNTIME" "$PHONE" "$DEVICE" "$ARCH" > "$TEST_DIR/simulator-target.txt"
 xcodebuild -version >> "$TEST_DIR/simulator-target.txt"
+# Build one owned object before linking. The batch driver previously invoked
+# clang with 32 missing per-file temporary objects on the Intel simulator.
+target="$ARCH-apple-ios16.0-simulator"
+object="$WORK_DIR/OrcaWorkspaceLayout.o"
 ios_test_run 600 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 \
-  -sdk "$SDK_PATH" -target "$ARCH-apple-ios16.0-simulator" -enable-batch-mode -j 4 \
+  -sdk "$SDK_PATH" -target "$target" -whole-module-optimization -Onone \
+  -module-name OrcaWorkspaceLayout -emit-object \
   -D ORCA_LAYOUT_SMOKE -I "$ROOT/src/ios" -import-objc-header "$ROOT/ios/OrcaSlicerApp/Bridging-Header.h" \
   "$ROOT"/ios/OrcaSlicerApp/*.swift "$ROOT/ios/tests/WorkspaceLayoutSmoke.swift" \
-  -Xlinker -dead_strip_dylibs -o "$APP/OrcaWorkspaceLayout" 2>&1 | tee "$TEST_DIR/build.log"
+  -o "$object" 2>&1 | tee "$TEST_DIR/build.log"
+if [[ ! -s "$object" ]]; then
+  echo "Missing workspace object after Swift compilation" | tee -a "$TEST_DIR/build.log" >&2
+  exit 1
+fi
+ios_test_run 120 xcrun --sdk iphonesimulator swiftc -sdk "$SDK_PATH" -target "$target" \
+  "$object" -Xlinker -dead_strip_dylibs -o "$APP/OrcaWorkspaceLayout" 2>&1 | tee -a "$TEST_DIR/build.log"
 codesign --force --sign - "$APP"
 ios_test_run 120 xcrun simctl install "$DEVICE" "$APP" 2>&1 | tee "$TEST_DIR/install.log"
 APP_DATA="$(ios_test_run 60 xcrun simctl get_app_container "$DEVICE" "$BUNDLE" data)"
