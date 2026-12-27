@@ -107,6 +107,13 @@ ORCA_API int orca_sliced_3mf_read(const char *archive_path, int *plate_ids, int 
  */
 ORCA_API int orca_sliced_3mf_extract(const char *archive_path, int plate_id, const char *output_path);
 
+/** List importable regular model members in a ZIP archive without extracting them.
+ * Returns a thread-local JSON array on success and reports the sliced archive status
+ * codes in status. Member IDs, sizes and checksums must be passed back for extraction. */
+ORCA_API const char *orca_model_zip_members_json(const char *archive_path, int *status);
+ORCA_API int orca_model_zip_extract(const char *archive_path, int member, uint64_t size,
+                                    uint32_t crc, const char *output_path);
+
 /**
  * Request cancellation of the active slice. Safe from another thread or the
  * progress callback. Other session calls must be serialized by the caller;

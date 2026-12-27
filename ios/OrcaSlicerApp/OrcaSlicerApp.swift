@@ -73,6 +73,7 @@ struct OrcaRootView: View {
     @StateObject private var connections = PrinterConnections()
     @StateObject private var cloudAccount = OrcaCloudAccount()
     @State private var documentPicker: DocumentImportRequest?
+    @State private var modelZIPArchive: ModelZIPArchive?
     @State private var pendingDocumentPicker: DocumentImportRequest?
     @State private var didTestImport = false
     @State private var processingDocument = false
@@ -522,6 +523,11 @@ struct OrcaRootView: View {
                     documents.receive(testDocumentFixture, kind: request.kind)
                 }
                 documentPicker = nil
+            })
+        }
+        .sheet(item: $modelZIPArchive) { archive in
+            ModelZIPPicker(archive: archive, onImport: { selected in
+                await importZIPModels(archive, selected: selected)
             })
         }
         .onAppear {
@@ -3166,6 +3172,7 @@ struct OrcaRootView: View {
                 UIAction(title: String(localized: "Recent files…"), image: UIImage(systemName: "clock"),
                          attributes: engine.recentModelPaths.isEmpty ? .disabled : []) { _ in showRecent = true },
                 UIAction(title: "Add model…") { _ in requestDocumentPicker(.model(append: true)) },
+                UIAction(title: String(localized: "Import ZIP Archive…")) { _ in requestDocumentPicker(.modelArchive) },
                 UIAction(title: "Add from model library…") { _ in showModelLibrary = true }
             ])
             var sections = [models]
@@ -5612,7 +5619,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        documentPicker != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {
@@ -5630,6 +5637,43 @@ struct OrcaRootView: View {
         }
     }
 
+    private func importZIPModels(_ archive: ModelZIPArchive, selected: [ModelZIPArchive.Member]) async -> String? {
+        guard !processingDocument, !isSlicing, !engine.sessionBusy, !engine.presetsLoading else {
+            return String(localized: "Finish the current operation before importing models.")
+        }
+        processingDocument = true
+        defer { processingDocument = false }
+        let extracted: [URL]
+        do {
+            extracted = try await Task.detached(priority: .userInitiated) { try archive.extract(selected) }.value
+        } catch { return error.localizedDescription }
+        var importedCount = 0
+        var failures: [String] = []
+        for (url, member) in zip(extracted, selected) {
+            if await engine.loadDocumentModel(url: url, append: true, includeSettings: false) {
+                importedCount += 1
+                engine.rememberRecent(url: url)
+            } else {
+                failures.append(member.path)
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            }
+        }
+        if importedCount == 0 {
+            return String(localized: "No models could be imported. \(engine.lastMessage)")
+        }
+        fitCameraRequest = .init()
+        mainTab = .prepare
+        status = importedCount == 1 ? String(localized: "Imported one model from ZIP.") :
+            String(localized: "Imported \(importedCount) models from ZIP.")
+        syncProcessFieldsFromEngine()
+        if !failures.isEmpty {
+            let names = failures.joined(separator: ", ")
+            documents.errorMessage = String(localized: "Some models could not be imported. \(names)")
+        }
+        modelZIPArchive = nil
+        return nil
+    }
+
     private func importPendingDocuments() {
         guard !processingDocument, !isSlicing, !engine.presetsLoading, !engine.sessionBusy, engine.startupFinished, !editingModalPresented,
               let document = documents.takeNext() else { return }
@@ -5638,6 +5682,14 @@ struct OrcaRootView: View {
             var success = false
             switch document.kind {
             case .automatic: break // Resolved before staging.
+            case .modelArchive:
+                do {
+                    let url = document.url
+                    modelZIPArchive = try await Task.detached(priority: .userInitiated) { try ModelZIPArchive.read(url) }.value
+                } catch { documents.errorMessage = error.localizedDescription }
+                processingDocument = false
+                if modelZIPArchive == nil { importPendingDocuments() }
+                return
             case .toolpath:
                 if DocumentImportStore.isSlicedArchive(document.url) {
                     success = await engine.loadSlicedArchive(url: document.url)
@@ -5703,6 +5755,77 @@ struct OrcaRootView: View {
         }
     }
 
+}
+
+@MainActor
+private struct ModelZIPPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let archive: ModelZIPArchive
+    let onImport: ([ModelZIPArchive.Member]) async -> String?
+    @State private var selection: Set<Int32>
+    @State private var importing = false
+    @State private var issue: String?
+
+    init(archive: ModelZIPArchive, onImport: @escaping ([ModelZIPArchive.Member]) async -> String?) {
+        self.archive = archive
+        self.onImport = onImport
+        _selection = State(initialValue: archive.members.count == 1 ? Set(archive.members.map(\.id)) : [])
+    }
+
+    var body: some View {
+        let members = archive.members.filter { selection.contains($0.id) }
+        let bytes = members.reduce(UInt64(0)) { $0 + $1.size }
+        let overLimit = bytes > ModelZIPArchive.maximumSelectionBytes
+        return NavigationStack {
+            List {
+                Section(archive.source.lastPathComponent) {
+                    ForEach(archive.members) { member in
+                        let selected = selection.contains(member.id)
+                        Button {
+                            if selected { selection.remove(member.id) } else { selection.insert(member.id) }
+                            issue = nil
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(member.path)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(member.size), countStyle: .file))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                if overLimit || issue != nil {
+                    Text(overLimit ? ModelZIPArchive.Failure.limit.localizedDescription : issue ?? "")
+                        .foregroundStyle(.red)
+                }
+            }
+            .disabled(importing)
+            .navigationTitle("Import ZIP Archive")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(importing)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(importing ? "Importing…" : "Import") {
+                        importing = true
+                        Task {
+                            issue = await onImport(members)
+                            importing = false
+                        }
+                    }
+                    .disabled(importing || members.isEmpty || overLimit)
+                    .accessibilityIdentifier("import-selected-zip-models")
+                }
+            }
+        }
+        .interactiveDismissDisabled(importing)
+    }
 }
 
 @MainActor

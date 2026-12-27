@@ -1,8 +1,9 @@
-// Read toolpath-only projects without constructing a model or loading the entire ZIP into RAM.
+// Read sliced projects and model ZIP archives using bounded, streaming ZIP I/O.
 #include "orca_slice_c_api.h"
 
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include <miniz/miniz.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
@@ -48,12 +49,12 @@ std::FILE *open_sliced_3mf_file(const std::filesystem::path &path, bool exclusiv
 #endif
 }
 
-struct Sliced3mfArchive {
+struct MobileZipReader {
     mz_zip_archive zip{};
     std::FILE *file = nullptr;
     bool limit_exceeded = false;
 
-    ~Sliced3mfArchive()
+    ~MobileZipReader()
     {
         if (zip.m_pState)
             mz_zip_reader_end(&zip);
@@ -74,7 +75,7 @@ struct Sliced3mfArchive {
         // Reject oversized allocations and too many entries before that read.
         zip.m_pAlloc_opaque = this;
         zip.m_pRealloc = [](void *opaque, void *address, size_t items, size_t size) -> void * {
-            auto &reader = *static_cast<Sliced3mfArchive *>(opaque);
+            auto &reader = *static_cast<MobileZipReader *>(opaque);
             if (reader.zip.m_total_files > sliced_3mf_max_entries ||
                 (size && items > sliced_3mf_max_directory_bytes / size)) {
                 reader.limit_exceeded = true;
@@ -113,17 +114,15 @@ int sliced_3mf_plate_id(mz_zip_archive &zip, mz_uint index)
     return id;
 }
 
-int sliced_3mf_check_plate(mz_zip_archive &zip, mz_uint index, mz_zip_archive_file_stat &entry)
+int check_zip_member(mz_zip_archive &zip, const mz_zip_archive_file_stat &entry,
+                     std::string_view filename, mz_uint64 max_bytes)
 {
-    if (!mz_zip_reader_file_stat(&zip, index, &entry))
-        return Sliced3mfInvalidArchive;
-
     // Reject explicitly non-regular ZIP members, including Unix symlinks.
     const auto file_type = (entry.m_external_attr >> 16) & 0170000;
     if (entry.m_is_directory || (file_type && file_type != 0100000) ||
         !entry.m_is_supported || !entry.m_uncomp_size || !entry.m_comp_size)
         return Sliced3mfInvalidArchive;
-    if (entry.m_comp_size > sliced_3mf_max_gcode_bytes || entry.m_uncomp_size > sliced_3mf_max_gcode_bytes)
+    if (entry.m_comp_size > max_bytes || entry.m_uncomp_size > max_bytes)
         return Sliced3mfLimitExceeded;
     // Validate the member path and data bounds without imposing a descriptor
     // width. ZIP64 archives can still contain entries with 32-bit descriptors.
@@ -136,18 +135,24 @@ int sliced_3mf_check_plate(mz_zip_archive &zip, mz_uint index, mz_zip_archive_fi
         return Sliced3mfInvalidArchive;
     const size_t name_size = MZ_READ_LE16(header.data() + 26);
     const size_t extra_size = MZ_READ_LE16(header.data() + 28);
-    if (name_size != std::char_traits<char>::length(entry.m_filename) ||
+    if (name_size != filename.size() ||
         header.size() + name_size + extra_size + entry.m_comp_size > zip.m_central_directory_file_ofs - offset)
         return Sliced3mfInvalidArchive;
 
-    std::array<char, sliced_3mf_max_name_size> name;
-    if (name_size > name.size() || mz_zip_read_archive_data(&zip, offset + header.size(), name.data(), name_size) != name_size ||
-        std::string_view(name.data(), name_size) != entry.m_filename)
+    std::string name(name_size, '\0');
+    if (mz_zip_read_archive_data(&zip, offset + header.size(), name.data(), name_size) != name_size || name != filename)
         return Sliced3mfInvalidArchive;
     return 0;
 }
 
-struct Sliced3mfOutput {
+int sliced_3mf_check_plate(mz_zip_archive &zip, mz_uint index, mz_zip_archive_file_stat &entry)
+{
+    if (!mz_zip_reader_file_stat(&zip, index, &entry))
+        return Sliced3mfInvalidArchive;
+    return check_zip_member(zip, entry, entry.m_filename, sliced_3mf_max_gcode_bytes);
+}
+
+struct MobileZipOutput {
     std::filesystem::path path;
     std::FILE *file = nullptr;
     mz_uint64 expected_size;
@@ -155,7 +160,7 @@ struct Sliced3mfOutput {
     mz_ulong crc = MZ_CRC32_INIT;
     int write_error = 0;
 
-    ~Sliced3mfOutput()
+    ~MobileZipOutput()
     {
         if (file)
             std::fclose(file);
@@ -183,7 +188,7 @@ struct Sliced3mfOutput {
 
     static size_t write(void *context, mz_uint64 offset, const void *data, size_t size)
     {
-        auto &output = *static_cast<Sliced3mfOutput *>(context);
+        auto &output = *static_cast<MobileZipOutput *>(context);
         if (offset != output.bytes_written || size > output.expected_size - output.bytes_written)
             return 0;
         if (std::fwrite(data, 1, size, output.file) != size) {
@@ -196,6 +201,114 @@ struct Sliced3mfOutput {
     }
 };
 
+int extract_zip_member(MobileZipReader &reader, mz_uint selected, const mz_zip_archive_file_stat &entry,
+                       const char *output_path)
+{
+    const auto destination = std::filesystem::absolute(std::filesystem::u8path(output_path));
+    if (destination.filename().empty())
+        return Sliced3mfInvalidArgument;
+    std::error_code error;
+    if (std::filesystem::exists(std::filesystem::symlink_status(destination, error)))
+        return Sliced3mfDestinationExists;
+    if (error && error != std::errc::no_such_file_or_directory)
+        return Sliced3mfDestinationError;
+
+    const auto parent = destination.parent_path();
+    const auto space = std::filesystem::space(parent, error);
+    if (error || space.available == std::uintmax_t(-1))
+        return Sliced3mfDestinationError;
+    if (space.available < entry.m_uncomp_size)
+        return Sliced3mfNoSpace;
+
+    MobileZipOutput output{{}, nullptr, entry.m_uncomp_size};
+    if (const int status = output.open(parent); status < 0)
+        return status;
+    if (!mz_zip_reader_extract_to_callback(&reader.zip, selected, MobileZipOutput::write, &output, 0))
+        return output.write_error ? output.write_error : Sliced3mfInvalidArchive;
+    if (output.bytes_written != entry.m_uncomp_size || output.crc != entry.m_crc32)
+        return Sliced3mfInvalidArchive;
+    if (std::fclose(std::exchange(output.file, nullptr)) != 0)
+        return errno == ENOSPC ? Sliced3mfNoSpace : Sliced3mfDestinationError;
+
+    // Linking publishes the completed file atomically and fails if the destination exists.
+    std::filesystem::create_hard_link(output.path, destination, error);
+    if (error == std::errc::file_exists)
+        return Sliced3mfDestinationExists;
+    if (error == std::errc::no_space_on_device)
+        return Sliced3mfNoSpace;
+    return error ? Sliced3mfDestinationError : 0;
+}
+
+constexpr mz_uint64 model_zip_max_archive_bytes = mz_uint64{2} << 30;
+constexpr mz_uint64 model_zip_max_model_bytes = mz_uint64{1} << 30;
+constexpr size_t model_zip_max_name_bytes = 1024;
+
+int open_model_zip(MobileZipReader &reader, const char *path)
+{
+    const auto source = std::filesystem::u8path(path);
+    std::error_code error;
+    const auto size = std::filesystem::file_size(source, error);
+    if (error)
+        return Sliced3mfInvalidArchive;
+    if (size > model_zip_max_archive_bytes)
+        return Sliced3mfLimitExceeded;
+    return reader.open(path);
+}
+
+std::string model_zip_member_name(mz_zip_archive &zip, mz_uint index)
+{
+    const auto size = mz_zip_reader_get_filename(&zip, index, nullptr, 0);
+    if (size < 2 || size > model_zip_max_name_bytes + 1)
+        return {};
+    std::string name(size, '\0');
+    if (mz_zip_reader_get_filename(&zip, index, name.data(), size) != size)
+        return {};
+    name.pop_back();
+    return name;
+}
+
+std::string safe_model_zip_path(std::string name)
+{
+    std::replace(name.begin(), name.end(), '\\', '/');
+    if (std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127 || c == ':'; }))
+        return {};
+    size_t start = 0;
+    for (;;) {
+        const auto end = name.find('/', start);
+        const std::string_view component = std::string_view(name).substr(start,
+            end == std::string::npos ? end : end - start);
+        if (component.empty() || component == "." || component == ".." ||
+            component == "__MACOSX" || component.substr(0, 2) == "._")
+            return {};
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+
+    std::string_view leaf = std::string_view(name).substr(start);
+    const auto dot = leaf.rfind('.');
+    if (dot == std::string_view::npos || dot == 0)
+        return {};
+    std::string lowercase(leaf);
+    for (char &c : lowercase)
+        if (c >= 'A' && c <= 'Z')
+            c = char(c - 'A' + 'a');
+    constexpr std::string_view sliced = ".gcode.3mf";
+    if (lowercase.size() >= sliced.size() &&
+        lowercase.compare(lowercase.size() - sliced.size(), sliced.size(), sliced) == 0)
+        return {};
+
+    // Keep in sync with DocumentImportStore.modelExtensions.
+    constexpr std::array<std::string_view, 17> extensions = {
+        "stl", "obj", "3mf", "amf", "step", "stp", "svg", "drc", "glb",
+        "gltf", "fbx", "usd", "usda", "usdc", "usdz", "abc", "ply"
+    };
+    const auto ext = std::string_view(lowercase).substr(dot + 1);
+    if (ext.empty() || std::find(extensions.begin(), extensions.end(), ext) == extensions.end())
+        return {};
+    return name;
+}
+
 } // namespace
 
 int orca_sliced_3mf_read(const char *archive_path, int *plate_ids, int capacity)
@@ -204,7 +317,7 @@ int orca_sliced_3mf_read(const char *archive_path, int *plate_ids, int capacity)
         return Sliced3mfInvalidArgument;
 
     try {
-        Sliced3mfArchive reader;
+        MobileZipReader reader;
         if (const int status = reader.open(archive_path); status < 0)
             return status;
         std::set<int> ids;
@@ -232,7 +345,7 @@ int orca_sliced_3mf_extract(const char *archive_path, int plate_id, const char *
         return Sliced3mfInvalidArgument;
 
     try {
-        Sliced3mfArchive reader;
+        MobileZipReader reader;
         if (const int status = reader.open(archive_path); status < 0)
             return status;
         const auto count = mz_zip_reader_get_num_files(&reader.zip);
@@ -251,39 +364,81 @@ int orca_sliced_3mf_extract(const char *archive_path, int plate_id, const char *
         if (const int status = sliced_3mf_check_plate(reader.zip, selected, entry); status < 0)
             return status;
 
-        const auto destination = std::filesystem::absolute(std::filesystem::u8path(output_path));
-        if (destination.filename().empty())
-            return Sliced3mfInvalidArgument;
-        std::error_code error;
-        if (std::filesystem::exists(std::filesystem::symlink_status(destination, error)))
-            return Sliced3mfDestinationExists;
-        if (error && error != std::errc::no_such_file_or_directory)
-            return Sliced3mfDestinationError;
+        return extract_zip_member(reader, selected, entry, output_path);
+    } catch (...) {
+        return Sliced3mfDestinationError;
+    }
+}
 
-        const auto parent = destination.parent_path();
-        const auto space = std::filesystem::space(parent, error);
-        if (error || space.available == std::uintmax_t(-1))
-            return Sliced3mfDestinationError;
-        if (space.available < entry.m_uncomp_size)
-            return Sliced3mfNoSpace;
 
-        Sliced3mfOutput output{{}, nullptr, entry.m_uncomp_size};
-        if (const int status = output.open(parent); status < 0)
+const char *orca_model_zip_members_json(const char *archive_path, int *status)
+{
+    static thread_local std::string result;
+    if (!status)
+        return nullptr;
+    *status = Sliced3mfInvalidArgument;
+    if (!archive_path || !*archive_path)
+        return nullptr;
+
+    try {
+        MobileZipReader reader;
+        *status = open_model_zip(reader, archive_path);
+        if (*status < 0)
+            return nullptr;
+        nlohmann::json members = nlohmann::json::array();
+        bool oversized = false;
+        const mz_uint count = mz_zip_reader_get_num_files(&reader.zip);
+        for (mz_uint index = 0; index < count; ++index) {
+            const std::string filename = model_zip_member_name(reader.zip, index);
+            const std::string path = safe_model_zip_path(filename);
+            if (path.empty())
+                continue;
+            mz_zip_archive_file_stat entry{};
+            if (!mz_zip_reader_file_stat(&reader.zip, index, &entry)) {
+                *status = Sliced3mfInvalidArchive;
+                return nullptr;
+            }
+            const int checked = check_zip_member(reader.zip, entry, filename, model_zip_max_model_bytes);
+            if (checked < 0) {
+                oversized |= checked == Sliced3mfLimitExceeded;
+                continue;
+            }
+            members.push_back({{"id", index}, {"path", path}, {"size", entry.m_uncomp_size}, {"crc", entry.m_crc32}});
+        }
+        if (oversized && members.empty()) {
+            *status = Sliced3mfLimitExceeded;
+            return nullptr;
+        }
+        result = members.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        return result.c_str();
+    } catch (...) {
+        *status = Sliced3mfInvalidArchive;
+        return nullptr;
+    }
+}
+
+int orca_model_zip_extract(const char *archive_path, int member, uint64_t size, uint32_t crc, const char *output_path)
+{
+    if (!archive_path || !*archive_path || member < 0 || !output_path || !*output_path)
+        return Sliced3mfInvalidArgument;
+    try {
+        MobileZipReader reader;
+        if (const int status = open_model_zip(reader, archive_path); status < 0)
             return status;
-        if (!mz_zip_reader_extract_to_callback(&reader.zip, selected, Sliced3mfOutput::write, &output, 0))
-            return output.write_error ? output.write_error : Sliced3mfInvalidArchive;
-        if (output.bytes_written != entry.m_uncomp_size || output.crc != entry.m_crc32)
+        const auto index = static_cast<mz_uint>(member);
+        if (index >= mz_zip_reader_get_num_files(&reader.zip))
+            return Sliced3mfMissingPlate;
+        const std::string filename = model_zip_member_name(reader.zip, index);
+        if (safe_model_zip_path(filename).empty())
+            return Sliced3mfMissingPlate;
+        mz_zip_archive_file_stat entry{};
+        if (!mz_zip_reader_file_stat(&reader.zip, index, &entry))
             return Sliced3mfInvalidArchive;
-        if (std::fclose(std::exchange(output.file, nullptr)) != 0)
-            return errno == ENOSPC ? Sliced3mfNoSpace : Sliced3mfDestinationError;
-
-        // Linking publishes the completed file atomically and fails if the destination exists.
-        std::filesystem::create_hard_link(output.path, destination, error);
-        if (error == std::errc::file_exists)
-            return Sliced3mfDestinationExists;
-        if (error == std::errc::no_space_on_device)
-            return Sliced3mfNoSpace;
-        return error ? Sliced3mfDestinationError : 0;
+        if (entry.m_uncomp_size != size || entry.m_crc32 != crc)
+            return Sliced3mfInvalidArchive;
+        if (const int status = check_zip_member(reader.zip, entry, filename, model_zip_max_model_bytes); status < 0)
+            return status;
+        return extract_zip_member(reader, index, entry, output_path);
     } catch (...) {
         return Sliced3mfDestinationError;
     }

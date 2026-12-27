@@ -5,6 +5,7 @@ enum DocumentImportKind {
     case automatic
     case toolpath
     case model(append: Bool)
+    case modelArchive
     case settings(preset: Int?)
 }
 
@@ -55,7 +56,7 @@ struct DocumentImportStore {
 
     /// File-provider URLs may be placeholders or security-scoped. Coordinate the
     /// actual read while access is held, and never overwrite the source by name.
-    func copy(_ source: URL) throws -> URL {
+    func copy(_ source: URL, maximumBytes: Int? = nil) throws -> URL {
         guard source.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         if owns(source), FileManager.default.fileExists(atPath: source.path) { return source }
         let accessed = source.startAccessingSecurityScopedResource()
@@ -71,6 +72,14 @@ struct DocumentImportStore {
             result = Result {
                 guard try readable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw CocoaError(.fileReadUnsupportedScheme)
+                }
+                if let maximumBytes {
+                    let size = try readable.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard let size, size <= maximumBytes else { throw ModelZIPArchive.Failure.limit }
+                    let volume = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+                    if let capacity = volume.volumeAvailableCapacity, capacity < size {
+                        throw CocoaError(.fileWriteOutOfSpace)
+                    }
                 }
                 try FileManager.default.copyItem(at: readable, to: destination)
             }
@@ -101,6 +110,16 @@ final class DocumentInbox: ObservableObject {
             }
             do {
                 let extensionName = url.pathExtension.lowercased()
+                let isModelArchive: Bool
+                if case .modelArchive = kind {
+                    guard extensionName == "zip" else {
+                        errorMessage = String(localized: "Choose a ZIP archive containing models.")
+                        return
+                    }
+                    isModelArchive = true
+                } else {
+                    isModelArchive = false
+                }
                 let isSettings = DocumentImportStore.settingsExtensions.contains(extensionName)
                 let isToolpath = DocumentImportStore.toolpathExtensions.contains(extensionName) || DocumentImportStore.isSlicedArchive(url)
                 guard DocumentImportStore.modelExtensions.contains(extensionName) || isSettings ||
@@ -121,6 +140,9 @@ final class DocumentInbox: ObservableObject {
                 default: resolved = kind
                 }
                 let local = try await Task.detached(priority: .userInitiated) {
+                    if isModelArchive {
+                        return try DocumentImportStore.temporary.copy(url, maximumBytes: ModelZIPArchive.maximumArchiveBytes)
+                    }
                     if RecentProjectFiles.shared.reachable(url) { return url }
                     return try DocumentImportStore.models.copy(url)
                 }.value
@@ -182,5 +204,115 @@ struct RecentProjectFiles {
         let base = root.resolvingSymlinksInPath().standardizedFileURL
         return item.resolvingSymlinksInPath().standardizedFileURL.path == base.appendingPathComponent(key).path &&
             (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+}
+
+final class ModelZIPArchive: Identifiable, Sendable {
+    struct Member: Identifiable, Decodable, Sendable {
+        let id: Int32
+        let path: String
+        let size: UInt64
+        let crc: UInt32
+
+        var filename: String { String(path.split(separator: "/").last ?? "") }
+    }
+
+    enum Failure: LocalizedError {
+        case invalid, noModels, limit, noSpace, write, unavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return String(localized: "Cannot read the ZIP archive or the selected model is damaged.")
+            case .noModels: return String(localized: "This ZIP archive contains no supported model files.")
+            case .limit: return String(localized: "ZIP archives can be up to 2 GiB, and selected models can total up to 1 GiB.")
+            case .noSpace: return String(localized: "Free more storage space before importing these models.")
+            case .write: return String(localized: "Cannot save the extracted model.")
+            case .unavailable: return String(localized: "Model ZIP import requires the native engine.")
+            }
+        }
+
+        init(status: Int32) {
+            switch status {
+            case -4: self = .limit
+            case -5: self = .noSpace
+            case -6, -7: self = .write
+            default: self = .invalid
+            }
+        }
+    }
+
+    static let maximumArchiveBytes = 2 * 1024 * 1024 * 1024
+    static let maximumSelectionBytes: UInt64 = 1024 * 1024 * 1024
+    let id = UUID()
+    let source: URL
+    let members: [Member]
+
+    private init(source: URL, members: [Member]) {
+        self.source = source
+        self.members = members
+    }
+
+    deinit { Self.discardStagedArchive(source) }
+
+    private static func discardStagedArchive(_ source: URL) {
+        let folder = source.deletingLastPathComponent()
+        let staging = DocumentImportStore.temporary.directory.standardizedFileURL
+        if folder.deletingLastPathComponent().standardizedFileURL.path == staging.path,
+           UUID(uuidString: folder.lastPathComponent) != nil {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    static func read(_ url: URL) throws -> ModelZIPArchive {
+        do {
+            #if ORCA_LINKED
+            var status: Int32 = 0
+            guard let raw = url.path.withCString({ orca_model_zip_members_json($0, &status) }) else {
+                throw Failure(status: status)
+            }
+            let entries = try JSONDecoder().decode([Member].self, from: Data(String(cString: raw).utf8))
+            guard !entries.isEmpty else { throw Failure.noModels }
+            return ModelZIPArchive(source: url, members: entries)
+            #else
+            throw Failure.unavailable
+            #endif
+        } catch {
+            discardStagedArchive(url)
+            throw error
+        }
+    }
+
+    func extract(_ selected: [Member]) throws -> [URL] {
+        #if ORCA_LINKED
+        guard selected.reduce(UInt64(0), { $0 + $1.size }) <= Self.maximumSelectionBytes else { throw Failure.limit }
+        let files = FileManager.default
+        var directories: [URL] = []
+        do {
+            return try selected.map { member in
+                // ZIP member paths are labels only. Each file has its own
+                // import directory, so identical basenames never collide.
+                let directory = DocumentImportStore.models.directory
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                directories.append(directory)
+                let name = member.filename
+                let ext = (name as NSString).pathExtension
+                let leaf = name.utf8.count <= 240 ? name : "Model \(member.id + 1).\(ext)"
+                let destination = directory.appendingPathComponent(leaf)
+                let status = source.path.withCString { archive in
+                    destination.path.withCString { output in
+                        orca_model_zip_extract(archive, member.id, member.size, member.crc, output)
+                    }
+                }
+                guard status == 0 else { throw Failure(status: status) }
+                return destination
+            }
+        } catch {
+            for directory in directories { try? files.removeItem(at: directory) }
+            throw error
+        }
+        #else
+        throw Failure.unavailable
+        #endif
     }
 }

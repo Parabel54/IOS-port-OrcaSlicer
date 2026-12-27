@@ -101,6 +101,23 @@ struct DocumentImportSmoke {
             try fm.removeItem(at: imported.url.deletingLastPathComponent())
         }
         print("PASS: G-code aliases and sliced 3MF archives route to the read-only preview from Open/Add")
+        let archive = root.appendingPathComponent("models.ZIP")
+        try bytes.write(to: archive)
+        inbox.receive(archive, kind: .modelArchive)
+        for _ in 0..<2000 where inbox.receiving > 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        guard let queued = inbox.takeNext(), case .modelArchive = queued.kind,
+              DocumentImportStore.temporary.owns(queued.url) else {
+            preconditionFailure("Explicit model ZIP did not route to temporary archive staging")
+        }
+        try fm.removeItem(at: queued.url.deletingLastPathComponent())
+        inbox.receive(source, kind: .modelArchive)
+        for _ in 0..<2000 where inbox.receiving > 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        precondition(inbox.pending.isEmpty && !inbox.errorMessage.isEmpty)
+        do {
+            _ = try store.copy(archive, maximumBytes: bytes.count - 1)
+            preconditionFailure("Oversized archive copy accepted")
+        } catch ModelZIPArchive.Failure.limit {}
+        print("PASS: explicit model ZIP routing and staging limits preserve the preset and 3MF routes")
         print("PASS: JSON and Orca/ZIP bundles route to settings even from Open model")
         print("PASS: coordinated document imports, source preservation, same-name isolation, reopen and failure handling")
     }

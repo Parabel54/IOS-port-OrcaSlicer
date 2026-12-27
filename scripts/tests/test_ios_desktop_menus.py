@@ -217,9 +217,11 @@ class DesktopMenusTests(unittest.TestCase):
         self.assertIsNotNone(model_extensions)
         extensions = set(re.findall(r'"([^"]+)"', model_extensions[1]))
         self.assertTrue({'3mf', 'stl', 'step', 'svg', 'obj', 'amf'} <= extensions)
-        self.assertNotIn('zip', extensions, 'Review the model ZIP gap')
+        self.assertNotIn('zip', extensions, 'Generic Open must preserve preset ZIP routing')
         if read is read_tree:
             self.assertIn('engine.recentModelPaths', app)
+            self.assertIn('requestDocumentPicker(.modelArchive)', app)
+            self.assertIn('ModelZIPArchive.read(', app)
             self.assertIn('engine.forgetRecent(', app)
             for command in ('cut', 'copy', 'paste'):
                 self.assertIn(f'editModelClipboard(.{command},', app)
