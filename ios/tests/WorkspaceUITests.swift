@@ -118,10 +118,19 @@ final class WorkspaceUITests: XCTestCase {
     }
 
     @MainActor
-    private func openSlicedPreview(_ app: XCUIApplication) {
+    private func openSlicedPreview(_ app: XCUIApplication, replacingProject: Bool = false) {
         let cancel = app.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 180), "System document picker must present")
         cancel.tap()
+        if replacingProject {
+            let replace = app.buttons["replace-open-model"]
+            XCTAssertTrue(replace.waitForExistence(timeout: 30))
+            XCTAssertTrue(app.buttons["save-and-open-model"].exists)
+            attachScreenshot("open-project-review")
+            replace.tap()
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !replace.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 30), .completed)
+        }
         let slice = app.buttons["slice-plate"]
         let imported = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             slice.exists && slice.isEnabled && slice.isHittable
@@ -238,7 +247,7 @@ final class WorkspaceUITests: XCTestCase {
         files.tap()
         XCTAssertTrue(app.buttons["Open model…"].waitForExistence(timeout: 10))
         app.buttons["Open model…"].tap()
-        openSlicedPreview(app)
+        openSlicedPreview(app, replacingProject: true)
         app.buttons["Preview controls"].tap()
         XCTAssertTrue(app.buttons["Hide preview controls"].waitForExistence(timeout: 10))
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

@@ -19,6 +19,27 @@ struct DocumentImportSmoke {
         precondition(original == bytes && imported == bytes)
         let same = try store.copy(first)
         precondition(same == first) // Reopening staged files must not delete the source.
+        let project = ImportedDocument(url: source, kind: .model(append: false))
+        let mesh = ImportedDocument(url: root.appendingPathComponent("gear.stl"), kind: .model(append: false))
+        let append = ImportedDocument(url: source, kind: .model(append: true))
+        let toolpath = ImportedDocument(url: source, kind: .toolpath)
+        precondition(project.replacementScope(activeHasModel: false, projectHasModels: true, canUndoOrRedo: false) == .project)
+        precondition(mesh.replacementScope(activeHasModel: false, projectHasModels: true, canUndoOrRedo: false) == nil)
+        precondition(mesh.replacementScope(activeHasModel: false, projectHasModels: false, canUndoOrRedo: true) == .plate)
+        for nonReplacing in [append, toolpath] {
+            precondition(nonReplacing.replacementScope(activeHasModel: true, projectHasModels: true, canUndoOrRedo: true) == nil)
+        }
+        let metadata = """
+            {"active":1,"plates":[{"name":"","occupied":false},{"name":"First","occupied":true},
+                                  {"name":"../Third","occupied":true}]}
+            """
+        let layout = try JSONDecoder().decode(OpenedProjectPlates.self, from: Data(metadata.utf8))
+        precondition(layout.snapshot(for: 0, in: root) == nil && layout.snapshot(for: 1, in: root) == nil)
+        precondition(layout.snapshot(for: 2, in: root) == root.appendingPathComponent("2.3mf"))
+        precondition(layout.snapshot(for: 3, in: root) == nil)
+        let empty = metadata.replacingOccurrences(of: "active\":1", with: "active\":0")
+        precondition((try? JSONDecoder().decode(OpenedProjectPlates.self, from: Data(empty.utf8))) == nil)
+        print("PASS: replacement scope, blank slots, resident plate, snapshot paths and invalid manifests")
         let otherFolder = root.appendingPathComponent("other")
         try fm.createDirectory(at: otherFolder, withIntermediateDirectories: true)
         let other = otherFolder.appendingPathComponent("model.3mf")

@@ -22,6 +22,8 @@
 #include "libslic3r/BrimEarsPoint.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/CustomGCode.hpp"
+
+#include <charconv>
 #include "libslic3r/TextureDisplacement.hpp"
 #include "libslic3r_version.h"
 
@@ -1202,6 +1204,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         CurrentObject* m_curr_object{nullptr};
         IdToCurrentObjectMap m_current_objects;
         IndexToPathMap       m_index_paths;
+        std::set<int>        m_ambiguous_object_indices;
         IdToModelObjectMap m_objects;
         //IdToAliasesMap m_objects_aliases;
         InstancesList m_instances;
@@ -1461,6 +1464,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         }
         m_current_objects.clear();
         m_index_paths.clear();
+        m_ambiguous_object_indices.clear();
         m_objects.clear();
         m_instances.clear();
         m_objects_metadata.clear();
@@ -1497,6 +1501,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_curr_object = nullptr;
         m_current_objects.clear();
         m_index_paths.clear();
+        m_ambiguous_object_indices.clear();
         m_objects.clear();
         //m_objects_aliases.clear();
         m_instances.clear();
@@ -2213,7 +2218,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 return false;
             }
             if (current_plate_data) {
-                std::map<int, std::pair<int, int>>::iterator it = current_plate_data->obj_inst_map.find(object.first.second);
+                auto it = current_plate_data->obj_inst_map.find(object.first.second);
                 if (it == current_plate_data->obj_inst_map.end()) {
                     //not in current plate, skip
                     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", could not find object %1% in plate %2%, skip it\n")%object.first.second %plate_id;
@@ -2432,6 +2437,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             plate_data_list[it->first-1]->plate_index = it->second->plate_index-1;
             plate_data_list[it->first-1]->plate_name = it->second->plate_name;
             plate_data_list[it->first-1]->obj_inst_map = it->second->obj_inst_map;
+            plate_data_list[it->first-1]->invalid_instance_membership = it->second->invalid_instance_membership;
             plate_data_list[it->first-1]->gcode_file = (m_load_restore || it->second->gcode_file.empty()) ? it->second->gcode_file : m_backup_path + "/" + it->second->gcode_file;
             plate_data_list[it->first-1]->gcode_prediction = it->second->gcode_prediction;
             plate_data_list[it->first-1]->gcode_weight = it->second->gcode_weight;
@@ -2463,7 +2469,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             it++;
 
             //update the arrange order
-            std::map<int, std::pair<int, int>>::iterator map_it = current_plate_data->obj_inst_map.begin();
+            auto map_it = current_plate_data->obj_inst_map.begin();
             while (map_it != current_plate_data->obj_inst_map.end()) {
                 int obj_index, obj_id = map_it->first, inst_index = map_it->second.first;
                 IndexToPathMap::iterator index_iter = m_index_paths.find(obj_id);
@@ -2473,6 +2479,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     map_it++;
                     continue;
                 }
+                if (m_ambiguous_object_indices.count(obj_id))
+                    current_plate_data->invalid_instance_membership = true;
                 Id temp_id = std::make_pair(index_iter->second, index_iter->first);
                 IdToModelObjectMap::iterator object_item = m_objects.find(temp_id);
                 if (object_item == m_objects.end()) {
@@ -2483,19 +2491,20 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 }
                 obj_index = object_item->second;
 
-                if (obj_index >= m_model->objects.size()) {
+                if (obj_index < 0 || size_t(obj_index) >= m_model->objects.size()) {
                     BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ":" << __LINE__ << boost::format("invalid object id %1%\n")%obj_index;
                     map_it++;
                     continue;
                 }
                 ModelObject* obj =  m_model->objects[obj_index];
-                if (inst_index >= obj->instances.size()) {
+                if (inst_index < 0 || size_t(inst_index) >= obj->instances.size()) {
                     BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ":" << __LINE__ << boost::format("invalid instance id %1%\n")%inst_index;
                     map_it++;
                     continue;
                 }
                 ModelInstance* inst =  obj->instances[inst_index];
-                inst->loaded_id = map_it->second.second;
+                inst->loaded_id = size_t(std::max(0, map_it->second.second));
+                current_plate_data->objects_and_instances.emplace_back(obj_index, inst_index);
                 map_it++;
             }
         }
@@ -3666,7 +3675,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
         //construct the index maps
         for (const IdToCurrentObjectMap::value_type& object : m_current_objects) {
-            m_index_paths.insert({ object.first.second, object.first.first});
+            const auto [existing, inserted] = m_index_paths.emplace(object.first.second, object.first.first);
+            if (!inserted && existing->second != object.first.first)
+                m_ambiguous_object_indices.insert(object.first.second);
         }
 
         if (!m_is_bbl_3mf && !_is_published_3mf()) {
@@ -4540,10 +4551,20 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         }
         else
         {
-            //plater
+            // Plate membership indices must be complete integers. A stray
+            // string must not turn into instance zero.
+            auto parse_index = [&value] {
+                int index = -1;
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, index);
+                return parsed.ec == std::errc{} && parsed.ptr == end ? index : -1;
+            };
             if (key == PLATERID_ATTR)
             {
-                m_curr_plater->plate_index = atoi(value.c_str());
+                const int index = parse_index();
+                if (m_curr_plater->plate_index != -1 || index <= 0)
+                    m_curr_plater->invalid_instance_membership = true;
+                m_curr_plater->plate_index = index;
             }
             else if (key == PLATER_NAME_ATTR) {
                 m_curr_plater->plate_name = xml_unescape(value.c_str());
@@ -4658,15 +4679,21 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
             else if (key == INSTANCEID_ATTR)
             {
-                m_curr_instance.instance_id = atoi(value.c_str());
+                const int index = parse_index();
+                if (m_curr_instance.instance_id != -1 || index < 0)
+                    m_curr_plater->invalid_instance_membership = true;
+                m_curr_instance.instance_id = index;
             }
             else if (key == IDENTIFYID_ATTR)
             {
-                m_curr_instance.identify_id = atoi(value.c_str());
+                m_curr_instance.identify_id = parse_index();
             }
             else if (key == OBJECT_ID_ATTR)
             {
-                m_curr_instance.object_id = atoi(value.c_str());
+                const int index = parse_index();
+                if (m_curr_instance.object_id != -1 || index <= 0)
+                    m_curr_plater->invalid_instance_membership = true;
+                m_curr_instance.object_id = index;
                 /*int obj_id = atoi(value.c_str());
                 m_curr_instance.object_id = -1;
                 IndexToPathMap::iterator index_iter = m_index_paths.find(obj_id);
@@ -4887,7 +4914,13 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             add_error("_handle_end_config_plater: don't find plate created before");
             return false;
         }
-        m_plater_data.emplace(m_curr_plater->plate_index, m_curr_plater);
+        if (!m_parsing_slice_info) {
+            auto [record, inserted] = m_plater_data.emplace(m_curr_plater->plate_index, m_curr_plater);
+            if (!inserted) {
+                record->second->invalid_instance_membership = true;
+                delete m_curr_plater;
+            }
+        }
         m_curr_plater = nullptr;
         return true;
     }
@@ -4913,8 +4946,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         }
         if ((m_curr_instance.object_id == -1) || (m_curr_instance.instance_id == -1))
         {
-            //add_error("invalid object id/instance id");
-            //skip this instance
+            m_curr_plater->invalid_instance_membership = true;
             m_curr_instance.object_id = m_curr_instance.instance_id = -1;
             m_curr_instance.identify_id = 0;
             return true;

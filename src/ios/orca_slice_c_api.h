@@ -33,6 +33,15 @@ ORCA_API void orca_session_destroy(orca_session_t *s);
  * A reader failure leaves the existing plate intact.
  */
 ORCA_API int orca_session_load_model(orca_session_t *s, const char *path);
+/** Open a project, preserving desktop plate membership and placement. Ordinary
+ * files use load_model behavior. Multi-plate projects activate the first occupied
+ * plate and write the remaining occupied plates to a new empty staging directory
+ * as <zero-based index>.3mf. Failure preserves the current session.
+ */
+ORCA_API int orca_session_open_project(orca_session_t *s, const char *path, const char *staging_dir);
+/** JSON with zero-based active index and ordered {name, occupied} plate records,
+ * or NULL after an ordinary import. Session-owned until the next successful load. */
+ORCA_API const char *orca_session_opened_plates_json(orca_session_t *s);
 
 /** Same as load_model with append=1 (keep existing objects). */
 ORCA_API int orca_session_add_model(orca_session_t *s, const char *path);

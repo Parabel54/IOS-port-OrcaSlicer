@@ -303,6 +303,135 @@ static bool test_motion_calibration(const std::string &directory, const char *re
     return true;
 }
 
+static bool replace_project_plate_metadata(const std::filesystem::path &source,
+                                           const std::filesystem::path &output,
+                                           const std::string &metadata)
+{
+    mz_zip_archive reader{}, writer{};
+    if (!mz_zip_reader_init_file(&reader, source.c_str(), 0))
+        return false;
+    if (!mz_zip_writer_init_file(&writer, output.c_str(), 0)) {
+        mz_zip_reader_end(&reader);
+        return false;
+    }
+    bool ok = true;
+    bool replaced = false;
+    for (mz_uint index = 0; ok && index < mz_zip_reader_get_num_files(&reader); ++index) {
+        mz_zip_archive_file_stat file{};
+        if (!mz_zip_reader_file_stat(&reader, index, &file)) {
+            ok = false;
+        } else if (!std::strcmp(file.m_filename, "Metadata/model_settings.config")) {
+            ok = mz_zip_writer_add_mem(&writer, file.m_filename, metadata.data(), metadata.size(), MZ_DEFAULT_COMPRESSION);
+            replaced = ok;
+        } else {
+            ok = mz_zip_writer_add_from_zip_reader(&writer, &reader, index);
+        }
+    }
+    ok = ok && replaced && mz_zip_writer_finalize_archive(&writer);
+    mz_zip_writer_end(&writer);
+    mz_zip_reader_end(&reader);
+    return ok;
+}
+
+static bool test_opened_project_plates(orca_session_t *source, orca_session_t *opened,
+                                      const std::filesystem::path &outputs,
+                                      const std::filesystem::path &archive,
+                                      const std::filesystem::path &original_plate,
+                                      const std::string &archive_metadata)
+{
+    namespace fs = std::filesystem;
+    const auto require = [opened](bool condition, const char *label) {
+        if (!condition)
+            std::fprintf(stderr, "Open multi-plate project %s: %s\n", label, orca_session_last_error(opened));
+        return condition;
+    };
+    const auto metadata = [opened] {
+        const char *value = orca_session_opened_plates_json(opened);
+        return value ? std::string(value) : std::string();
+    };
+    const auto same_center = [](orca_session_t *first, int first_copy, orca_session_t *second, int second_copy) {
+        std::array<float, 3> a{}, b{};
+        if (orca_session_object_instance_center(first, 0, first_copy, a.data()) != 0 ||
+            orca_session_object_instance_center(second, 0, second_copy, b.data()) != 0)
+            return false;
+        return std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) { return std::abs(x - y) < 0.01f; });
+    };
+    const auto setup = [](const fs::path &directory) { return fs::create_directory(directory); };
+    const fs::path staged = outputs / "open-plates";
+    const fs::path later_staged = outputs / "open-later-plates";
+    const fs::path rejected = outputs / "rejected-plates";
+    const std::string saved = original_plate.string();
+    if (!require(setup(staged) && setup(later_staged) && setup(rejected), "create empty staging directories"))
+        return false;
+
+    const std::string empty = R"({"name":"","occupied":false})";
+    const std::string full = R"({"name":"","occupied":true})";
+    if (!require(orca_session_open_project(opened, archive.c_str(), staged.c_str()) == 0 &&
+                 metadata() == "{\"active\":0,\"plates\":[" + full + "," + empty + "," + full + "]}" &&
+                 orca_session_object_count(opened) == 1 &&
+                 orca_session_object_instance_count(opened, 0) == 2 &&
+                 orca_session_object_volume_count(opened, 0) == 3 &&
+                 same_center(source, 0, opened, 0) && same_center(source, 1, opened, 1) &&
+                 !fs::exists(staged / "0.3mf") && !fs::exists(staged / "1.3mf") &&
+                 fs::is_regular_file(staged / "2.3mf"), "keep geometry, both linked copies and the blank plate"))
+        return false;
+
+    const auto leaf_start = archive_metadata.find("<model_instance>");
+    const auto leaf_end = archive_metadata.find("</model_instance>", leaf_start);
+    const auto name = archive_metadata.find(R"(key="plater_name" value="")");
+    if (!require(leaf_start != std::string::npos && leaf_end != std::string::npos && name != std::string::npos,
+                 "generated desktop membership fixture"))
+        return false;
+    const size_t leaf_size = leaf_end + std::strlen("</model_instance>") - leaf_start;
+    const fs::path duplicate = outputs / "duplicate-membership.3mf";
+    const fs::path unassigned = outputs / "unassigned-membership.3mf";
+    const fs::path named = outputs / "named-plate.3mf";
+    auto duplicate_xml = archive_metadata;
+    duplicate_xml.insert(leaf_start, archive_metadata.substr(leaf_start, leaf_size));
+    auto unassigned_xml = archive_metadata;
+    unassigned_xml.erase(leaf_start, leaf_size);
+    auto named_xml = archive_metadata;
+    named_xml.replace(name, std::strlen(R"(key="plater_name" value="")"), "key=\"plater_name\" value=\"Café\"");
+    if (!require(replace_project_plate_metadata(archive, duplicate, duplicate_xml) &&
+                 replace_project_plate_metadata(archive, unassigned, unassigned_xml) &&
+                 replace_project_plate_metadata(archive, named, named_xml), "write named, duplicate and unassigned fixtures"))
+        return false;
+
+    const std::string previous = metadata();
+    for (const auto &invalid : {duplicate, unassigned}) {
+        if (!require(orca_session_open_project(opened, invalid.c_str(), rejected.c_str()) < 0 &&
+                     fs::is_empty(rejected) && metadata() == previous &&
+                     orca_session_object_count(opened) == 1 && orca_session_object_instance_count(opened, 0) == 2 &&
+                     same_center(source, 0, opened, 0), "invalid membership leaves previous model and metadata intact"))
+            return false;
+    }
+    if (!require(orca_session_open_project(opened, named.c_str(), rejected.c_str()) == 0 &&
+                 metadata().find(R"("name":"Café")") != std::string::npos, "preserve UTF-8 plate names"))
+        return false;
+
+    const fs::path late = outputs / "late-active.3mf";
+    const char *plates[] = {nullptr, nullptr, nullptr, saved.c_str()};
+    if (!require(orca_session_export_models(source, ORCA_MODEL_EXPORT_GENERIC_3MF, plates, 4, 2, late.c_str()) == 0 &&
+                 orca_session_open_project(opened, late.c_str(), later_staged.c_str()) == 0 &&
+                 metadata() == "{\"active\":2,\"plates\":[" + empty + "," + empty + "," + full + "," + full + "]}" &&
+                 same_center(source, 0, opened, 0) && same_center(source, 1, opened, 1) &&
+                 fs::is_regular_file(later_staged / "3.3mf"), "activate the first occupied plate and rebase both grid coordinates"))
+        return false;
+    std::array<float, 3> inactive_center{}, expected_center{};
+    if (!require(orca_session_restore_snapshot(opened, (later_staged / "3.3mf").c_str()) == 0 &&
+                 orca_session_object_count(opened) == 1 && orca_session_object_instance_count(opened, 0) == 1 &&
+                 orca_session_object_volume_count(opened, 0) == 3 &&
+                 orca_session_object_instance_center(opened, 0, 0, inactive_center.data()) == 0 &&
+                 orca_session_open_project(opened, original_plate.c_str(), nullptr) == 0 && metadata().empty() &&
+                 orca_session_object_instance_center(opened, 0, 0, expected_center.data()) == 0 &&
+                 std::equal(inactive_center.begin(), inactive_center.end(), expected_center.begin(),
+                            [](float x, float y) { return std::abs(x - y) < 0.01f; }),
+                 "restored inactive snapshot matches its original local placement"))
+        return false;
+    std::puts("PASS: desktop multi-plate membership, named and blank slots, local placements, and atomic rejection");
+    return true;
+}
+
 static bool test_model_exports(const std::string &directory, const char *resources)
 {
     namespace fs = std::filesystem;
@@ -392,6 +521,7 @@ static bool test_model_exports(const std::string &directory, const char *resourc
     };
     const auto geometry = entry("3D/3dmodel.model");
     const auto settings = entry("Metadata/project_settings.config");
+    const auto model_settings = entry("Metadata/model_settings.config");
     mz_zip_reader_end(&archive);
     char original[128]{};
     if (!require(!geometry.empty() && geometry.find("requiredextensions=") == std::string::npos &&
@@ -399,6 +529,9 @@ static bool test_model_exports(const std::string &directory, const char *resourc
                  orca_session_get_option(source.get(), "printhost_apikey", original, sizeof(original)) == 0 &&
                  std::string(original) == "model-export-private-key",
                  "generic core model, scrubbed credentials and preserved editing session"))
+        return false;
+
+    if (!test_opened_project_plates(source.get(), reloaded.get(), outputs, generic, snapshot, model_settings))
         return false;
 
     // Desktop's published format is tag-less and carries only an explicit

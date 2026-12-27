@@ -77,6 +77,9 @@ struct OrcaRootView: View {
     @State private var pendingDocumentPicker: DocumentImportRequest?
     @State private var didTestImport = false
     @State private var processingDocument = false
+    @State private var replacementDocument: ImportedDocument?
+    @State private var reviewingReplacement = false
+    @State private var replacementDecision: ReplacementDecision = .cancel
     @State private var cloudPresetRevision: UUID?
     @State private var settingsDetent: PresentationDetent = .large
     @State private var operationError: String?
@@ -579,6 +582,11 @@ struct OrcaRootView: View {
                 documentPicker = nil
             })
         }
+        .sheet(isPresented: $reviewingReplacement, onDismiss: finishReplacementReview) {
+            if let document = replacementDocument {
+                replacementPanel(document).presentationDetents([.medium, .large])
+            }
+        }
         .sheet(item: $modelZIPArchive) { archive in
             ModelZIPPicker(archive: archive, onImport: { selected in
                 await importZIPModels(archive, selected: selected)
@@ -630,6 +638,12 @@ struct OrcaRootView: View {
             if let job = simplyPrintUploadedJob, job.source != source { invalidateSimplyPrintUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
+        .onChange(of: documents.errorMessage.isEmpty && operationError == nil) { ready in
+            if ready { importPendingDocuments() }
+        }
+        .onChange(of: engine.sessionBusy || engine.sliceRunning) { busy in
+            if !busy { importPendingDocuments(); importCloudPresetsIfReady() }
+        }
         .onChange(of: engine.presetsLoading) { loading in
             if !loading { importPendingDocuments(); importCloudPresetsIfReady() }
         }
@@ -6243,7 +6257,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {
@@ -6298,11 +6312,84 @@ struct OrcaRootView: View {
         return nil
     }
 
+    private enum ReplacementDecision { case saveFirst, replace, cancel }
+
+    private func replacementPanel(_ document: ImportedDocument) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(document.url.lastPathComponent).font(.headline)
+                    if document.replacesProject {
+                        Text("Opening this 3MF replaces all plates and their Undo histories. Save keeps each nonempty plate as a separate 3MF in OrcaSlicer/Projects.")
+                    } else {
+                        Text("This replaces the active plate and its Undo history. Other plates stay in the project.")
+                    }
+                }
+                Section {
+                    if document.replacesProject ? engine.hasModelsToExport : engine.hasModel {
+                        Button(document.replacesProject ? "Save plates and open" : "Save plate and open") {
+                            replacementDecision = .saveFirst
+                            reviewingReplacement = false
+                        }
+                        .accessibilityIdentifier("save-and-open-model")
+                    }
+                    Button("Open without saving", role: .destructive) {
+                        replacementDecision = .replace
+                        reviewingReplacement = false
+                    }
+                    .accessibilityIdentifier("replace-open-model")
+                }
+            }
+            .navigationTitle(document.replacesProject ? "Open project?" : "Replace plate?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { reviewingReplacement = false }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func finishReplacementReview() {
+        let decision = replacementDecision
+        replacementDecision = .cancel
+        let document = replacementDocument
+        replacementDocument = nil
+        guard let document, decision != .cancel else {
+            processingDocument = false
+            importPendingDocuments()
+            importCloudPresetsIfReady()
+            return
+        }
+        importStagedDocument(document, saveFirst: decision == .saveFirst)
+    }
+
     private func importPendingDocuments() {
-        guard !processingDocument, !isSlicing, !engine.presetsLoading, !engine.sessionBusy, engine.startupFinished, !editingModalPresented,
+        guard !processingDocument, !isSlicing, !engine.sliceRunning, operationError == nil, documents.errorMessage.isEmpty,
+              !engine.presetsLoading, !engine.sessionBusy, engine.startupFinished, !editingModalPresented,
               let document = documents.takeNext() else { return }
         processingDocument = true
+        if document.replacementScope(activeHasModel: engine.hasModel, projectHasModels: engine.hasModelsToExport,
+                                     canUndoOrRedo: engine.canUndo || engine.canRedo ||
+                                        (document.replacesProject && engine.hasInactivePlateHistory)) != nil {
+            replacementDocument = document
+            replacementDecision = .cancel
+            reviewingReplacement = true
+            return
+        }
+        importStagedDocument(document, saveFirst: false)
+    }
+
+    private func importStagedDocument(_ document: ImportedDocument, saveFirst: Bool) {
         Task { @MainActor in
+            if saveFirst {
+                guard await engine.saveProject3MF(allPlates: document.replacesProject) != nil else {
+                    operationError = engine.lastMessage
+                    processingDocument = false
+                    return
+                }
+            }
             var success = false
             switch document.kind {
             case .automatic: break // Resolved before staging.

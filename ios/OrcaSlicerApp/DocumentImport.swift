@@ -23,6 +23,46 @@ struct ImportedDocument: Identifiable {
     let url: URL
     let kind: DocumentImportKind
     var additionalModels: [URL] = []
+
+    enum ReplacementScope { case plate, project }
+
+    var replacesProject: Bool {
+        if case .model(append: false) = kind { return url.pathExtension.lowercased() == "3mf" }
+        return false
+    }
+
+    func replacementScope(activeHasModel: Bool, projectHasModels: Bool, canUndoOrRedo: Bool) -> ReplacementScope? {
+        guard case .model(append: false) = kind else { return nil }
+        if replacesProject { return projectHasModels || canUndoOrRedo ? .project : nil }
+        return activeHasModel || canUndoOrRedo ? .plate : nil
+    }
+}
+
+/// The loader supplies placement and names. Only the app chooses snapshot paths.
+/// The active plate is already resident and empty plate slots have no model file.
+struct OpenedProjectPlates: Decodable, Sendable {
+    struct Plate: Decodable, Sendable {
+        let name: String
+        let occupied: Bool
+    }
+    let active: Int
+    let plates: [Plate]
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        active = try values.decode(Int.self, forKey: .active)
+        plates = try values.decode([Plate].self, forKey: .plates)
+        guard plates.indices.contains(active), plates[active].occupied else {
+            throw DecodingError.dataCorruptedError(forKey: .active, in: values,
+                                                   debugDescription: "Invalid initial plate")
+        }
+    }
+    private enum CodingKeys: CodingKey { case active, plates }
+
+    func snapshot(for index: Int, in directory: URL) -> URL? {
+        guard plates.indices.contains(index), active != index, plates[index].occupied else { return nil }
+        return directory.appendingPathComponent(String(index)).appendingPathExtension("3mf")
+    }
 }
 
 struct DocumentImportStore {

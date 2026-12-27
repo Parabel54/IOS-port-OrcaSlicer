@@ -18,7 +18,7 @@ Desktop `init_menubar_as_editor` builds the Recent files, Import and Export subm
 | --- | --- | --- |
 | `File → New Window` | macOS | Missing. No app command starts a second independent slicer workspace or exposes the single-instance preference. |
 | `File → New Project` | All | Available. **Files → New project**. Save each nonempty plate separately, discard, or cancel. Existing presets remain selected. |
-| `File → Open Project` | All | Partial. **Files → Open model** opens 3MF objects and settings in the active session. It does not rebuild desktop plate slots from the project or offer a save or discard prompt before replacement. |
+| `File → Open Project` | All | Partial. **Files → Open model** offers to save occupied plates before replacement. Desktop 3MF projects reopen up to 36 slots, including empty plates and linked copies. The first occupied plate opens. Each inactive plate uses a separate snapshot, so cross-plate edits to shared objects do not propagate. Other formats replace the active plate only. |
 | `File → Recent files` | All | Partial. **Files → Recent files**. Reopen up to 12 stored models, projects or toolpaths with dates and sizes. Swipe to remove or clear history without deleting files. Desktop thumbnails remain open. |
 | `File → Save Project` | All | Partial. **Files → Save project** writes a named 3MF of the current plate in Documents/OrcaSlicer/Projects. **Share project** shares the saved file. Generic 3MF export spans multiple plates, but active and inactive settings are still separate in the editable workspace. |
 | `File → Save Project as` | All | Partial. **Share project** can save the exported active plate to a chosen Files location. The app does not adopt the chosen location or filename as a document identity. |

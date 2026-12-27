@@ -186,12 +186,12 @@ Model& Model::assign_copy(Model &&rhs)
 
     //BBS: add auxiliary path logic
     // BBS: backup, all in one temp dir
-    this->stl_design_id = rhs.stl_design_id;
-    this->stl_design_country = rhs.stl_design_country;
-    this->mk_name = rhs.mk_name;
-    this->mk_version = rhs.mk_version;
-    this->md_name = rhs.md_name;
-    this->md_value = rhs.md_value;
+    this->stl_design_id = std::move(rhs.stl_design_id);
+    this->stl_design_country = std::move(rhs.stl_design_country);
+    this->mk_name = std::move(rhs.mk_name);
+    this->mk_version = std::move(rhs.mk_version);
+    this->md_name = std::move(rhs.md_name);
+    this->md_value = std::move(rhs.md_value);
     this->texture_mesh = std::move(rhs.texture_mesh);
     this->backup_path = std::move(rhs.backup_path);
     this->object_backup_id_map = std::move(rhs.object_backup_id_map);

@@ -1540,15 +1540,45 @@ final class OrcaEngine: ObservableObject {
         defer { sessionBusy = false }
         #if ORCA_LINKED
         guard let session else { lastMessage = "No session"; return false }
+        let openProject = !append && includeSettings && url.pathExtension.lowercased() == "3mf"
+        let directory = openProject ? platesDir.appendingPathComponent("open-" + UUID().uuidString, isDirectory: true) : nil
         let bits = UInt(bitPattern: session)
-        let rc = await Task.detached(priority: .userInitiated) {
-            let session = OpaquePointer(bitPattern: bits)!
-            return url.path.withCString {
-                if append && !includeSettings { return orca_session_add_model_geometry(session, $0) }
-                return append ? orca_session_add_model(session, $0) : orca_session_load_model(session, $0)
-            }
-        }.value
-        _ = finishModelImport(url: url, append: append, rc: rc)
+        let result: (Int32, OpenedProjectPlates?)
+        do {
+            result = try await Task.detached(priority: .userInitiated) { () throws -> (Int32, OpenedProjectPlates?) in
+                let worker = OpaquePointer(bitPattern: bits)!
+                if let directory {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                    let code = url.path.withCString { input in
+                        directory.path.withCString { orca_session_open_project(worker, input, $0) }
+                    }
+                    guard code == 0, let text = orca_session_opened_plates_json(worker) else { return (code, nil) }
+                    let opened = try JSONDecoder().decode(OpenedProjectPlates.self, from: Data(String(cString: text).utf8))
+                    return (code, opened)
+                }
+                let code = url.path.withCString {
+                    if append && !includeSettings { return orca_session_add_model_geometry(worker, $0) }
+                    return append ? orca_session_add_model(worker, $0) : orca_session_load_model(worker, $0)
+                }
+                return (code, nil)
+            }.value
+        } catch {
+            if let directory { discardProjectFiles([directory]) }
+            lastMessage = error.localizedDescription
+            return false
+        }
+        if result.0 == 0 && !append {
+            // Only drop the old history after native loading succeeds. A
+            // rejected archive must leave the current project editable.
+            replaceImportedSlots(directory: directory, layout: result.1)
+        }
+        if let directory, result.1 == nil { discardProjectFiles([directory]) }
+        _ = finishModelImport(url: url, append: append, rc: result.0)
+        if let layout = result.1 {
+            let name = layout.plates[layout.active].name
+            if !name.isEmpty { modelName = name }
+            lastMessage = String(localized: "Opened \(plateCount) plates from \(url.lastPathComponent). Showing plate \(currentPlateIndex + 1).")
+        }
         return lastModelImportSucceeded
         #else
         lastMessage = "Engine not linked"
@@ -3922,6 +3952,12 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    var hasInactivePlateHistory: Bool {
+        plates.enumerated().contains { index, plate in
+            index != currentPlateIndex && (!plate.undo.isEmpty || !plate.redo.isEmpty)
+        }
+    }
+
     var hasModelsToExport: Bool {
         hasModel || plates.enumerated().contains {
             $0.offset != currentPlateIndex && $0.element.snapshot?.pathExtension == "3mf"
@@ -4170,10 +4206,9 @@ final class OrcaEngine: ObservableObject {
         refreshBounds()
         refreshModelInfo()
         lastMessage = String(localized: "New project")
-        let files = discard
-        Task.detached(priority: .utility) {
-            for url in files { try? FileManager.default.removeItem(at: url) }
-        }
+        if let directory = openedPlateDirectory { discard.insert(directory) }
+        openedPlateDirectory = nil
+        discardProjectFiles(discard)
         return true
         #else
         return false
@@ -4181,6 +4216,51 @@ final class OrcaEngine: ObservableObject {
     }
 
     // MARK: Multi-plate slots
+
+    private var openedPlateDirectory: URL?
+
+    private func discardProjectFiles(_ files: Set<URL>) {
+        guard !files.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for file in files { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    @MainActor
+    private func replaceImportedSlots(directory: URL?, layout: OpenedProjectPlates?) {
+        var files = Set((undoStack + redoStack).map(\.url))
+        for index in plates.indices where directory != nil || index == currentPlateIndex {
+            let plate = plates[index]
+            if let url = plate.snapshot { files.insert(url) }
+            files.formUnion((plate.undo + plate.redo).map(\.url))
+        }
+        if let directory {
+            if let old = openedPlateDirectory { files.insert(old) }
+            openedPlateDirectory = layout == nil ? nil : directory
+            if let layout {
+                plates = layout.plates.indices.map { index in
+                    let name = layout.plates[index].name
+                    return PlateSlot(snapshot: layout.snapshot(for: index, in: directory),
+                                     name: name.isEmpty ? String(localized: "Plate \(index + 1)") : name)
+                }
+                currentPlateIndex = layout.active
+            } else {
+                plates = [PlateSlot()]
+                currentPlateIndex = 0
+            }
+            plateCount = plates.count
+        } else {
+            plates[currentPlateIndex] = PlateSlot()
+        }
+        undoStack = []
+        redoStack = []
+        refreshUndoFlags()
+        selectedObjectIndex = -1
+        explodeFactor = 0
+        clearPaintOverlay()
+        optionReadCache.removeAll()
+        discardProjectFiles(files)
+    }
 
     private var platesDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -4688,6 +4768,20 @@ final class OrcaEngine: ObservableObject {
         guard await duplicateCurrentPlate(), await saveProject3MF(title: "../unsafe") == nil,
               let saved = await saveProject3MF(allPlates: true, title: "Fixture.3mf") else {
             return "FAIL: project save and path validation"
+        }
+        guard let exported = await exportModels(.generic3MF), let project = exported.files.first else {
+            return "FAIL: export a single project containing two plates"
+        }
+        defer { try? FileManager.default.removeItem(at: exported.directory) }
+        guard await loadDocumentModel(url: project, append: false), plateCount == 2, currentPlateIndex == 0,
+              !canUndo, !canRedo, objectInstanceCounts == [originalCopies],
+              await selectPlate(1), currentPlateIndex == 1, objectInstanceCounts == [originalCopies] else {
+            return "FAIL: restore multiple project plates and their separate snapshots"
+        }
+        let missing = exported.directory.appendingPathComponent("missing.3mf")
+        guard !(await loadDocumentModel(url: missing, append: false)), plateCount == 2, currentPlateIndex == 1,
+              objectInstanceCounts == [originalCopies], await selectPlate(0), objectInstanceCounts == [originalCopies] else {
+            return "FAIL: failed import must preserve active and inactive plates"
         }
         let savedFolder = saved.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: savedFolder) }

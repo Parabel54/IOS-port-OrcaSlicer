@@ -106,7 +106,10 @@ struct PlateData
 
     int plate_index;
     std::vector<std::pair<int, int>> objects_and_instances;
-    std::map<int, std::pair<int, int>> obj_inst_map;
+    // Archive object ID -> (instance index, identify ID). One object can
+    // contribute multiple instances to the same plate.
+    std::multimap<int, std::pair<int, int>> obj_inst_map;
+    bool invalid_instance_membership {false};
     std::string     printer_model_id;
     std::string     nozzle_diameters;
     std::string     nozzle_volume_types;

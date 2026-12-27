@@ -180,6 +180,7 @@ struct orca_session {
     std::string selected_printer_cache;
     std::string selected_process_cache;
     std::string publication_json;
+    std::string opened_plates_json;
     std::string selected_filament_cache;
 
     // Settings browser caches (keys / enum lists valid until next refresh)
@@ -871,7 +872,190 @@ static void import_svg_solid(orca_session_t *s, Model &incoming, const char *pat
     object->invalidate_bounding_box();
 }
 
-static int load_model_impl(orca_session_t *s, const char *path, bool append, bool include_settings = true, bool restore_placement = false)
+static bool is_printer_connection_option(const std::string &key);
+
+// Desktop PartPlateList uses a square grid and an inter-plate gap of
+// one fifth of a plate. Its integer plate dimensions are the configured
+// bed extents, also covering the axes shown by Bed3D.
+static Vec2d desktop_plate_stride(const DynamicPrintConfig &file_config, const DynamicPrintConfig &config,
+                                 bool legacy_origins)
+{
+    const auto *area = file_config.option<ConfigOptionPoints>("printable_area");
+    if (!area || area->values.size() < 3)
+        throw std::runtime_error("Multi-plate project has no printable area");
+    BoundingBoxf bounds;
+    for (const Vec2d &point : area->values) {
+        if (!point.allFinite())
+            throw std::runtime_error("Multi-plate project has an invalid printable area");
+        bounds.merge(point);
+    }
+    const Vec2d size = bounds.size();
+    const double height = config.opt_float("printable_height");
+    if (!(size.x() >= 1 && size.y() >= 1) || !std::isfinite(height) || height < 0 ||
+        std::max({size.x(), size.y(), height}) > std::numeric_limits<int>::max() / 2.)
+        throw std::runtime_error("Multi-plate project has invalid bed dimensions");
+    const Vec2d axes = Vec2d::Constant(0.1f * static_cast<float>(std::max({size.x(), size.y(), height})));
+    const Vec2d extent = bounds.max.cwiseMax(axes) - bounds.min.cwiseMin(axes);
+    // The desktop loader temporarily adds the 1.25 mm axes-tip radius
+    // to integer bed dimensions when migrating files before 1.5.9.
+    const int legacy_margin = legacy_origins ? 1 : 0;
+    return Vec2d(std::trunc(extent.x()) + legacy_margin, std::trunc(extent.y()) + legacy_margin) * 1.2;
+}
+
+static void rebase_plate_instances(ModelObject &object, const std::vector<int> &owners,
+                                   int plate, const Vec3d &origin)
+{
+    for (size_t index = owners.size(); index-- > 0;)
+        if (owners[index] != plate)
+            object.delete_instance(index);
+    object.translate_instances(-origin);
+    object.invalidate_bounding_box();
+}
+
+static DynamicPrintConfig config_for_opened_plate(const DynamicPrintConfig &project,
+                                                  const PlateData &plate)
+{
+    DynamicPrintConfig config(project);
+    config.apply(plate.config);
+    for (const char *key : {"wipe_tower_x", "wipe_tower_y"}) {
+        auto *values = config.option<ConfigOptionFloats>(key);
+        if (values && !values->values.empty()) {
+            const double position = values->get_at(plate.plate_index);
+            values->values.assign(1, position);
+        }
+    }
+    return config;
+}
+
+static int open_multiple_project_plates(orca_session_t *s, Model &incoming, const PlateDataPtrs &plates,
+                                        DynamicPrintConfig &project_config, const DynamicPrintConfig &file_config,
+                                        const char *staging_dir, bool legacy_origins)
+{
+    if (plates.size() > 36)
+        throw std::runtime_error("Multi-plate project exceeds the 36-plate limit");
+    if (!staging_dir || !*staging_dir)
+        throw std::runtime_error("Multi-plate project requires a staging directory");
+    const fs::path staging = fs::absolute(staging_dir).lexically_normal();
+    if (!fs::is_directory(fs::symlink_status(staging)) || !fs::is_empty(staging))
+        throw std::runtime_error("Multi-plate staging directory must be a new empty directory");
+
+    // Work from the archive's exact object/copy membership, never from its
+    // display position. A copy may intentionally overhang or sit off its bed.
+    std::vector<std::vector<int>> membership;
+    membership.reserve(incoming.objects.size());
+    for (const ModelObject *object : incoming.objects)
+        membership.emplace_back(object->instances.size(), -1);
+
+    int active = -1;
+    auto plate_info = nlohmann::json::array();
+    for (size_t index = 0; index < plates.size(); ++index) {
+        const PlateData &plate = *plates[index];
+        if (plate.plate_index != int(index) || plate.invalid_instance_membership ||
+            plate.objects_and_instances.size() != plate.obj_inst_map.size())
+            throw std::runtime_error("Multi-plate project has invalid plate membership");
+        for (const auto &[object, copy] : plate.objects_and_instances) {
+            if (object < 0 || size_t(object) >= membership.size() || copy < 0 ||
+                size_t(copy) >= membership[object].size() || membership[object][copy] != -1)
+                throw std::runtime_error("Multi-plate project assigns an instance more than once or references an invalid copy");
+            membership[object][copy] = int(index);
+        }
+        const bool occupied = !plate.objects_and_instances.empty();
+        if (occupied && active < 0)
+            active = int(index);
+        plate_info.push_back({{"name", plate.plate_name}, {"occupied", occupied}});
+    }
+    if (active < 0 || std::any_of(membership.begin(), membership.end(), [](const auto &owners) {
+            return owners.empty() || std::find(owners.begin(), owners.end(), -1) != owners.end();
+        }))
+        throw std::runtime_error("Multi-plate project has instances without a plate assignment");
+
+    const bool needs_stride = std::any_of(plates.begin() + 1, plates.end(), [](const PlateData *plate) {
+        return !plate->objects_and_instances.empty();
+    });
+    const Vec2d stride = needs_stride ? desktop_plate_stride(file_config, project_config, legacy_origins) : Vec2d::Zero();
+    const int columns = int(std::ceil(std::sqrt(double(plates.size()))));
+    const auto plate_origin = [&](int index) {
+        return Vec3d((index % columns) * stride.x(), -(index / columns) * stride.y(), 0.0);
+    };
+
+    std::string opened = nlohmann::json{{"active", active}, {"plates", std::move(plate_info)}}.dump();
+    DynamicPrintConfig active_config = config_for_opened_plate(project_config, *plates[active]);
+    std::vector<fs::path> written;
+    written.reserve(plates.size() - 1);
+    ScopeGuard rollback([&written] {
+        for (const fs::path &file : written) {
+            boost::system::error_code ignored;
+            fs::remove(file, ignored);
+        }
+    });
+
+    for (size_t index = 0; index < plates.size(); ++index) {
+        const PlateData &plate = *plates[index];
+        if (int(index) == active || plate.objects_and_instances.empty())
+            continue;
+        Model snapshot;
+        for (const auto &[id, material] : incoming.materials)
+            snapshot.add_material(id, *material);
+        const Vec3d origin = plate_origin(int(index));
+        for (size_t object = 0; object < membership.size(); ++object) {
+            const auto &owners = membership[object];
+            if (std::find(owners.begin(), owners.end(), int(index)) == owners.end())
+                continue;
+            // ModelVolume shares its immutable mesh with the source. Only the
+            // object metadata and instance transformations are copied here.
+            ModelObject *copy = snapshot.add_object(*incoming.objects[object]);
+            rebase_plate_instances(*copy, owners, int(index), origin);
+        }
+        auto events = incoming.plates_custom_gcodes.find(int(index));
+        if (events != incoming.plates_custom_gcodes.end())
+            snapshot.plates_custom_gcodes.emplace(0, std::move(events->second));
+
+        DynamicPrintConfig config = config_for_opened_plate(project_config, plate);
+        fs::path file = staging / (std::to_string(index) + ".3mf");
+        if (fs::exists(fs::symlink_status(file)))
+            throw std::runtime_error("A project snapshot already exists in the staging directory");
+        written.push_back(file);
+        if (!store_3mf_filtered(file.string().c_str(), &snapshot, &config, false, nullptr, true,
+                                is_printer_connection_option) ||
+            !fs::is_regular_file(file) || fs::file_size(file) == 0)
+            throw std::runtime_error("Could not write an inactive project plate");
+    }
+
+    // Keep the active plate's original model metadata and mesh ownership.
+    auto events = incoming.plates_custom_gcodes.extract(active);
+    incoming.plates_custom_gcodes.clear();
+    if (!events.empty()) {
+        events.key() = 0;
+        incoming.plates_custom_gcodes.insert(std::move(events));
+    }
+    incoming.curr_plate_index = 0;
+    const Vec3d origin = plate_origin(active);
+    for (size_t object = membership.size(); object-- > 0;) {
+        const auto &owners = membership[object];
+        if (std::find(owners.begin(), owners.end(), active) == owners.end())
+            incoming.delete_object(object);
+        else
+            rebase_plate_instances(*incoming.objects[object], owners, active, origin);
+    }
+
+    // All validation, serialization and file writes completed before this
+    // commit. Subsequent reads see either the previous session or this plate.
+    s->model = std::move(incoming);
+    s->config = std::move(active_config);
+    s->opened_plates_json = std::move(opened);
+    s->has_model = true;
+    s->has_config = true;
+    s->explode_saved = false;
+    s->explode_origin_offsets.clear();
+    s->has_explode_baseline = false;
+    s->explode_baseline_offsets.clear();
+    invalidate_object_slice(s);
+    written.clear();
+    return 0;
+}
+
+static int load_model_impl(orca_session_t *s, const char *path, bool append, bool include_settings = true,
+                           bool restore_placement = false, bool open_project = false, const char *staging_dir = nullptr)
 {
     if (!s || !path)
         return -1;
@@ -884,10 +1068,20 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         DynamicPrintConfig  file_config;
         ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
         Model incoming;
+        struct ProjectOutputs {
+            PlateDataPtrs plates;
+            std::vector<Preset*> presets;
+            ~ProjectOutputs() {
+                release_PlateData_list(plates);
+                for (Preset *preset : presets)
+                    delete preset;
+            }
+        } outputs;
         std::string extension = fs::path(path).extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
             [](unsigned char c) { return char(std::tolower(c)); });
         bool slic3r_archive = false;
+        bool legacy_plate_origins = false;
         if (extension == ".3mf") {
             mz_zip_archive archive{};
             if (open_zip_reader(&archive, path)) {
@@ -920,20 +1114,12 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         } else if (extension == ".3mf") {
             // The Orca reader requires explicit geometry/config flags and valid
             // output storage. Its auxiliary outputs are owned by the caller.
-            struct ProjectOutputs {
-                PlateDataPtrs plates;
-                std::vector<Preset*> presets;
-                ~ProjectOutputs() {
-                    release_PlateData_list(plates);
-                    for (Preset *preset : presets)
-                        delete preset;
-                }
-            } outputs;
             bool is_bambu = false;
             Semver file_version;
             incoming = Model::read_from_file(std::string(path), &file_config,
                 &substitutions, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel | (include_settings ? LoadStrategy::LoadConfig : LoadStrategy::AddDefaultInstances),
                 &outputs.plates, &outputs.presets, &is_bambu, &file_version);
+            legacy_plate_origins = is_bambu && file_version != Semver::zero() && file_version < Semver(1, 5, 9);
         } else {
             incoming = Model::read_from_file(std::string(path), &file_config,
                 &substitutions, LoadStrategy::AddDefaultInstances);
@@ -944,6 +1130,14 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         }
         DynamicPrintConfig next_config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
         if (include_settings) next_config.apply(file_config);
+        if (open_project && outputs.plates.size() > 1)
+            return open_multiple_project_plates(s, incoming, outputs.plates, next_config, file_config,
+                                                staging_dir, legacy_plate_origins);
+
+        if (!append && !restore_placement)
+            for (ModelObject *object : incoming.objects)
+                if (object)
+                    object->ensure_on_bed();
 
         s->sliced_plate.reset();
         if (!append) {
@@ -966,7 +1160,7 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         }
         // Undo must restore the original Z, including raised/sunk objects.
         // New file imports retain their existing automatic bed placement.
-        if (!restore_placement)
+        if (append && !restore_placement)
             for (ModelObject *obj : s->model.objects) {
                 if (obj)
                     obj->ensure_on_bed();
@@ -974,6 +1168,7 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         s->has_model = !s->model.objects.empty();
         s->config = std::move(next_config);
         s->has_config = true;
+        s->opened_plates_json.clear();
         invalidate_object_slice(s);
         return 0;
     } catch (const std::exception &ex) {
@@ -995,12 +1190,21 @@ int orca_session_load_model(orca_session_t *s, const char *path)
     return load_model_impl(s, path, false);
 }
 
+int orca_session_open_project(orca_session_t *s, const char *path, const char *staging_dir)
+{
+    return load_model_impl(s, path, false, true, false, true, staging_dir);
+}
+
+const char *orca_session_opened_plates_json(orca_session_t *s)
+{
+    return s && !s->opened_plates_json.empty() ? s->opened_plates_json.c_str() : nullptr;
+}
+
 int orca_session_add_model(orca_session_t *s, const char *path)
 {
     return load_model_impl(s, path, true);
 }
 
-static bool is_printer_connection_option(const std::string &key);
 
 int orca_session_load_config(orca_session_t *s, const char *config_path)
 {
