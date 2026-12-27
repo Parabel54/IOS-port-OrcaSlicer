@@ -3,6 +3,7 @@
 
 #include "3DScene.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/IMEXZones.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "IMSlider.hpp"
 #include "GLModel.hpp"
@@ -241,36 +242,6 @@ private:
     bool m_fold = {false};
     std::string m_marker_filename;      // cached for lazy secondary marker init
 
-    // IDEX/IQEX: everything render_scene() needs to place the secondary carriage markers and the
-    // toolhead footprint boxes, resolved from the printer preset, the active mode and the
-    // plate bed. Resolving it walks the mode string through compute_imex_zone_layout()
-    // (several string parses plus a zone-grid rebuild), and none of its inputs change
-    // between frames, so it is resolved once per input change -- see ImexMarkerKey -- and
-    // replayed on every other frame.
-    struct ImexMarkerPlan
-    {
-        // One entry per secondary carriage that owns a zone, in marker order. Each axis
-        // either TRACKS the primary (pos + term) or MIRRORS it about the boundary the two
-        // zones share (term - pos); which of the two, and the term itself, depend only on
-        // the zone geometry, so both are resolved up front.
-        struct Carriage
-        {
-            int   phys_head    = -1;   // physical head this carriage is, for its filament colour
-            bool  mirror_x     = false;
-            bool  mirror_y     = false;
-            float x_term       = 0.0f;
-            float y_term       = 0.0f;
-            float box_offset_x = 0.0f;
-            float box_offset_y = 0.0f;
-        };
-        std::vector<Carriage> carriages;        // empty => no secondary carriages to draw
-        int   pri_head = -1;                    // the primary's physical head, same purpose
-        float pri_box_offset_x = 0.0f;
-        float pri_box_offset_y = 0.0f;
-        float box_wx = 0.0f;                    // imex_nozzle_clearance_x / _y
-        float box_wy = 0.0f;
-    };
-
     // Invalidation key for the plan above: every input the plan is derived from, and
     // nothing that changes between frames. A stale plan would put the preview markers
     // somewhere the plate's own zones and ghosts do not agree with, which is exactly the
@@ -321,9 +292,6 @@ private:
     };
     ImexMarkerKey  m_imex_marker_key;
     ImexMarkerPlan m_imex_marker_plan;
-    static ImexMarkerPlan resolve_imex_marker_plan(const DynamicPrintConfig& printer_cfg,
-                                                   const std::string&        mode,
-                                                   const BoundingBoxf&       bed_extents);
 
     GLModel     m_imex_toolhead_box;    // shared box mesh for all carriage footprint overlays
     float       m_imex_box_mesh_wx{ 0.0f };  // clearance dimensions m_imex_toolhead_box was built for

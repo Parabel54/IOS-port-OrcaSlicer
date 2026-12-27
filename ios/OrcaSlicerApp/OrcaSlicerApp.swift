@@ -165,6 +165,7 @@ struct OrcaRootView: View {
     @AppStorage("orca.realisticShadows") private var realisticShadows = false
     @State private var showPrepareWireframe = false
     @State private var showPrepareXRay = false
+    @AppStorage("orca.showIMEXToolheads") private var showIMEXToolheads = true
     @AppStorage("orca.showCollisionVolumes") private var showCollisionVolumes = false
     @State private var cameraViewPolicy = CameraViewPolicy()
     @State private var gizmoMode: GizmoMode = .select
@@ -4193,6 +4194,10 @@ struct OrcaRootView: View {
                 toolpathGeometry: engine.displayedGCodeGeometry,
                 showToolhead: engine.previewShowToolMarker,
                 smoothToolhead: engine.smoothToolheadMovement,
+                imexToolheads: engine.previewIMEXToolheads,
+                showIMEXFootprints: showIMEXToolheads,
+                colorIMEXByFilament: engine.previewColorMode == .filament,
+                toolheadEndMove: engine.previewMoveRange?.upperBound,
                 showShell: engine.previewShowShell,
                 bedSize: mainTab == .preview && engine.previewFromFile ? (engine.previewBedSize ?? engine.bedSize) : engine.bedSize,
                 show3DNavigator: show3DNavigator,
@@ -4419,6 +4424,10 @@ struct OrcaRootView: View {
             Toggle("Realistic View", isOn: $realisticView)
             if mainTab == .preview {
                 Toggle("Enable in Preview", isOn: $realisticPreview)
+            }
+            if mainTab == .preview && engine.previewIMEXToolheads != nil {
+                Toggle("Show IDEX/IQEX Toolhead", isOn: $showIMEXToolheads)
+                    .accessibilityIdentifier("preview-imex-toolheads")
             }
             if mainTab == .preview && engine.gcodeGeometry?.beltFrame != nil {
                 Toggle("Show raw G-code (belt only)", isOn: $engine.previewShowsRawBelt)

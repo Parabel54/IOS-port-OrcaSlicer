@@ -577,3 +577,57 @@ TEST_CASE("an aggregated gantry raises its collision strip from the zone it pain
         }
     }
 }
+
+TEST_CASE("preview carriages distinguish copy motion from same-gantry mirroring", "[IMEXZones]")
+{
+    const bool mirror = GENERATE(false, true);
+    PrinterCfg p;
+    p.active_tools = mirror ? "0:P,1:M" : "0:P,1:C";
+    p.clearance_x = 8.;
+    p.clearance_y = 6.;
+
+    const BoundingBoxf bed{Vec2d(10., 20.), Vec2d(210., 220.)};
+    const ImexMarkerPlan plan = resolve_imex_marker_plan(make_cfg(p), kMode, bed);
+    REQUIRE(plan.carriages.size() == 1);
+    const auto &secondary = plan.carriages.front();
+
+    CHECK(plan.pri_head == 0);
+    CHECK(secondary.phys_head == 1);
+    CHECK(secondary.mirror_x == mirror);
+    CHECK_FALSE(secondary.mirror_y);
+    CHECK_THAT(secondary.x_term, WithinAbs(mirror ? 220. : 100., 1e-6));
+    CHECK_THAT(secondary.y_term, WithinAbs(0., 1e-6));
+    CHECK_THAT(plan.box_wx, WithinAbs(p.clearance_x, 1e-6));
+    CHECK_THAT(plan.box_wy, WithinAbs(p.clearance_y, 1e-6));
+    CHECK_THAT(plan.pri_box_offset_x, WithinAbs(0., 1e-6));
+    CHECK_THAT(secondary.box_offset_x, WithinAbs(mirror ? -p.clearance_x : 0., 1e-6));
+}
+
+TEST_CASE("preview shows one mirrored carriage for an aggregated second gantry", "[IMEXZones]")
+{
+    PrinterCfg p;
+    p.gantry_count = 2;
+    p.tools_per_gantry = 3;
+    // T1 spans the primary zone. T4, T5 on a different row act as one carriage,
+    // even though neither shares the primary tool's column.
+    p.active_tools = "0:P,1:S,4:M,5:M";
+    p.clearance_y = 7.;
+
+    auto config = make_cfg(p);
+    const ImexMarkerPlan plan = resolve_imex_marker_plan(config, kMode, kBed);
+    REQUIRE(plan.carriages.size() == 1);
+    const auto &secondary = plan.carriages.front();
+    CHECK(secondary.phys_head == 4);
+    CHECK_FALSE(secondary.mirror_x);
+    CHECK(secondary.mirror_y);
+    CHECK_THAT(secondary.x_term, WithinAbs(0., 1e-6));
+    CHECK_THAT(secondary.y_term, WithinAbs(200., 1e-6));
+    CHECK_THAT(plan.pri_box_offset_y, WithinAbs(0., 1e-6));
+    CHECK_THAT(secondary.box_offset_y, WithinAbs(-p.clearance_y, 1e-6));
+
+    CHECK(resolve_imex_marker_plan(config, kImexPrimaryMode, kBed).carriages.empty());
+    config.set_key_value("imex_firmware_managed_zones", new ConfigOptionBool(true));
+    CHECK(resolve_imex_marker_plan(config, kMode, kBed).carriages.empty());
+    p.is_imex = false;
+    CHECK(resolve_imex_marker_plan(make_cfg(p), kMode, kBed).carriages.empty());
+}

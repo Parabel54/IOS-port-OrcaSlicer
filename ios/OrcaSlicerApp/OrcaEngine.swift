@@ -42,10 +42,15 @@ final class OrcaEngine: ObservableObject {
     @Published var gcodeGeometry: GCodePathGeometry? {
         didSet {
             resetPreviewSequence()
-            if gcodeGeometry == nil { previewStatistics = nil; previewSource = nil }
+            if gcodeGeometry == nil {
+                previewStatistics = nil
+                previewSource = nil
+                previewIMEXToolheads = nil
+            }
         }
     }
     @Published private(set) var previewStatistics: GCodePreviewStatistics?
+    @Published private(set) var previewIMEXToolheads: PreviewIMEXToolheads?
     @Published private(set) var previewSource: GCodePreviewJobSource?
     @Published var previewIsReduced = false
     @Published private(set) var previewFromFile = false
@@ -1712,7 +1717,8 @@ final class OrcaEngine: ObservableObject {
         let tools = previewHiddenTools, filaments = previewHiddenFilaments
         let through = previewToolheadMove != nil ? Int.max : previewThroughMove
         let mode = previewColorMode
-        let toolMarker = previewShowToolMarker, cog = previewShowCenterOfGravity
+        let toolMarker = previewShowToolMarker && previewIMEXToolheads?.hasParallelCarriages != true
+        let cog = previewShowCenterOfGravity
         let lightweight = previewLightweight || geo.moveCount > 250_000
         let glossy = previewGlossyToolpaths
         previewBuilding = true
@@ -3499,7 +3505,8 @@ final class OrcaEngine: ObservableObject {
     #endif
 
     private typealias ProcessedPreview = (geometry: GCodePathGeometry, layers: [Float], reduced: Bool,
-        bed: SIMD2<Float>?, statistics: GCodePreviewStatistics?, source: GCodePreviewJobSource?)
+        bed: SIMD2<Float>?, statistics: GCodePreviewStatistics?, source: GCodePreviewJobSource?,
+        imex: PreviewIMEXToolheads?)
     private struct PreviewMetadata: Decodable {
         let bedWidth: Float?
         let bedDepth: Float?
@@ -3507,6 +3514,7 @@ final class OrcaEngine: ObservableObject {
         let statistics: GCodePreviewStatistics?
         let plateCenters: [PreviewMassTimeline.Sample]?
         let belt: PreviewBeltFrame?
+        let imex: PreviewIMEXToolheads?
     }
 
     struct PreviewArchive {
@@ -3671,6 +3679,7 @@ final class OrcaEngine: ObservableObject {
             self.previewLayerHeights = preview.layers
             self.gcodeGeometry = preview.geometry
             self.previewStatistics = preview.statistics
+            self.previewIMEXToolheads = preview.imex
             self.previewSource = preview.source
             self.gcodeZMin = preview.geometry.zMin
             self.gcodeZMax = max(preview.geometry.zMax, preview.geometry.zMin)
@@ -3790,7 +3799,7 @@ final class OrcaEngine: ObservableObject {
             if let width = metadata?.bedWidth, let depth = metadata?.bedDepth, width > 0, depth > 0 {
                 bed = SIMD2(width, depth)
             }
-            return (path, Array(Set(layerZ.values)).sorted(), totalCount > count, bed, metadata?.statistics, jobSource)
+            return (path, Array(Set(layerZ.values)).sorted(), totalCount > count, bed, metadata?.statistics, jobSource, metadata?.imex)
         }
         return nil
     }

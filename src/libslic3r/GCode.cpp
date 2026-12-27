@@ -31,6 +31,7 @@
 #include "libslic3r.h"
 #include "I18N.hpp"
 #include "IMEXHelpers.hpp"
+#include "IMEXZones.hpp"
 #include "GCode.hpp"
 #include <cstdio>
 #include "Exception.hpp"
@@ -8335,6 +8336,8 @@ void GCode::append_full_config(const Print &print, std::string &str)
     // built from still carries the registered default. Copy the real values so the header line is
     // diagnostic (nothing parses it back).
     cfg.option<ConfigOptionInts>("filament_map_2", true)->values = print.config().filament_map_2.values;
+    if (print.config().is_imex.value)
+        cfg.option<ConfigOptionInts>("physical_extruder_map", true)->values = print.config().physical_extruder_map.values;
     // Sorted list of config keys, which shall not be stored into the G-code. Initializer list.
     static const std::set<std::string_view> banned_keys( {
         // filament_extruder_compatibility is a device-side (blacklist) compatibility hint read from the
@@ -8361,17 +8364,8 @@ void GCode::append_full_config(const Print &print, std::string &str)
         // banning it from the dump has no effect on the feature; the only H2C/H2D delta is the M9711/M971
         // snapshot reposition.
         "farthest_point_timelapse"sv,
-        // The IMEX (IDEX/IQEX parallel printing) keys are newly-registered printer/process keys whose
-        // defaults are non-nil, so leaving them in the dump would add fourteen `; imex_* = <default>`
-        // lines to every printer's config block — an ordinary single-nozzle machine included. Excluding
-        // them keeps the config-dump byte-identical for the whole shipping fleet; the IMEX printers pay
-        // the same price the timelapse/prime-volume keys above already pay, and the active mode is still
-        // visible in the body of their g-code through the injected imex_mode_gcodes macro. Every key is
-        // read at slice time from m_config (get_imex_active_tools / find_imex_mode / the zone layout
-        // helpers) and never parsed back out of the dump, so banning them costs the feature nothing:
-        // the g-code viewer's overlay reads the loaded presets, not the config block, and the two
-        // per-plate process keys round-trip through the 3MF's model_settings.config plate metadata
-        // (bbs_3mf.cpp IMEX_PARALLEL_MODE_ATTR / IMEX_HEAD_FILAMENT_MAP_ATTR), not through this dump.
+        // Keep ordinary printer dumps byte-identical. IMEX jobs append only the
+        // settings needed to reconstruct their parallel preview below.
         "is_imex"sv,
         "imex_firmware_managed_zones"sv,
         "imex_gantry_count"sv,
@@ -8415,6 +8409,14 @@ void GCode::append_full_config(const Print &print, std::string &str)
             else
                 ss << "; " << key << " = " << cfg.opt_serialize(key) << "\n";
         }
+    }
+    if (print.config().is_imex.value && !print.objects().empty()) {
+        for (const char *key : imex_preview_printer_keys)
+            if (const ConfigOption *opt = cfg.option(key); opt && !opt->is_nil())
+                ss << "; " << key << " = " << opt->serialize() << "\n";
+        const auto &object_config = print.objects().front()->config();
+        ss << "; imex_parallel_mode = " << object_config.imex_parallel_mode.serialize() << "\n"
+           << "; imex_head_filament_map = " << object_config.imex_head_filament_map.serialize() << "\n";
     }
     str += ss.str();
 }

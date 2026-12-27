@@ -24,6 +24,27 @@ struct PreviewSourceSmoke {
         selection.selectLower(144)
         precondition(selection.lower == 144 && selection.upper == 144)
         print("PASS: one-based layer jumps, span crossing and restoring a locked single layer")
+        let imexDecoder = JSONDecoder()
+        imexDecoder.keyDecodingStrategy = .convertFromSnakeCase
+        let imex = try imexDecoder.decode(PreviewIMEXToolheads.self, from: Data("""
+        {"width":8,"depth":6,"z_offset":0.25,"carriages":[
+          {"physical_head":0,"mirror_x":false,"mirror_y":false,"x_term":0,"y_term":0,"box_offset_x":0,"box_offset_y":0},
+          {"physical_head":2,"mirror_x":false,"mirror_y":true,"x_term":0,"y_term":200,"box_offset_x":0,
+           "box_offset_y":-6,"filament_color":"#F0E442"},
+          {"physical_head":1,"mirror_x":false,"mirror_y":false,"x_term":100,"y_term":0,"box_offset_x":0,"box_offset_y":0},
+          {"physical_head":3,"mirror_x":true,"mirror_y":false,"x_term":200,"y_term":0,"box_offset_x":-8,"box_offset_y":0}
+        ]}
+        """.utf8))
+        precondition(imex.hasParallelCarriages && imex.hasFootprints)
+        let primary = SIMD3<Float>(17.5, 31.75, 0.5)
+        precondition(imex.carriages[0].position(relativeTo: primary) == primary)
+        precondition(imex.carriages[1].position(relativeTo: primary) == SIMD3(17.5, 168.25, 0.5))
+        precondition(imex.carriages[2].position(relativeTo: primary) == SIMD3(117.5, 31.75, 0.5))
+        precondition(imex.carriages[3].position(relativeTo: primary) == SIMD3(182.5, 31.75, 0.5))
+        precondition(imex.carriages[1].filamentColor == "#F0E442" && imex.carriages[2].filamentColor == nil)
+        precondition(imex.boxCenterOffset(for: imex.carriages[1]) == SIMD3(4, -3, 4.25))
+        precondition(imex.boxCenterOffset(for: imex.carriages[3]) == SIMD3(-4, 3, 4.25))
+        print("PASS: IMEX carriage metadata, fractional copy and mirror cursors, footprint alignment")
         let mass = try JSONDecoder().decode([PreviewMassTimeline.Sample].self, from: Data("""
         [{"layer":1,"grams":2,"x":12,"y":10,"z":0.1},
          {"layer":3,"grams":4,"x":12,"y":11,"z":0.2},

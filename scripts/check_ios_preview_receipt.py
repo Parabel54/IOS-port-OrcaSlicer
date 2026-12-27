@@ -9,6 +9,7 @@ EXPECTED_FRAMES = {'outline-right.png', 'prepare-xray.png', 'outline-left.png', 
 EXPECTED_TESTS = {
     "bundled_plugin", "bundled_dock_panel", "camera", "painted_filaments_gpu",
     "realistic_view", "realistic_toolpaths", "toolpath_obj_selection",
+    "collision_volume_overlay", "imex_toolhead_overlay",
     "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry",
 }
 

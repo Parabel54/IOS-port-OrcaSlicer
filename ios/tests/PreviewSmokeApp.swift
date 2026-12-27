@@ -44,6 +44,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
                 onFailure: { diagnostics["camera"] = $0 }) }),
             ("painted_filaments_gpu", PlateSceneView.filamentPaintSmokeTest),
             ("collision_volume_overlay", PlateSceneView.collisionVolumeSmokeTest),
+            ("imex_toolhead_overlay", PlateSceneView.imexToolheadSmokeTest),
             ("realistic_view", PlateSceneView.realisticViewSmokeTest),
             ("realistic_toolpaths", GCodePathGeometry.realisticToolpathsSmokeTest),
             ("progressive_ranges", GCodePathGeometry.progressiveCursorSmokeTest),

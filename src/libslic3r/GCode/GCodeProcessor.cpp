@@ -5,6 +5,7 @@
 #include "libslic3r/Exception.hpp"
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/IMEXZones.hpp"
 #include "libslic3r/CommonDefs.hpp"
 #include "ExtrusionEntity.hpp"
 #include "libslic3r/GCodeReader.hpp"
@@ -3333,6 +3334,17 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 {
     m_parser.apply_config(config);
 
+    m_imex_render_config.clear();
+    if (const auto *imex = config.option<ConfigOptionBool>("is_imex"); imex && imex->value) {
+        for (const char *key : imex_preview_printer_keys)
+            if (const ConfigOption *opt = config.option(key))
+                m_imex_render_config.set_key_value(key, opt->clone());
+        for (const char *key : {"imex_parallel_mode", "imex_head_filament_map", "physical_extruder_map",
+                                "nozzle_diameter", "filament_colour", "printable_area"})
+            if (const ConfigOption *opt = config.option(key))
+                m_imex_render_config.set_key_value(key, opt->clone());
+    }
+
     // Belt printer: remember the file's belt keys for export_config_for_render(). The
     // config block lists belt_printer for every printer, so a non-belt file loaded while
     // a belt printer is selected switches the preview's belt view off, and a belt file
@@ -3760,6 +3772,7 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 
 void GCodeProcessor::reset()
 {
+    m_imex_render_config.clear();
     m_units = EUnits::Millimeters;
     m_global_positioning_type = EPositioningType::Absolute;
     m_e_local_positioning_type = EPositioningType::Absolute;

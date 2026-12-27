@@ -1260,6 +1260,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         // are relative to), handed to the preview through export_config_for_render() so the
         // belt view and its back-transform follow the file, not the selected printer.
         DynamicConfig m_belt_render_config;
+        // Small subset of the embedded printer config used by the parallel carriage preview.
+        DynamicConfig m_imex_render_config;
         EUnits m_units;
         EPositioningType m_global_positioning_type;
         EPositioningType m_e_local_positioning_type;
@@ -1482,6 +1484,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         }
 
         DynamicConfig export_config_for_render() const;
+        const DynamicConfig& imex_render_config() const { return m_imex_render_config; }
 
         bool is_stealth_time_estimator_enabled() const {
             return m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Stealth)].enabled;

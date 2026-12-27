@@ -527,6 +527,7 @@ struct PlateSceneView: UIViewRepresentable {
     var collisionVolumePreview: CollisionVolumePreview?
     var collisionVolumeRevision = 0
     private static let collisionVolumeCategory = 1 << 2
+    private static let imexToolheadCategory = 1 << 3
 
     var selectedObjectIndex: Int = -1
     var gcodeNode: SCNNode? = nil
@@ -536,6 +537,10 @@ struct PlateSceneView: UIViewRepresentable {
     var toolpathGeometry: GCodePathGeometry? = nil
     var showToolhead = false
     var smoothToolhead = true
+    var imexToolheads: PreviewIMEXToolheads?
+    var showIMEXFootprints = true
+    var colorIMEXByFilament = false
+    var toolheadEndMove: Double?
     var showShell: Bool = false
     var bedSize: SIMD2<Float> = SIMD2(220, 220)
     var show3DNavigator = true
@@ -1257,23 +1262,32 @@ struct PlateSceneView: UIViewRepresentable {
             context.coordinator.lastPreviewID = previewID
             context.coordinator.lastShowGCode = showGCode
         }
-        if let preview = content.childNode(withName: "gcode", recursively: false) {
-            let markerPosition = toolheadPosition ?? GCodePathGeometry.endPoint(in: preview)
+        let preview = content.childNode(withName: "gcode", recursively: false)
+        let imex = context.coordinator.updateIMEXToolheads(preview == nil ? nil : imexToolheads, in: content)
+        if let preview {
+            let markerPosition = toolheadPosition
+                ?? (imex == nil ? nil : toolheadEndMove.flatMap { toolpathGeometry?.position(atMove: $0) })
+                ?? GCodePathGeometry.endPoint(in: preview)
+            imex?.setAppearance(visible: showToolhead && markerPosition != nil,
+                footprints: showIMEXFootprints, filament: colorIMEXByFilament)
             var marker = preview.childNode(withName: "scrub-toolhead", recursively: false)
             if marker == nil, showToolhead, let position = markerPosition {
-                let sphere = SCNSphere(radius: 1)
-                sphere.segmentCount = 12
-                let material = SCNMaterial()
-                material.diffuse.contents = UIColor.systemYellow
-                material.lightingModel = .constant
-                sphere.materials = [material]
-                let node = SCNNode(geometry: sphere)
+                let node = SCNNode()
+                if imex == nil {
+                    let sphere = SCNSphere(radius: 1)
+                    sphere.segmentCount = 12
+                    let material = SCNMaterial()
+                    material.diffuse.contents = UIColor.systemYellow
+                    material.lightingModel = .constant
+                    sphere.materials = [material]
+                    node.geometry = sphere
+                }
                 node.name = "scrub-toolhead"
                 node.position = position
                 marker = node
                 preview.addChildNode(node)
             }
-            marker?.isHidden = !showToolhead
+            marker?.isHidden = !showToolhead || imex != nil
             if showToolhead, let marker, let position = markerPosition {
                 context.coordinator.moveToolhead(marker, position: position, move: toolheadMove,
                     geometry: toolpathGeometry, smooth: smoothToolhead, preview: preview)
@@ -1307,6 +1321,110 @@ struct PlateSceneView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    fileprivate final class IMEXToolheadRenderer {
+        private struct Head {
+            let anchor: SCNNode
+            let nozzle: SCNMaterial
+            let footprint: SCNNode?
+        }
+
+        private static let palette = ["#FFFFFF", "#F0E442", "#D55E00", "#CC79A7"].map(FilamentColor.uiColor)
+        let plan: PreviewIMEXToolheads
+        let root = SCNNode()
+        private let heads: [Head]
+        private var usesFilament: Bool?
+        private var showsFootprints: Bool?
+
+        init(plan: PreviewIMEXToolheads) {
+            self.plan = plan
+            let nozzle = SCNCone(topRadius: 1.25, bottomRadius: 0, height: 3)
+            nozzle.radialSegmentCount = 12
+            let box = plan.hasFootprints ? SCNBox(width: CGFloat(plan.width), height: CGFloat(plan.depth),
+                length: CGFloat(plan.boxHeight), chamferRadius: 0) : nil
+            heads = plan.carriages.map { carriage in
+                let anchor = SCNNode()
+                let nozzleMaterial = SCNMaterial()
+                nozzleMaterial.lightingModel = .constant
+                let tip = SCNNode(geometry: nozzle.copy() as? SCNGeometry)
+                tip.geometry?.materials = [nozzleMaterial]
+                tip.eulerAngles.x = .pi / 2
+                tip.position.z = plan.zOffset + 2
+                tip.categoryBitMask = PlateSceneView.imexToolheadCategory
+                tip.castsShadow = false
+                anchor.addChildNode(tip)
+                var footprint: SCNNode?
+                if let geometry = box?.copy() as? SCNGeometry {
+                    let material = SCNMaterial()
+                    material.lightingModel = .lambert
+                    material.writesToDepthBuffer = false
+                    geometry.materials = [material]
+                    let node = SCNNode(geometry: geometry)
+                    let center = plan.boxCenterOffset(for: carriage)
+                    node.position = SCNVector3(center.x, center.y, center.z)
+                    node.categoryBitMask = PlateSceneView.imexToolheadCategory
+                    node.castsShadow = false
+                    node.renderingOrder = 2
+                    anchor.addChildNode(node)
+                    footprint = node
+                }
+                return Head(anchor: anchor, nozzle: nozzleMaterial, footprint: footprint)
+            }
+            for head in heads { root.addChildNode(head.anchor) }
+        }
+
+        func setAppearance(visible: Bool, footprints: Bool, filament: Bool) {
+            root.isHidden = !visible
+            if usesFilament != filament {
+                usesFilament = filament
+                for index in heads.indices {
+                    let paletteColor = Self.palette[index % Self.palette.count]
+                    let color = filament ? plan.carriages[index].filamentColor.map(FilamentColor.uiColor) : nil
+                    heads[index].nozzle.diffuse.contents = color ?? paletteColor
+                    heads[index].footprint?.geometry?.firstMaterial?.diffuse.contents = (color ?? paletteColor)
+                        .withAlphaComponent(0.65)
+                }
+            }
+            if showsFootprints != footprints {
+                showsFootprints = footprints
+                for head in heads { head.footprint?.isHidden = !footprints }
+            }
+        }
+
+        func move(to primary: SCNVector3) {
+            for index in heads.indices {
+                let p = plan.carriages[index].position(relativeTo: SIMD3(primary.x, primary.y, primary.z))
+                heads[index].anchor.position = SCNVector3(p.x, p.y, p.z)
+            }
+        }
+    }
+
+    static func imexToolheadSmokeTest() -> Bool {
+        let primary = PreviewIMEXToolheads.Carriage(physicalHead: 0, mirrorX: false, mirrorY: false,
+            xTerm: 0, yTerm: 0, boxOffsetX: 0, boxOffsetY: -6, filamentColor: "#26A69A")
+        let secondary = PreviewIMEXToolheads.Carriage(physicalHead: 1, mirrorX: true, mirrorY: false,
+            xTerm: 200, yTerm: 0, boxOffsetX: -8, boxOffsetY: -6, filamentColor: nil)
+        let renderer = IMEXToolheadRenderer(plan: PreviewIMEXToolheads(width: 8, depth: 6,
+            zOffset: 0.25, carriages: [primary, secondary]))
+        guard renderer.root.childNodes.count == 2 else { return false }
+        let head = renderer.root.childNodes[1]
+        guard head.childNodes.count == 2,
+              let footprint = head.childNodes[1].geometry as? SCNBox,
+              let material = footprint.firstMaterial else { return false }
+        let node = head.childNodes[1]
+        renderer.setAppearance(visible: true, footprints: true, filament: false)
+        renderer.move(to: SCNVector3(20, 33, 0.5))
+        guard head.simdPosition == SIMD3(180, 33, 0.5),
+              node.simdPosition == SIMD3(-4, -3, 4.25),
+              footprint.width == 8, footprint.height == 6, footprint.length == 8,
+              !node.isHidden, !renderer.root.isHidden,
+              node.categoryBitMask & Coordinator.selectableCategories == 0 else { return false }
+        renderer.move(to: SCNVector3(28, 34, 0.75))
+        renderer.setAppearance(visible: true, footprints: false, filament: true)
+        return head.simdPosition == SIMD3(172, 34, 0.75)
+            && node.isHidden && !head.childNodes[0].isHidden
+            && node.geometry === footprint && footprint.firstMaterial === material
+    }
 
     private static func makeCollisionVolumeNode(_ preview: CollisionVolumePreview) -> SCNNode {
         let root = SCNNode()
@@ -1738,7 +1856,8 @@ struct PlateSceneView: UIViewRepresentable {
         var lastFilamentPaintRevision = -1
         var lastCollisionVolumeRevision: Int?
         private static let outlineCategory = 1 << 1
-        fileprivate static let selectableCategories = ~(outlineCategory | PlateSceneView.collisionVolumeCategory)
+        fileprivate static let selectableCategories = ~(outlineCategory | PlateSceneView.collisionVolumeCategory
+            | PlateSceneView.imexToolheadCategory)
         private weak var selectionOutline: SCNNode?
         var overhangTask: Task<Void, Never>?
         private var lastOverhangSettings: PrepareOverhangSettings?
@@ -1746,6 +1865,20 @@ struct PlateSceneView: UIViewRepresentable {
         private var toolheadTimer: Timer?
         private var displayedToolheadMove: Double?
         private var requestedToolheadMove: Double?
+
+        private var imexToolheadRenderer: IMEXToolheadRenderer?
+
+        fileprivate func updateIMEXToolheads(_ plan: PreviewIMEXToolheads?, in content: SCNNode) -> IMEXToolheadRenderer? {
+            if imexToolheadRenderer?.plan == plan { return imexToolheadRenderer }
+            imexToolheadRenderer?.root.removeFromParentNode()
+            imexToolheadRenderer = nil
+            guard let plan, plan.hasParallelCarriages else { return nil }
+            let renderer = IMEXToolheadRenderer(plan: plan)
+            content.addChildNode(renderer.root)
+            imexToolheadRenderer = renderer
+            stopToolheadMotion()
+            return renderer
+        }
 
         func stopToolheadMotion() {
             toolheadTimer?.invalidate()
@@ -1760,6 +1893,7 @@ struct PlateSceneView: UIViewRepresentable {
                   let start = displayedToolheadMove else {
                 stopToolheadMotion()
                 marker.position = position
+                imexToolheadRenderer?.move(to: position)
                 GCodePathGeometry.updateCursor(on: preview, through: move)
                 displayedToolheadMove = move
                 requestedToolheadMove = move
@@ -1775,7 +1909,10 @@ struct PlateSceneView: UIViewRepresentable {
                 guard let self, let marker, let preview else { timer.invalidate(); return }
                 let t = min(1, (ProcessInfo.processInfo.systemUptime - began) / 0.08)
                 let cursor = start + (move - start) * t
-                if let point = geometry.position(atMove: cursor) { marker.position = point }
+                if let point = geometry.position(atMove: cursor) {
+                    marker.position = point
+                    self.imexToolheadRenderer?.move(to: point)
+                }
                 GCodePathGeometry.updateCursor(on: preview, through: cursor)
                 self.displayedToolheadMove = cursor
                 if t >= 1 { timer.invalidate(); self.toolheadTimer = nil }

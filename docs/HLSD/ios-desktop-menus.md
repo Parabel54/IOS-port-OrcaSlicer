@@ -82,7 +82,7 @@ The desktop uses `add_common_view_menu_items` for camera presets and adds displa
 | `View → Show G-code Window` | All | Partial. **Preview controls → G-code source** displays command lines tied to the toolhead or selected layer. The desktop on-canvas window and its shortcut are absent. |
 | `View → Show 3D Navigator` | All | Available. **View → 3D Navigator** toggles the interactive camera cube. |
 | `View → Show Gridlines` | All | Available. **View → Gridlines** toggles the plate grid independently of the axes. |
-| `View → Show IDEX/IQEX Toolhead` | All | Missing. The generic Preview tool marker has no per-carriage footprint or IDEX/IQEX display toggle. |
+| `View → Show IDEX/IQEX Toolhead` | All | Available. Native Preview toggle for the active carriages’ clearance boxes. Nozzle markers follow the scrubber using desktop’s Copy/Mirror zone layout and use the assigned colors in Filament view. Available for native slices and reopened G-code with embedded IMEX settings. Firmware-managed zones and older G-code without those settings use the single tool marker. |
 | `View → Reset Window Layout` | All | Available. **View → Reset window layout** restores the regular-width sidebar, settings sheet height, camera, navigator and zoom control, and closes Preview controls. Models and settings are kept. |
 | `View → Show 3Dconnexion Settings` | All | Missing. No 3Dconnexion device controller or settings dialog. |
 | `View → Show Labels` | All | Partial. **View → Labels** shows object and copy names in Prepare. Labels hide while a gizmo is active and omit desktop sequential print order. |

@@ -91,4 +91,40 @@ ImexZoneLayout compute_imex_zone_layout(const DynamicPrintConfig& printer_cfg,
                                         const std::string&        process_mode,
                                         const BoundingBoxf&       bed_extents);
 
+// Printer fields carried in the G-code config block for standalone preview.
+inline constexpr const char *imex_preview_printer_keys[] = {
+    "is_imex", "imex_firmware_managed_zones", "imex_gantry_count", "imex_tools_per_gantry",
+    "imex_tool_layout", "imex_nozzle_clearance_x", "imex_nozzle_clearance_y", "imex_carriage_margin",
+    "imex_mode_names", "imex_mode_active_tools"
+};
+
+// Preview placement in the same XY frame as the primary toolpath and bed.
+struct ImexMarkerPlan
+{
+    // One entry per secondary carriage that owns a zone, in marker order. Each axis
+    // either TRACKS the primary (pos + term) or MIRRORS it about the boundary the two
+    // zones share (term - pos); which of the two, and the term itself, depend only on
+    // the zone geometry, so both are resolved up front.
+    struct Carriage
+    {
+        int   phys_head    = -1;   // physical head this carriage is, for its filament colour
+        bool  mirror_x     = false;
+        bool  mirror_y     = false;
+        float x_term       = 0.0f;
+        float y_term       = 0.0f;
+        float box_offset_x = 0.0f;
+        float box_offset_y = 0.0f;
+    };
+    std::vector<Carriage> carriages;        // empty => no secondary carriages to draw
+    int   pri_head = -1;                    // the primary's physical head, same purpose
+    float pri_box_offset_x = 0.0f;
+    float pri_box_offset_y = 0.0f;
+    float box_wx = 0.0f;                    // imex_nozzle_clearance_x / _y
+    float box_wy = 0.0f;
+};
+
+ImexMarkerPlan resolve_imex_marker_plan(const DynamicPrintConfig& printer_cfg,
+                                        const std::string& mode,
+                                        const BoundingBoxf& bed_extents);
+
 } // namespace Slic3r

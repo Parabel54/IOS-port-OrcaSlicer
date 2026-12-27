@@ -45,6 +45,8 @@
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/Flow.hpp"
+#include "libslic3r/IMEXHelpers.hpp"
+#include "libslic3r/IMEXZones.hpp"
 #include "libslic3r/format.hpp"
 #include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -422,9 +424,61 @@ static nlohmann::json capture_belt_preview(const GCodeProcessorResult &result, c
     return {{"machine_to_designed", std::move(rows)}, {"layer_heights", std::move(heights)}};
 }
 
+static nlohmann::json capture_imex_preview(const DynamicPrintConfig &config, const Pointfs &bed,
+                                          const std::string &mode, const std::string &head_map,
+                                          const ConfigOptionInts &pem, float z_offset)
+{
+    if (!imex_cfg_bool(config, "is_imex"))
+        return nullptr;
+
+    // Embedded G-code settings have not passed the printer profile editor's validation.
+    auto valid_grid_size = [&](const char *key, int count) {
+        const auto *definition = config.def()->get(key);
+        return definition && count >= definition->min && count <= definition->max;
+    };
+    const int gantries = imex_cfg_int(config, "imex_gantry_count");
+    const int tools_per_gantry = imex_cfg_int(config, "imex_tools_per_gantry");
+    if (!valid_grid_size("imex_gantry_count", gantries) || !valid_grid_size("imex_tools_per_gantry", tools_per_gantry))
+        return nullptr;
+    const int head_count = gantries * tools_per_gantry;
+    ImexMarkerPlan plan;
+    if (!bed.empty() && std::all_of(bed.begin(), bed.end(), [](const Vec2d &p) { return p.allFinite(); })) {
+        const BoundingBoxf bounds = get_extents(bed);
+        if ((bounds.max.array() > bounds.min.array()).all())
+            plan = resolve_imex_marker_plan(config, mode, bounds);
+    }
+    const auto plate_map = parse_imex_head_filament_map(head_map);
+    const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
+    auto carriages = nlohmann::json::array();
+    auto append = [&](int head, bool mirror_x, bool mirror_y, float x_term, float y_term,
+                      float box_offset_x, float box_offset_y) {
+        if (head < 0 || head >= head_count || !std::isfinite(x_term) || !std::isfinite(y_term))
+            return;
+        auto &carriage = carriages.emplace_back(nlohmann::json{
+            {"physical_head", head}, {"mirror_x", mirror_x}, {"mirror_y", mirror_y},
+            {"x_term", x_term}, {"y_term", y_term},
+            {"box_offset_x", std::isfinite(box_offset_x) ? box_offset_x : 0.f},
+            {"box_offset_y", std::isfinite(box_offset_y) ? box_offset_y : 0.f}});
+        const int index = resolve_filament_for_head(plate_map, pem, head);
+        ColorRGB color;
+        if (colors && index >= 0 && size_t(index) < colors->values.size() &&
+            decode_color(colors->values[index], color))
+            carriage["filament_color"] = encode_color(color);
+    };
+    if (!plan.carriages.empty() && plan.pri_head >= 0 && plan.pri_head < head_count) {
+        append(plan.pri_head, false, false, 0.f, 0.f, plan.pri_box_offset_x, plan.pri_box_offset_y);
+        for (const auto &carriage : plan.carriages)
+            append(carriage.phys_head, carriage.mirror_x, carriage.mirror_y, carriage.x_term, carriage.y_term,
+                   carriage.box_offset_x, carriage.box_offset_y);
+    }
+    return {{"width", std::isfinite(plan.box_wx) ? plan.box_wx : 0.f},
+            {"depth", std::isfinite(plan.box_wy) ? plan.box_wy : 0.f},
+            {"z_offset", std::isfinite(z_offset) ? z_offset : 0.f}, {"carriages", std::move(carriages)}};
+}
+
 // Sliced and opened G-code use the same interpreted motion/statistics contract.
 static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResult &result,
-                                    std::optional<double> slice_cost, nlohmann::json belt)
+                                    std::optional<double> slice_cost, nlohmann::json belt, nlohmann::json imex)
 {
     constexpr size_t normal_mode = static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal);
     const auto &stats = result.print_statistics;
@@ -588,6 +642,8 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
     if (!belt.is_null())
         metadata["belt"] = std::move(belt);
+    if (!imex.is_null())
+        metadata["imex"] = std::move(imex);
     // Batch slices release the session before the next plate. Expose the same
     // totals without re-decoding per-layer metadata or retaining the preview.
     s->last_total_meters = total_meters;
@@ -1251,8 +1307,16 @@ int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path,
             s->set_error("export_gcode returned empty path");
             return -4;
         }
+        nlohmann::json imex;
+        if (print.config().is_imex.value && !print.config().belt_printer.value) {
+            const auto &object_config = print.objects().front()->config();
+            imex = capture_imex_preview(job_config, print.config().printable_area.values,
+                object_config.imex_parallel_mode.value, object_config.imex_head_filament_map.value,
+                effective_physical_extruder_map(&print.config().physical_extruder_map,
+                    int(print.config().nozzle_diameter.values.size())), float(print.config().z_offset.value));
+        }
         capture_processed_gcode(s, result, print.print_statistics().total_cost,
-                                capture_belt_preview(result, print.config(), &print));
+                                capture_belt_preview(result, print.config(), &print), std::move(imex));
         auto sliced_plate = capture_sliced_plate(*s, print, result, out);
         if (s->cancel_requested)
             throw CanceledException();
@@ -1460,7 +1524,20 @@ int orca_session_load_gcode(orca_session_t *s, const char *path)
             config.apply(processor.export_config_for_render(), true);
             belt = capture_belt_preview(result, config, nullptr);
         }
-        capture_processed_gcode(&staged, result, std::nullopt, std::move(belt));
+        nlohmann::json imex;
+        const auto &embedded_imex = processor.imex_render_config();
+        if (belt.is_null() && embedded_imex.has("is_imex")) {
+            DynamicPrintConfig config;
+            config.apply(embedded_imex, true);
+            const auto *mode = config.option<ConfigOptionString>("imex_parallel_mode");
+            const auto *head_map = config.option<ConfigOptionString>("imex_head_filament_map");
+            const auto *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
+            const auto pem = effective_physical_extruder_map(config.option<ConfigOptionInts>("physical_extruder_map"),
+                                                           nozzles ? int(nozzles->values.size()) : 0);
+            imex = capture_imex_preview(config, result.printable_area, mode ? mode->value : std::string(),
+                head_map ? head_map->value : std::string(), pem, result.z_offset);
+        }
+        capture_processed_gcode(&staged, result, std::nullopt, std::move(belt), std::move(imex));
         s->preview_segments = std::move(staged.preview_segments);
         s->preview_total_segments = staged.preview_total_segments;
         s->preview_metadata = std::move(staged.preview_metadata);

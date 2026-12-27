@@ -32,6 +32,33 @@ struct PreviewBeltFrame: Decodable, Sendable {
     }
 }
 
+/// The native IMEX zone planner supplies one affine motion per active carriage.
+struct PreviewIMEXToolheads: Decodable, Equatable, Sendable {
+    struct Carriage: Decodable, Equatable, Sendable {
+        let physicalHead: Int
+        let mirrorX, mirrorY: Bool
+        let xTerm, yTerm: Float
+        let boxOffsetX, boxOffsetY: Float
+        let filamentColor: String?
+
+        func position(relativeTo primary: SIMD3<Float>) -> SIMD3<Float> {
+            SIMD3(xTerm + (mirrorX ? -primary.x : primary.x),
+                  yTerm + (mirrorY ? -primary.y : primary.y), primary.z)
+        }
+    }
+
+    let width, depth, zOffset: Float
+    let carriages: [Carriage]
+
+    var hasParallelCarriages: Bool { carriages.count > 1 }
+    var hasFootprints: Bool { width.isFinite && depth.isFinite && width > 0 && depth > 0 }
+    var boxHeight: Float { max(width, depth) }
+
+    func boxCenterOffset(for carriage: Carriage) -> SIMD3<Float> {
+        SIMD3(carriage.boxOffsetX + width / 2, carriage.boxOffsetY + depth / 2, zOffset + boxHeight / 2)
+    }
+}
+
 /// Native mass checkpoints are one-based. One slider stop can span multiple
 /// checkpoints, and purge-only moves can leave gaps in the displayed levels.
 struct PreviewMassTimeline {
