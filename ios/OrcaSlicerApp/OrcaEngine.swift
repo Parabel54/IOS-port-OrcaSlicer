@@ -1616,7 +1616,9 @@ final class OrcaEngine: ObservableObject {
         gcodePathNode = nil
         gcodeGeometry = nil
         previewLayerHeights = []
-        if is3MF && !append {
+        if let notice = orca_session_import_notice(s) {
+            lastMessage = String(cString: notice)
+        } else if is3MF && !append {
             lastMessage = "Opened project \(url.lastPathComponent) · \(objectCount) object(s) · config restored"
         } else {
             lastMessage = "Loaded \(url.lastPathComponent) · \(objectCount) object(s) · mesh ready"
