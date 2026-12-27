@@ -530,6 +530,7 @@ struct PlateSceneView: UIViewRepresentable {
     private static let imexToolheadCategory = 1 << 3
 
     var selectedObjectIndex: Int = -1
+    var allowsWholePlateGestures: Bool = true
     var gcodeNode: SCNNode? = nil
     var showGCode: Bool = false
     var toolheadPosition: SCNVector3?
@@ -2355,6 +2356,7 @@ struct PlateSceneView: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 dragObjectIndex = hitObjectIndex(view: view, screen: gesture.location(in: view)) ?? parent.selectedObjectIndex
+                guard dragObjectIndex >= 0 || parent.allowsWholePlateGestures else { return }
                 guard let model = view.scene?.rootNode.childNode(withName: "content", recursively: false)?.childNode(withName: "model", recursively: false) else { return }
                 if dragObjectIndex >= 0 { parent.onSelectObject?(dragObjectIndex) }
                 rotationNode = dragObjectIndex >= 0 ? model.childNode(withName: "object_\(dragObjectIndex)", recursively: false) : model
@@ -2550,8 +2552,8 @@ struct PlateSceneView: UIViewRepresentable {
                 if let idx = hitObjectIndex(view: view, screen: pt) {
                     dragObjectIndex = idx
                     parent.onSelectObject?(idx)
-                } else if parent.moveMode {
-                    // Move gizmo: drag selected (or all if none)
+                } else if parent.selectedObjectIndex >= 0 || parent.allowsWholePlateGestures {
+                    // Empty-bed drags only move a selection.
                     dragObjectIndex = parent.selectedObjectIndex
                 } else {
                     // Select mode on empty bed: fail this pan so SceneKit orbit can run

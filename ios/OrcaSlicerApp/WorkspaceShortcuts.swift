@@ -12,7 +12,7 @@ struct WorkspaceShortcutChord: Hashable {
     }
 
     var label: String {
-        (shift ? "⇧" : "") + (command ? "⌘" : "") + (input == "\r" ? "↩" : input.uppercased())
+        (shift ? "⇧" : "") + (command ? "⌘" : "") + (input == "\r" ? "↩" : input == "\u{1b}" ? "Esc" : input.uppercased())
     }
 }
 
@@ -63,6 +63,8 @@ struct WorkspaceShortcut {
         .init("z", "undo", scope: .prepare),
         .init("y", "redo", scope: .prepare),
         .init("z", "redo", scope: .prepare, shift: true),
+        .init("a", "selectAll", scope: .prepare),
+        .init("\u{1b}", "deselect", scope: .prepare, command: false),
         .init("c", "copy", scope: .prepare),
         .init("v", "paste", scope: .prepare),
 

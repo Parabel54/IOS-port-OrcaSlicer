@@ -843,7 +843,7 @@ struct OrcaRootView: View {
         case .preview: stage = .preview
         case .device: stage = .device
         }
-        let canCopy = engine.objectNames.indices.contains(engine.selectedObjectIndex)
+        let canCopy = engine.hasObjectSelection
         let available = workspaceActions.filter { $0.enabled && ($0.id != "copy" || canCopy) }.map { ($0.id, $0.title) }
         return WorkspaceShortcutRegistrationData(stage: stage,
             active: scenePhase == .active && engine.startupFinished, modal: shortcutModalPresented,
@@ -886,8 +886,14 @@ struct OrcaRootView: View {
             enabled: engine.gcodeURL != nil && !engine.previewFromFile) { exportSlicedProject() }
         add("undo", String(localized: "Undo"), edit, enabled: engine.canUndo) { engine.undo(); status = engine.lastMessage }
         add("redo", String(localized: "Redo"), edit, enabled: engine.canRedo) { engine.redo(); status = engine.lastMessage }
-        add("cut", String(localized: "Cut"), edit, "clipboard", enabled: model) { selectWorkspace(.prepare); editModelClipboard(.cut, target: transformTarget) }
-        add("copy", String(localized: "Copy"), edit, "clipboard", enabled: model) { editModelClipboard(.copy, target: transformTarget) }
+        add("selectAll", String(localized: "Select all objects"), edit, enabled: model) {
+            selectWorkspace(.prepare); engine.selectAllObjects(); status = engine.lastMessage
+        }
+        add("deselect", String(localized: "Deselect all"), edit, enabled: engine.hasObjectSelection) {
+            engine.clearSelection(); status = engine.lastMessage
+        }
+        add("cut", String(localized: "Cut"), edit, "clipboard", enabled: engine.hasObjectSelection) { selectWorkspace(.prepare); editModelClipboard(.cut, target: transformTarget) }
+        add("copy", String(localized: "Copy"), edit, "clipboard", enabled: engine.hasObjectSelection) { editModelClipboard(.copy, target: transformTarget) }
         add("paste", String(localized: "Paste"), edit, "clipboard", enabled: engine.canPasteModel) { selectWorkspace(.prepare); editModelClipboard(.paste, target: transformTarget) }
         for mode in GizmoMode.allCases {
             add("tool." + mode.rawValue, mode.rawValue, prepare, mode == .paintMMU ? "color filament material" : "model", enabled: model) {
@@ -4214,7 +4220,7 @@ struct OrcaRootView: View {
     private var transformEditor: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 12) {
             Text("Transform selection").font(.headline)
-            Text(engine.selectedObjectIndex < 0 ? "All objects" : engine.objectNames.indices.contains(engine.selectedObjectIndex) ? engine.objectNames[engine.selectedObjectIndex] : "Selection")
+            Text(engine.allObjectsSelected ? "All objects" : engine.objectNames.indices.contains(engine.selectedObjectIndex) ? engine.objectNames[engine.selectedObjectIndex] : "Select an object or choose All")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Transform", selection: Binding(get: { [.move, .rotate, .scale].contains(gizmoMode) ? gizmoMode : .move }, set: { gizmoMode = $0 })) {
                 Text("Move").tag(GizmoMode.move)
@@ -4272,7 +4278,7 @@ struct OrcaRootView: View {
                 }
             }
         }
-        .disabled(!engine.hasModel || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+        .disabled(!engine.hasObjectSelection || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
         .onChange(of: engine.meshRevision) { _ in transformTarget = .object }
         .onChange(of: engine.selectedObjectIndex) { _ in transformTarget = .object }
         .onDisappear { transformTarget = .object })
@@ -4284,12 +4290,12 @@ struct OrcaRootView: View {
         Button { editModelClipboard(.cut, target: target) } label: {
             Label("Cut", systemImage: "scissors")
         }
-        .disabled(busy || !engine.hasModel)
+        .disabled(busy || !engine.hasObjectSelection)
         .accessibilityIdentifier("cut-model-selection")
         Button { editModelClipboard(.copy, target: target) } label: {
             Label("Copy", systemImage: "doc.on.doc")
         }
-        .disabled(busy || !engine.hasModel)
+        .disabled(busy || !engine.hasObjectSelection)
         .accessibilityIdentifier("copy-model-selection")
         Button { editModelClipboard(.paste, target: target) } label: {
             Label("Paste", systemImage: "clipboard")
@@ -4311,8 +4317,8 @@ struct OrcaRootView: View {
     private var objectPickerRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                objectChip(title: "All", selected: engine.selectedObjectIndex < 0) {
-                    engine.selectedObjectIndex = -1
+                objectChip(title: "All", selected: engine.allObjectsSelected) {
+                    engine.selectAllObjects(); status = engine.lastMessage
                 }
                 ForEach(Array(engine.objectNames.enumerated()), id: \.offset) { i, name in
                     objectChip(title: name, selected: engine.selectedObjectIndex == i) {
@@ -4325,7 +4331,7 @@ struct OrcaRootView: View {
                         status = engine.lastMessage
                     }
                 }
-                .disabled(!engine.hasModel)
+                .disabled(!engine.hasObjectSelection)
                 toolChip("Copies", "square.stack.3d.up") { showMeshTools = true }
                     .disabled(!engine.objectNames.indices.contains(engine.selectedObjectIndex))
                 toolChip("Delete", "trash") {
@@ -4334,7 +4340,7 @@ struct OrcaRootView: View {
                         status = engine.lastMessage
                     }
                 }
-                .disabled(!engine.hasModel)
+                .disabled(!engine.hasObjectSelection)
                 toolChip("Clear", "xmark.rectangle") {
                     Task { @MainActor in
                         if await engine.clearPlateWithUndo() == false { operationError = engine.lastMessage }
@@ -4604,6 +4610,7 @@ struct OrcaRootView: View {
                 collisionVolumePreview: showCollisionVolumes && mainTab == .prepare ? engine.collisionVolumePreview : nil,
                 collisionVolumeRevision: engine.collisionVolumeRevision,
                 selectedObjectIndex: engine.selectedObjectIndex,
+                allowsWholePlateGestures: engine.allObjectsSelected,
                 gcodeNode: engine.gcodePathNode,
                 showGCode: mainTab == .preview,
                 toolheadPosition: engine.previewToolheadPosition,
@@ -7679,7 +7686,13 @@ private struct MeshToolsPanel: View {
     var body: some View {
         Form {
             Section("Selection") {
-                Picker("Object", selection: $engine.selectedObjectIndex) {
+                Picker("Object", selection: Binding(get: {
+                    engine.hasObjectSelection ? engine.selectedObjectIndex : -2
+                }, set: { index in
+                    if index == -2 { engine.clearSelection() }
+                    else { engine.selectedObjectIndex = index }
+                })) {
+                    Text("No selection").tag(-2)
                     Text("All objects").tag(-1)
                     ForEach(Array(engine.objectNames.enumerated()), id: \.offset) { i, name in Text(name).tag(i) }
                 }

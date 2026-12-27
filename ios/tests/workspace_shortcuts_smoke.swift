@@ -45,6 +45,11 @@ struct WorkspaceShortcutsSmoke {
         check(.init("n"), context(), "new")
         check(.init("r"), context(.device), nil)
         check(.init("s", shift: true), context(), "save")
+        check(.init("a"), context(), "selectAll")
+        check(.init("a"), context(text: true), nil)
+        check(.init("a"), context(.preview), nil)
+        check(.init("\u{1b}", command: false), context(), "deselect")
+        check(.init("\u{1b}", command: false), context(enabled: ["selectAll"]), nil)
         check(.init("v"), context(enabled: ["copy"]), nil)
         check(.init("g"), context(.preview, enabled: ["export-sliced"]), "export-sliced")
         for blocked in [context(active: false), context(modal: true), context(text: true), context(busy: true)] {

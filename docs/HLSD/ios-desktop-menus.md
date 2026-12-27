@@ -55,13 +55,13 @@ Desktop commands work with the desktop model selection, which can span objects, 
 | `Edit → Redo` | All | Available. Header Redo restores the next active-plate snapshot. |
 | `Edit → Cut` | All | Available. **Edit → Cut** moves the selected object or all objects to the model clipboard. **Edit selection** also targets a linked copy or a solid part. Cut supports Undo. |
 | `Edit → Copy` | All | Available. **Edit → Copy** retains model geometry, overrides and paint for pasting within the app, including across plates. Copy leaves the slice intact. |
-| `Edit → Paste` | All | Available. **Edit → Paste** inserts independent objects or copies on the current plate. Pasting a part requires selecting a destination object. Desktop keyboard shortcuts are pending. |
+| `Edit → Paste` | All | Available. **Edit → Paste** inserts independent objects or copies on the current plate. Pasting a part requires selecting a destination object. ⌘V respects the editing context. |
 | `Edit → Delete Selected` | Windows, Linux | Partial. **Objects and tools → Delete** removes the selected object, or clears the active plate when **All** is selected. The desktop selection can delete a selected set of objects, copies or parts. |
 | `Edit → Delete All` | All | Partial. **Objects and tools → Clear** removes objects from the active plate and can be undone. It does not delete objects from inactive plates. |
 | `Edit → Clone Selected` | All | Partial. **Duplicate** creates an independent object and **Copies** adjusts linked instances. No desktop `CloneDialog` for a grid of the current selection. |
 | `Edit → Duplicate Current Plate` | All | Available. The plate selector appends a plate copy including transforms, settings and calibration. Editing histories remain separate. |
-| `Edit → Select All` | All | Partial. The **All** object chip targets active-plate objects for applicable commands. There is no desktop-style multiselection or select-all across visible plates. |
-| `Edit → Deselect All` | All | Partial. Tapping empty space or using **All** clears the individual object index. There is no distinct deselected state for commands that interpret that index as the entire active plate. |
+| `Edit → Select All` | All | Partial. The **All** chip, Speed Dial and ⌘A select every active-plate object. Arbitrary object subsets and select-all across plates remain open. |
+| `Edit → Deselect All` | All | Available. Tap empty space, choose **Deselect**, or use Escape. Deselect blocks clipboard cuts, duplication, Delete and transforms. The **All** chip reselects the plate. |
 
 ## View
 

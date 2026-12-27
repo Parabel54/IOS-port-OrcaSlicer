@@ -79,7 +79,36 @@ final class OrcaEngine: ObservableObject {
     @Published var objectCount: Int = 0
     @Published var objectNames: [String] = []
     @Published private(set) var objectInstanceCounts: [Int] = []
-    @Published var selectedObjectIndex: Int = -1 // -1 = all / none
+    // The C API uses -1 for the whole plate. A tap on the empty bed must
+    // never turn a subsequent Delete, Cut or transform into a bulk edit.
+    private enum ObjectSelection: Equatable {
+        case none, all, one(Int)
+    }
+    @Published private var objectSelection = ObjectSelection.all
+
+    var selectedObjectIndex: Int {
+        get { if case .one(let index) = objectSelection { return index }; return -1 }
+        set { objectSelection = newValue < 0 ? .all : .one(newValue) }
+    }
+
+    var allObjectsSelected: Bool { hasModel && objectSelection == .all }
+    var hasObjectSelection: Bool {
+        hasModel && (allObjectsSelected || objectNames.indices.contains(selectedObjectIndex))
+    }
+
+    func selectAllObjects() {
+        guard hasModel else { return }
+        objectSelection = .all
+        lastMessage = String(localized: "Selected all objects on this plate")
+    }
+
+    private func requireObjectSelection(_ index: Int? = nil) -> Bool {
+        guard index.map({ objectNames.indices.contains($0) || ($0 == -1 && allObjectsSelected) }) ?? hasObjectSelection else {
+            lastMessage = String(localized: "Select an object or choose All on this plate.")
+            return false
+        }
+        return true
+    }
     @Published var boundsText: String = ""
     /// Model AABB Z (mm) for cut mid-height default
     @Published var modelMinZ: Float = 0
@@ -340,7 +369,7 @@ final class OrcaEngine: ObservableObject {
         var calibration: CalibrationSweep?
         var snapshot: URL?
         var name: String?
-        var selection = -1
+        var selection = ObjectSelection.all
         var undo: [UndoEntry] = []
         var redo: [UndoEntry] = []
     }
@@ -1920,7 +1949,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     func clearSelection() {
-        selectedObjectIndex = -1
+        objectSelection = .none
         lastMessage = "Nothing selected · tap an object to select"
     }
 
@@ -1991,20 +2020,15 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    /// Uses selectedObjectIndex when index omitted (-1 = all, or selection)
-    private var transformIndex: Int32 {
-        Int32(selectedObjectIndex)
-    }
-
     /// index -1 = all objects; default uses selectedObjectIndex
     func translate(dx: Float, dy: Float, dz: Float = 0, index: Int? = nil, recordUndo: Bool = true) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         // Prefer explicit index from drag; fall back to selection. Never silently no-op on bad index.
         var idx = index ?? selectedObjectIndex
         if idx < 0 {
-            // No selection: move all objects (same delta)
+            // The user targets the whole plate.
             idx = -1
         } else if idx >= objectCount && objectCount > 0 {
             idx = 0
@@ -2041,7 +2065,7 @@ final class OrcaEngine: ObservableObject {
     /// One Undo step for one numeric edit. Linked copies share solid volumes.
     @MainActor
     func applyTransform(_ operation: NumericTransform, target: TransformTarget) -> Bool {
-        guard requireIdleSession(), hasModel else { return false }
+        guard requireIdleSession(), requireObjectSelection(), hasModel else { return false }
         #if ORCA_LINKED
         guard let session else { return false }
         let object = selectedObjectIndex
@@ -2100,7 +2124,7 @@ final class OrcaEngine: ObservableObject {
 
     /// axis: 0=X, 1=Y, 2=Z
     func rotate(axis: Int, degrees: Float, index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         pushUndoSnapshot(label: "rotate")
@@ -2118,7 +2142,7 @@ final class OrcaEngine: ObservableObject {
 
     /// axis: 0=X, 1=Y, 2=Z
     func mirror(axis: Int, index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         pushUndoSnapshot(label: "mirror")
@@ -2135,7 +2159,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     func scale(x: Float, y: Float, z: Float, index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel, [x, y, z].allSatisfy({ $0.isFinite && $0 > 0 }) else { return }
         pushUndoSnapshot(label: "scale")
@@ -2172,7 +2196,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     func scale(factor: Float, index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         pushUndoSnapshot(label: "scale")
@@ -2188,7 +2212,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     func scaleToFit(marginMm: Float = 5, index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         pushUndoSnapshot(label: "scale-to-fit")
@@ -2204,7 +2228,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     func autoOrient(index: Int? = nil) {
-        guard requireIdleSession() else { return }
+        guard requireIdleSession(), requireObjectSelection(index) else { return }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return }
         pushUndoSnapshot(label: "auto-orient")
@@ -2617,7 +2641,7 @@ final class OrcaEngine: ObservableObject {
 
     @discardableResult
     func duplicateSelected() async -> Bool {
-        guard requireIdleSession() else { return false }
+        guard requireIdleSession(), requireObjectSelection() else { return false }
         return await editMesh(.duplicate(selectedObjectIndex >= 0 ? selectedObjectIndex : nil))
     }
 
@@ -2644,7 +2668,7 @@ final class OrcaEngine: ObservableObject {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let session else { return false }
-        guard action == .paste ? canPasteModel : hasModel else {
+        guard action == .paste ? canPasteModel : hasObjectSelection else {
             lastMessage = String(localized: "Select model geometry to edit the clipboard.")
             return false
         }
@@ -2724,7 +2748,7 @@ final class OrcaEngine: ObservableObject {
 
     @discardableResult
     func deleteSelected() async -> Bool {
-        guard requireIdleSession() else { return false }
+        guard requireIdleSession(), requireObjectSelection() else { return false }
         if selectedObjectIndex >= 0 { return await editMesh(.delete(selectedObjectIndex)) }
         return await clearPlateWithUndo()
     }
@@ -4451,7 +4475,7 @@ final class OrcaEngine: ObservableObject {
         switch action {
         case .add: target = PlateSlot()
         case .duplicate:
-            target = PlateSlot(calibration: calibration, name: modelName, selection: selectedObjectIndex)
+            target = PlateSlot(calibration: calibration, name: modelName, selection: objectSelection)
         case .select, .remove: target = plates[index]
         }
         let dest = platesDir.appendingPathComponent(UUID().uuidString)
@@ -4496,7 +4520,7 @@ final class OrcaEngine: ObservableObject {
             for entry in undoStack + redoStack { try? FileManager.default.removeItem(at: entry.url) }
             plates.remove(at: old)
         } else {
-            plates[old] = PlateSlot(calibration: calibration, snapshot: dest, name: modelName, selection: selectedObjectIndex,
+            plates[old] = PlateSlot(calibration: calibration, snapshot: dest, name: modelName, selection: objectSelection,
                                     undo: undoStack, redo: redoStack)
         }
         if adding { plates.append(target) }
@@ -4510,7 +4534,7 @@ final class OrcaEngine: ObservableObject {
         explodeFactor = 0
         hasModel = orca_session_object_count(session) > 0
         modelName = hasModel ? target.name : nil
-        selectedObjectIndex = hasModel ? target.selection : -1
+        objectSelection = hasModel ? target.selection : .all
         optionReadCache.removeAll()
         readBedSize()
         refreshObjectList()
@@ -4741,9 +4765,17 @@ final class OrcaEngine: ObservableObject {
               let originalCopies = objectInstanceCounts.first else {
             return "FAIL: instance history fixture needs a fresh single-object plate"
         }
-        let selection = selectedObjectIndex
+        let selection = objectSelection
         let message = lastMessage
-        defer { selectedObjectIndex = selection; lastMessage = message }
+        defer { objectSelection = selection; lastMessage = message }
+        clearSelection()
+        guard !hasObjectSelection, !allObjectsSelected, !(await deleteSelected()), !(await duplicateSelected()),
+              !(await editModelClipboard(.cut)), !applyTransform(.scale(2, 2, 2), target: .object),
+              !canUndo, objectCount == 1, objectInstanceCounts == [originalCopies] else {
+            return "FAIL: Deselect allowed a whole-plate edit"
+        }
+        selectAllObjects()
+        guard hasObjectSelection, allObjectsSelected else { return "FAIL: Select All did not restore the plate target" }
         selectedObjectIndex = 0
         let originalHeight = getOption("layer_height") ?? ""
         guard await editMesh(.copies(0)), !hasModel, canUndo else { return "FAIL: zero copies did not create undo" }
@@ -5518,7 +5550,7 @@ final class OrcaEngine: ObservableObject {
         case .duplicate(let target): index = target ?? -1; wholePlate = target == nil
         case .delete(let target): index = target; wholePlate = false
         case .arrange, .clearPlate: index = -1; wholePlate = true
-        case .repair: index = selectedObjectIndex; wholePlate = index < 0
+        case .repair: index = selectedObjectIndex; wholePlate = allObjectsSelected
         case .layerHeights(let target, _), .overrideValue(let target, _, _, _), .heightRange(let target, _, _):
             index = target; wholePlate = false
         default: index = selectedObjectIndex; wholePlate = false
