@@ -42,7 +42,12 @@ static preview geometry. The layered test measures repeated changes in
 brightness across adjacent walls of the same filament. Its GPU snapshot is
 retained with the JSON results for visual inspection.
 
-The same focused app also checks the [bundled plugin host](ios-plugin-runtime.md) against the exported G-code and Zmod checksum.
+The same app exercises the [bundled plugin host](ios-plugin-runtime.md). It
+verifies G-code Stamp output and the Zmod checksum, the Dock Panel Demo, and
+the original Fuzzy Slices script. The Fuzzy Slices check loads the signed
+`math` and `_random` frameworks through the bundled interpreter and requires
+actual jitter on the contour and hole of a fixture layer. Python failures
+appear in the renderer receipt and simulator logs.
 
 The app writes an atomic JSON receipt after each check. Progress receipts remain
 incomplete until the complete suite finishes. A receipt contains the checkout
