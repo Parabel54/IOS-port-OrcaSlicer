@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <set>
 #include <utility>
@@ -76,6 +77,14 @@ struct PlateMixedFilamentInfo
 };
 
 //BBS: define plate data list related structures
+// Small immutable assets captured while a sliced plate's model is available.
+struct SlicedPlateVisuals
+{
+    ThumbnailData cover, unlit, top, pick;
+    PlateBBoxData first_layer;
+    std::optional<size_t> wipe_tower;
+};
+
 struct PlateData
 {
     PlateData(int plate_id, std::set<std::pair<int, int>> &obj_to_inst_list, bool lock_state) : plate_index(plate_id), locked(lock_state)
@@ -108,6 +117,7 @@ struct PlateData
     std::string     thumbnail_file;
     std::string     no_light_thumbnail_file;
     ThumbnailData   plate_thumbnail;
+    std::shared_ptr<const SlicedPlateVisuals> sliced_visuals;
     std::string     top_file;
     std::string     pick_file;
     //ThumbnailData   pattern_thumbnail;

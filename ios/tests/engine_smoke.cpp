@@ -2297,8 +2297,41 @@ int main(int argc, char **argv)
         const std::string statistics = member("Metadata/plate_1.statistics.json");
         const std::string rels = member("Metadata/_rels/model_settings.config.rels");
         const std::string model = member("3D/3dmodel.model");
+        const auto png_dimensions = [](const std::string &value, unsigned int expected) {
+            if (value.size() < 24 || value.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0 ||
+                value.compare(12, 4, "IHDR") != 0)
+                return false;
+            const auto dimension = [&](size_t start) {
+                unsigned int result = 0;
+                for (size_t i = start; i < start + 4; ++i)
+                    result = (result << 8) | static_cast<unsigned char>(value[i]);
+                return result;
+            };
+            return dimension(16) == expected && dimension(20) == expected;
+        };
+        const std::string thumbnail = member("Metadata/plate_1.png");
+        const std::string unlit = member("Metadata/plate_no_light_1.png");
+        const std::string top = member("Metadata/top_1.png");
+        const std::string pick = member("Metadata/pick_1.png");
+        const std::string bounds = member("Metadata/plate_1.json");
+        const std::string settings = member("Metadata/model_settings.config");
+        const std::string cover_rels = member("_rels/.rels");
+        const auto bbox = bounds.find("\"bbox_all\":[");
+        double x0 = 0., y0 = 0., x1 = 0., y1 = 0.;
+        const bool visual_metadata =
+            png_dimensions(thumbnail, 256) && png_dimensions(unlit, 256) && thumbnail != unlit &&
+            png_dimensions(top, 256) && png_dimensions(pick, 256) &&
+            png_dimensions(member("Metadata/plate_1_small.png"), 128) &&
+            settings.find("Metadata/plate_1.json") != std::string::npos &&
+            settings.find("Metadata/pick_1.png") != std::string::npos &&
+            cover_rels.find("/Metadata/plate_1_small.png") != std::string::npos &&
+            bounds.find("\"bbox_objects\":[") != std::string::npos &&
+            bounds.find("\"first_layer_time\":") != std::string::npos && bbox != std::string::npos &&
+            std::sscanf(bounds.c_str() + bbox, "\"bbox_all\":[%lf,%lf,%lf,%lf", &x0, &y0, &x1, &y1) == 4 &&
+            x1 > x0 && y1 > y0;
         mz_zip_reader_end(&archive);
-        if (!require(packed_gcode == gcode && packed_gcode.find("; Host post-processing output") != std::string::npos,
+        if (!require(visual_metadata, "real model thumbnails, small cover, pick map and sliced first-layer bounds") ||
+            !require(packed_gcode == gcode && packed_gcode.find("; Host post-processing output") != std::string::npos,
                      "pack the actual post-processed G-code bytes") ||
             !require(md5.size() == 32 && md5.find_first_not_of("0123456789ABCDEF") == std::string::npos &&
                      rels.find("/Metadata/plate_1.gcode") != std::string::npos,
@@ -2328,12 +2361,28 @@ int main(int argc, char **argv)
                      "repeat sliced plate export without renumbering empty slots")) return 11;
         archive = {};
         if (!require(mz_zip_reader_init_file(&archive, all_path.c_str(), 0), "open multi-plate slice")) return 11;
+        const auto aggregate_bounds = bounds.substr(bbox, bounds.find(']', bbox) - bbox + 1);
         const bool all_match = member("Metadata/plate_1.gcode") == gcode && member("Metadata/plate_3.gcode") == gcode &&
             member("Metadata/plate_3.gcode.md5") == md5 && member("Metadata/plate_3.statistics.json") == statistics &&
             member("Metadata/_rels/model_settings.config.rels").find("/Metadata/plate_3.gcode") != std::string::npos &&
-            member("Metadata/project_settings.config").find("smoke-private-") == std::string::npos;
+            member("Metadata/project_settings.config").find("smoke-private-") == std::string::npos &&
+            member("Metadata/plate_3.png") == thumbnail && member("Metadata/plate_no_light_3.png") == unlit &&
+            member("Metadata/top_3.png") == top && member("Metadata/pick_3.png") == pick &&
+            member("Metadata/plate_3.json").find(aggregate_bounds) != std::string::npos &&
+            member("Metadata/plate_2.png").empty() &&
+            member("Metadata/plate_2.json").empty();
         mz_zip_reader_end(&archive);
-        if (!require(all_match, "all plate bytes, checksums, statistics and relationships")) return 11;
+        if (!require(all_match, "all plate bytes, checksums, statistics and sparse visual metadata")) return 11;
+        const orca_plate_export_t *only_third[] = {third.get()};
+        const auto third_path = directory + "/third.gcode.3mf";
+        archive = {};
+        if (!require(orca_session_export_sliced_plates(session.get(), only_third, 1, third_path.c_str()) == 0 &&
+                     mz_zip_reader_init_file(&archive, third_path.c_str(), 0),
+                     "export a retained slice when the first two plate slots are empty")) return 11;
+        const bool sparse_cover = member("_rels/.rels").find("/Metadata/plate_3_small.png") != std::string::npos &&
+            png_dimensions(member("Metadata/plate_3_small.png"), 128) && member("Metadata/plate_1.png").empty();
+        mz_zip_reader_end(&archive);
+        if (!require(sparse_cover, "the archive cover points to the first exported plate's real ID")) return 11;
         std::printf("PASS: sliced 3MF contains the finalized G-code and native plate metadata\n");
     }
     // A failed next slice must invalidate the prior successful statistics/preview.

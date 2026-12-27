@@ -6410,6 +6410,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         const size_t rels_plate_idx = (export_plate_idx < 0) ? 0 : static_cast<size_t>(export_plate_idx);
         bool rels_thumbnail_written = false;
         bool rels_small_thumbnail_written = false;
+        int rels_generated_plate_idx = export_plate_idx;
         if (!m_skip_static) {
             std::vector<bool> thumbnail_status(plate_data_list.size(), false);
             std::vector<bool> no_light_thumbnail_status(plate_data_list.size(), false);
@@ -6459,9 +6460,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" <<__LINE__ << boost::format(",add thumbnail %1%'s data into 3mf")%(index+1);
                     thumbnail_status[index] = true;
                     if (static_cast<size_t>(index) == rels_plate_idx) {
-                        //ORCA: this call also writes the _small companion
-                        rels_thumbnail_written       = true;
-                        rels_small_thumbnail_written = true;
+                        rels_thumbnail_written = true;
+                        rels_small_thumbnail_written = thumbnail_data[index]->width >= PLATE_THUMBNAIL_SMALL_WIDTH &&
+                                                       thumbnail_data[index]->height >= PLATE_THUMBNAIL_SMALL_HEIGHT;
                     }
                 }
             }
@@ -6500,6 +6501,43 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
             for (int i = 0; i < plate_data_list.size(); i++) {
                 PlateData *plate_data = plate_data_list[i];
+
+                if (const auto &visuals = plate_data->sliced_visuals) {
+                    const int index = plate_data->plate_index;
+                    if (visuals->cover.is_valid() && !thumbnail_status[i]) {
+                        if (!_add_thumbnail_file_to_archive(archive, visuals->cover, "Metadata/plate", index, true))
+                            return false;
+                        thumbnail_status[i] = true;
+                        if ((export_plate_idx < 0 && !rels_thumbnail_written) || index == export_plate_idx) {
+                            rels_generated_plate_idx = index;
+                            rels_thumbnail_written = true;
+                            rels_small_thumbnail_written = visuals->cover.width >= PLATE_THUMBNAIL_SMALL_WIDTH &&
+                                                           visuals->cover.height >= PLATE_THUMBNAIL_SMALL_HEIGHT;
+                        }
+                    }
+                    if (visuals->unlit.is_valid() && !no_light_thumbnail_status[i]) {
+                        if (!_add_thumbnail_file_to_archive(archive, visuals->unlit, "Metadata/plate_no_light", index))
+                            return false;
+                        no_light_thumbnail_status[i] = true;
+                    }
+                    if (visuals->top.is_valid() && !top_thumbnail_status[i]) {
+                        if (!_add_thumbnail_file_to_archive(archive, visuals->top, "Metadata/top", index))
+                            return false;
+                        top_thumbnail_status[i] = true;
+                    }
+                    if (visuals->pick.is_valid() && !pick_thumbnail_status[i]) {
+                        if (!_add_thumbnail_file_to_archive(archive, visuals->pick, "Metadata/pick", index))
+                            return false;
+                        pick_thumbnail_status[i] = true;
+                    }
+                    if (visuals->first_layer.is_valid()) {
+                        auto first_layer = visuals->first_layer;
+                        if (visuals->wipe_tower && index <= std::numeric_limits<int>::max() - 1000)
+                            first_layer.bbox_objs[*visuals->wipe_tower].id = index + 1000;
+                        if (!_add_bbox_file_to_archive(archive, first_layer, index))
+                            return false;
+                    }
+                }
 
                 if (!thumbnail_status[i] && !plate_data->thumbnail_file.empty() && (boost::filesystem::exists(plate_data->thumbnail_file))){
                     std::string dst_in_3mf = (boost::format("Metadata/plate_%1%.png") % (i + 1)).str();
@@ -6807,7 +6845,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         // Adds relationships file ("_rels/.rels").
         // The content of this file is the same for each OrcaSlicer 3mf.
         // The relationshis file contains a reference to the geometry file "3D/3dmodel.model", the name was chosen to be compatible with CURA.
-        if (!_add_relationships_file_to_archive(archive, {}, {}, {}, temp_data, export_plate_idx, rels_thumbnail_written, rels_small_thumbnail_written)) {
+        if (!_add_relationships_file_to_archive(archive, {}, {}, {}, temp_data, rels_generated_plate_idx, rels_thumbnail_written, rels_small_thumbnail_written)) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" <<__LINE__ << boost::format(", _add_relationships_file_to_archive failed\n");
             return false;
         }
@@ -6895,7 +6933,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << boost::format(", Unable to add thumbnail file to archive\n");
         }
 
-        if (generate_small_thumbnail && thumbnail_data.is_valid()) {
+        if (res && generate_small_thumbnail && thumbnail_data.is_valid() &&
+            thumbnail_data.width >= PLATE_THUMBNAIL_SMALL_WIDTH &&
+            thumbnail_data.height >= PLATE_THUMBNAIL_SMALL_HEIGHT) {
             //generate small size of thumbnail
             std::vector<unsigned char> small_pixels;
             small_pixels.resize(PLATE_THUMBNAIL_SMALL_WIDTH * PLATE_THUMBNAIL_SMALL_HEIGHT * 4);
@@ -6916,10 +6956,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                             a += (int)thumbnail_data.pixels[4 * ((i + m) * thumbnail_data.width + j + n) + 3];
                         }
                     }
-                    r = std::clamp(0, r / sw / sh, 255);
-                    g = std::clamp(0, g / sw / sh, 255);
-                    b = std::clamp(0, b / sw / sh, 255);
-                    a = std::clamp(0, a / sw / sh, 255);
+                    r = std::clamp(r / sw / sh, 0, 255);
+                    g = std::clamp(g / sw / sh, 0, 255);
+                    b = std::clamp(b / sw / sh, 0, 255);
+                    a = std::clamp(a / sw / sh, 0, 255);
                     small_pixels[4 * (i / sw * PLATE_THUMBNAIL_SMALL_WIDTH + j / sh) + 0] = (unsigned char)r;
                     small_pixels[4 * (i / sw * PLATE_THUMBNAIL_SMALL_WIDTH + j / sh) + 1] = (unsigned char)g;
                     small_pixels[4 * (i / sw * PLATE_THUMBNAIL_SMALL_WIDTH + j / sh) + 2] = (unsigned char)b;
@@ -6929,7 +6969,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
             size_t small_png_size = 0;
             void* small_png_data = tdefl_write_image_to_png_file_in_memory_ex((const void*)small_pixels.data(), PLATE_THUMBNAIL_SMALL_WIDTH, PLATE_THUMBNAIL_SMALL_HEIGHT, 4, &small_png_size, MZ_DEFAULT_COMPRESSION, 1);
-            if (png_data != nullptr) {
+            res = false;
+            if (small_png_data != nullptr) {
                 std::string thumbnail_name = (boost::format("%1%_%2%_small.png") % local_path % (index + 1)).str();
                 res = mz_zip_writer_add_mem(&archive, thumbnail_name.c_str(), (const void*)small_png_data, small_png_size, MZ_NO_COMPRESSION);
                 mz_free(small_png_data);
@@ -8466,7 +8507,8 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                 if (!plate_data->gcode_file.empty()) {
                     gcode_paths.push_back(plate_data->gcode_file);
                 }
-                if (plate_data->plate_thumbnail.is_valid()) {
+                const auto &visuals = plate_data->sliced_visuals;
+                if (plate_data->plate_thumbnail.is_valid() || (visuals && visuals->cover.is_valid())) {
                     std::string thumbnail_file_in_3mf = (boost::format(THUMBNAIL_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << THUMBNAIL_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << thumbnail_file_in_3mf << "\"/>\n";
                 }
@@ -8475,17 +8517,17 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << THUMBNAIL_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << thumbnail_file_in_3mf << "\"/>\n";
                 }
 
-                if (!plate_data->no_light_thumbnail_file.empty()){
+                if (!plate_data->no_light_thumbnail_file.empty() || (visuals && visuals->unlit.is_valid())) {
                     std::string no_light_thumbnail_file_in_3mf = (boost::format(NO_LIGHT_THUMBNAIL_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << NO_LIGHT_THUMBNAIL_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << no_light_thumbnail_file_in_3mf << "\"/>\n";
                 }
 
-                if (!plate_data->top_file.empty()) {
+                if (!plate_data->top_file.empty() || (visuals && visuals->top.is_valid())) {
                     std::string top_file_in_3mf = (boost::format(TOP_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << TOP_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << top_file_in_3mf << "\"/>\n";
                 }
 
-                if (!plate_data->pick_file.empty()) {
+                if (!plate_data->pick_file.empty() || (visuals && visuals->pick.is_valid())) {
                     std::string pick_file_in_3mf = (boost::format(PICK_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PICK_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << pick_file_in_3mf << "\"/>\n";
                 }
@@ -8494,7 +8536,7 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                     std::string pattern_file_in_3mf = (boost::format(PATTERN_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PATTERN_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << pattern_file_in_3mf << "\"/>\n";
                 }*/
-                if (!plate_data->pattern_bbox_file.empty()) {
+                if (!plate_data->pattern_bbox_file.empty() || (visuals && visuals->first_layer.is_valid())) {
                     std::string pattern_bbox_file_in_3mf = (boost::format(PATTERN_CONFIG_FILE_FORMAT) % (plate_data->plate_index + 1)).str();
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PATTERN_BBOX_FILE_ATTR << "\" " << VALUE_ATTR << "=\"" << std::boolalpha << pattern_bbox_file_in_3mf << "\"/>\n";
                 }

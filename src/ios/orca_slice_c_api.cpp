@@ -11,6 +11,7 @@
  */
 
 #include "orca_slice_c_api.h"
+#include "SlicedPlateThumbnail.hpp"
 #include "orca_layer_plugin.h"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Layer.hpp"
@@ -1143,6 +1144,137 @@ static void normalize_flush_config(DynamicPrintConfig &config)
     config.option<ConfigOptionFloats>("flush_multiplier_fast")->values.resize(nozzles, 1.);
 }
 
+static std::shared_ptr<const SlicedPlateVisuals> capture_sliced_visuals(
+    const Print &print, const GCodeProcessorResult &result, const PlateData &plate)
+{
+    auto visuals = std::make_shared<SlicedPlateVisuals>();
+    auto &first_layer = visuals->first_layer;
+    const auto &config = print.config();
+    const Vec3d origin = print.get_plate_origin();
+    first_layer.is_seq_print = config.print_sequence.value == PrintSequence::ByObject;
+    const auto first_extruder = print.get_tool_ordering().first_extruder();
+    if (first_extruder <= static_cast<unsigned int>(std::numeric_limits<int>::max())) {
+        first_layer.first_extruder = int(first_extruder);
+        if (!config.nozzle_diameter.values.empty())
+            first_layer.nozzle_diameter = float(config.nozzle_diameter.get_at(first_extruder));
+    }
+    first_layer.bed_type = bed_type_to_gcode_string(config.curr_bed_type.value);
+    first_layer.first_layer_time = result.initial_layer_time;
+    for (const auto &filament : plate.slice_filaments_info) {
+        first_layer.filament_ids.push_back(filament.id);
+        first_layer.filament_colors.push_back(filament.color);
+    }
+
+    // The desktop box uses the sliced object footprint, including its brim and
+    // translated instances. Model bounding boxes would miss those details.
+    BoundingBoxf first_layer_bounds;
+    auto add_box = [&](BBoxData data, const BoundingBoxBase<Vec2d> &box) {
+        first_layer_bounds.merge(box);
+        data.bbox = {box.min.x(), box.min.y(), box.max.x(), box.max.y()};
+        first_layer.bbox_objs.push_back(std::move(data));
+    };
+    for (auto *object : print.objects()) {
+        BBoxData data{};
+        const auto bounds = object->get_first_layer_bbox(data.area, data.layer_height, data.name);
+        if (bounds.defined) {
+            data.area *= SCALING_FACTOR * SCALING_FACTOR;
+            data.id = int(object->id().id);
+            add_box(std::move(data), unscaled(bounds));
+        }
+    }
+    if (const auto corners = print.first_layer_wipe_tower_corners(); !corners.empty()) {
+        auto bounds = unscaled(get_extents(corners));
+        bounds.translate(-Vec2d(origin.x(), origin.y()));
+        BBoxData data{};
+        data.name = "wipe_tower";
+        data.id = 1000;
+        data.layer_height = float(config.initial_layer_print_height.value);
+        data.area = float(bounds.size().x() * bounds.size().y());
+        visuals->wipe_tower = first_layer.bbox_objs.size();
+        add_box(std::move(data), bounds);
+    }
+    if (first_layer_bounds.defined)
+        first_layer.bbox_all = {first_layer_bounds.min.x(), first_layer_bounds.min.y(),
+                                first_layer_bounds.max.x(), first_layer_bounds.max.y()};
+
+    // Use the same model-part filtering and packed instance IDs as the desktop
+    // thumbnails. Keep only transforms and mesh references during the render.
+    struct Part {
+        const indexed_triangle_set *mesh;
+        Transform3d transform;
+        SlicedPlateThumbnail::Pixel color;
+        unsigned int instance_id;
+    };
+    const Vec3d eye = Vec3d(1., -1., 1.).normalized();
+    const Vec3d right = Vec3d::UnitZ().cross(eye).normalized();
+    Transform3d iso_view = Transform3d::Identity();
+    iso_view.linear().row(0) = right.transpose();
+    iso_view.linear().row(1) = eye.cross(right).transpose();
+    iso_view.linear().row(2) = eye.transpose();
+    BoundingBoxf3 iso_bounds, model_bounds;
+    std::vector<Part> parts;
+    for (const auto *object : print.objects()) {
+        for (const auto *volume : object->model_object()->volumes) {
+            if (!volume->is_model_part() || volume->mesh().empty())
+                continue;
+            ColorRGB color(0.22f, 0.68f, 0.65f);
+            const int filament = volume->extruder_id() - 1;
+            if (filament >= 0 && size_t(filament) < config.filament_colour.values.size())
+                decode_color(config.filament_colour.values[filament], color);
+            const auto local_bounds = volume->mesh().bounding_box();
+            for (const auto &instance : object->instances()) {
+                Transform3d transform = instance.model_instance->get_matrix() * volume->get_matrix();
+                transform.translation() -= origin;
+                iso_bounds.merge(local_bounds.transformed(iso_view * transform));
+                model_bounds.merge(local_bounds.transformed(transform));
+                parts.push_back({&volume->mesh().its, transform,
+                    {color.r_uchar(), color.g_uchar(), color.b_uchar(), 255},
+                    static_cast<unsigned int>(instance.model_instance->id().id)});
+            }
+        }
+    }
+    if (parts.empty())
+        return visuals;
+
+    const auto bed = get_extents(config.printable_area.values);
+    const bool use_bed = bed.defined && bed.size().minCoeff() > 0. &&
+                         bed.min.allFinite() && bed.max.allFinite();
+    const Vec2d top_center = use_bed ? bed.center() : Vec2d(model_bounds.center().head<2>());
+    const double top_span = use_bed ? bed.size().maxCoeff() : model_bounds.size().head<2>().maxCoeff();
+    const double iso_span = iso_bounds.size().head<2>().maxCoeff();
+    if (!(top_span > 0.) || !(iso_span > 0.) || !std::isfinite(top_span) || !std::isfinite(iso_span))
+        return visuals;
+    const double pixels = SlicedPlateThumbnail::resolution;
+    const auto project = [pixels](Transform3d view, const Vec2d &center, double span, double fill) {
+        const double scale = pixels * fill / span;
+        view.linear() *= scale;
+        view.translation() = Vec3d(pixels / 2. - scale * center.x(), pixels / 2. - scale * center.y(), 0.);
+        return view;
+    };
+    const auto iso = project(iso_view, iso_bounds.center().head<2>(), iso_span, 0.88);
+    const auto top = project(Transform3d::Identity(), top_center, top_span, use_bed ? 1. : 0.88);
+    SlicedPlateThumbnail cover(visuals->cover, visuals->unlit, false);
+    SlicedPlateThumbnail overhead(visuals->top, visuals->pick, true);
+    for (const auto &part : parts) {
+        const auto part_iso = (iso * part.transform).cast<float>();
+        const auto part_top = (top * part.transform).cast<float>();
+        size_t faces = 0;
+        for (const auto &face : part.mesh->indices) {
+            if ((faces++ & 8191) == 0 && print.canceled())
+                throw CanceledException();
+            const auto &vertices = part.mesh->vertices;
+            const std::array<Vec3f, 3> points{vertices[face[0]], vertices[face[1]], vertices[face[2]]};
+            cover.triangle({part_iso * points[0], part_iso * points[1], part_iso * points[2]},
+                           part.color, part.instance_id);
+            overhead.triangle({part_top * points[0], part_top * points[1], part_top * points[2]},
+                              part.color, part.instance_id);
+        }
+    }
+    cover.discard_if_empty();
+    overhead.discard_if_empty();
+    return visuals;
+}
+
 static std::unique_ptr<SlicedPlateExport> capture_sliced_plate(
     const orca_session_t &session, const Print &print, GCodeProcessorResult &result, const fs::path &path)
 {
@@ -1211,6 +1343,7 @@ static std::unique_ptr<SlicedPlateExport> capture_sliced_plate(
             if (object.instances[instance_index]->is_printable())
                 plate.objects_and_instances.emplace_back(int(object_index), int(instance_index));
     }
+    plate.sliced_visuals = capture_sliced_visuals(print, result, plate);
     return sliced;
 }
 
