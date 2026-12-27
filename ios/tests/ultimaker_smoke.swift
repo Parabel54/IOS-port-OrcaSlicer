@@ -35,6 +35,8 @@ struct UltiMakerSmoke {
         let encoded = try UltiMakerClient.encodeCredentials(pairing)
         let decoded = try UltiMakerClient.decodeCredentials(encoded)
         precondition(decoded == pairing)
+        let reordered = try UltiMakerClient.decodeCredentials(#"{"password":"fixture_key","username":"fixture_id"}"#)
+        precondition(reordered == pairing)
         #if canImport(Security)
         let suite = "orcaultimaker-smoke-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
@@ -45,8 +47,13 @@ struct UltiMakerSmoke {
         connections.save(name: "Loopback fixture", address: address, kind: UltiMakerClient.kind, apiKey: encoded)
         guard let saved = connections.printers.first else { throw Failure() }
         let savedCredentials = try connections.apiKey(for: saved)
-        precondition(savedCredentials == encoded &&
-                     !(String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self).contains("fixture_key")))
+        // Saving validates and re-encodes the pairing. JSON field order can differ.
+        let restoredPairing = try UltiMakerClient.decodeCredentials(savedCredentials)
+        precondition(restoredPairing == pairing, "Saved pairing must decode to the original credentials")
+        guard let metadata = defaults.data(forKey: "orca.ios.printer-connections.v1") else { throw Failure() }
+        let publicFields = String(decoding: metadata, as: UTF8.self)
+        precondition(!publicFields.contains(pairing.password) && !publicFields.contains(pairing.username),
+                     "Printer metadata must not contain pairing credentials")
         #endif
         let client = try UltiMakerClient(address: address, credentials: pairing)
         do {
