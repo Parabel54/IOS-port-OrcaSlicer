@@ -202,7 +202,7 @@ class DesktopMenusTests(unittest.TestCase):
                 '"Export all objects as one STL…"', '"Export all objects as STLs…"',
                 '"Export all objects as one DRC…"', '"Export all objects as DRCs…"', '"Export Generic 3MF…"',
             )),
-            (engine, 'func exportModels(', ('orca_session_export_models(',)),
+            (engine, 'func exportModels(', ('orca_session_export_models_with_draco_bits(' if read is read_tree else 'orca_session_export_models(',)),
             (engine, 'func rememberRecent(', ('recentModelPaths = list',)),
             (read(SCENE), 'enum CameraPreset:', (
                 'front = "Front"', 'right = "Right"', 'back = "Back"', 'left = "Left"',
@@ -264,9 +264,14 @@ class DesktopMenusTests(unittest.TestCase):
                 self.assertIn(f'editModelClipboard(.{command},', app)
             self.assertIn('await engine.startNewProject()', app)
             self.assertIn('engine.saveProject3MF(allPlates: true)', app)
+            self.assertIn('Toggle("Show G-code Window", isOn: $showGCodeWindow)', app)
+            overlay = code_body(app, 'private var previewCommandOverlay:')
+            for anchor in ('source.location(at: engine.previewToolheadMove', 'PreviewGCodeWindow(source:', 'showGCodeWindow = false'):
+                self.assertIn(anchor, overlay)
+            self.assertNotIn('DisclosureGroup("G-code source"', app)
         else:
             self.assertNotIn('recentModelPaths', app)
-        self.assertIn('DisclosureGroup("G-code source"', app)
+            self.assertIn('DisclosureGroup("G-code source"', app)
 
     def test_worktree_ios_routes(self):
         self.check_mobile(read_tree)

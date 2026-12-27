@@ -79,7 +79,7 @@ The desktop uses `add_common_view_menu_items` for camera presets and adds displa
 | `View → Use Perspective View` | All | Available. **Projection → Perspective**. |
 | `View → Use Orthogonal View` | All | Available. **Projection → Orthographic**. |
 | `View → Auto Perspective` | All | Available. **View → Auto Perspective** changes projection with the camera preset. |
-| `View → Show G-code Window` | All | Partial. **Preview controls → G-code source** displays command lines tied to the toolhead or selected layer. The desktop on-canvas window and its shortcut are absent. |
+| `View → Show G-code Window` | All | Available. In Preview, **View → Show G-code Window** or **C** toggles the overlay. The highlighted line follows the manual toolhead, playback or the last printable move on the selected layer. |
 | `View → Show 3D Navigator` | All | Available. **View → 3D Navigator** toggles the interactive camera cube. |
 | `View → Show Gridlines` | All | Available. **View → Gridlines** toggles the plate grid independently of the axes. |
 | `View → Show IDEX/IQEX Toolhead` | All | Available. Native Preview toggle for the active carriages’ clearance boxes. Nozzle markers follow the scrubber using desktop’s Copy/Mirror zone layout and use the assigned colors in Filament view. Available for native slices and reopened G-code with embedded IMEX settings. Firmware-managed zones and older G-code without those settings use the single tool marker. |
