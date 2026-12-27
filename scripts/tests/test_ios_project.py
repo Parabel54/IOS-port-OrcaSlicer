@@ -43,6 +43,7 @@ class ProjectGenerationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        (self.root / 'version.inc').write_text('set(SoftFever_VERSION "2.5.4")\n')
         (self.root / 'ios').mkdir()
         shutil.copy(SOURCE, self.root / 'ios/generate_xcodeproj.py')
         shutil.copytree(SOURCE.parent / 'licenses', self.root / 'ios/licenses')
@@ -63,6 +64,18 @@ class ProjectGenerationTests(unittest.TestCase):
         archive.parent.mkdir(parents=True, exist_ok=True)
         archive.write_bytes(b'!<arch>\n')
         return archive
+
+    def test_marketing_version_tracks_desktop_and_requires_numeric_components(self):
+        self.engine('iphoneos')
+        version = self.root / 'version.inc'
+        project = self.root / 'ios/OrcaSlicer.xcodeproj/project.pbxproj'
+        for number in ('2.5.4', '3.11.0'):
+            version.write_text(f'set(SoftFever_VERSION "{number}")\n')
+            result = self.generate('iphoneos')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(project.read_text().count(f'MARKETING_VERSION = {number};'), 2)
+        version.write_text('set(SoftFever_VERSION "invalid")')
+        self.assertNotEqual(self.generate('iphoneos').returncode, 0)
 
     def test_rejects_missing_empty_and_wrong_sdk_archives(self):
         self.assertNotEqual(self.generate('iphoneos').returncode, 0)
@@ -147,6 +160,7 @@ class ProjectGenerationTests(unittest.TestCase):
 
     def test_requires_profiles(self):
         self.engine('iphoneos')
+        self.assertEqual(self.generate('iphoneos').returncode, 0)
         shutil.rmtree(self.root / 'resources/profiles')
         self.assertNotEqual(self.generate('iphoneos').returncode, 0)
 

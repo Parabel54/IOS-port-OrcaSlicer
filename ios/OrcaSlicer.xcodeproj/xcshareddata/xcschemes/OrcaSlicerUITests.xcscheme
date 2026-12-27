@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="1640" version="1.3">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="9FFC549118F959EC84D19D58" BuildableName="OrcaSlicerUITests.xctest" BlueprintName="OrcaSlicerUITests" ReferencedContainer="container:OrcaSlicer.xcodeproj"/></BuildActionEntry></BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Release" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
+    <Testables><TestableReference skipped="NO" parallelizable="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="9FFC549118F959EC84D19D58" BuildableName="OrcaSlicerUITests.xctest" BlueprintName="OrcaSlicerUITests" ReferencedContainer="container:OrcaSlicer.xcodeproj"/></TestableReference></Testables>
+  </TestAction>
+</Scheme>

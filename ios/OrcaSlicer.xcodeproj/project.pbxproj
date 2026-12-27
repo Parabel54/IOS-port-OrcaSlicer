@@ -10,8 +10,10 @@
 		C614496105455D56BCAB2958 /* OrcaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* OrcaEngine.swift */; };
 		6E422DAB00D055799ADFD6F0 /* PlateSceneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* PlateSceneView.swift */; };
 		2210C3F04C685B07AF251E09 /* ProcessOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000C /* ProcessOptions.swift */; };
-		F167DC091FAA51DD8E264504 /* ControlsDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* ControlsDrawer.swift */; };
+		403EFC569BBC5DAC8FFA488E /* NativePostProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001A /* NativePostProcessing.swift */; };
 		55789C7F893C5327BFF3362B /* FlashforgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* FlashforgeClient.swift */; };
+		F2855D1046575829B1298374 /* FlashforgeTCPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* FlashforgeTCPClient.swift */; };
+		9C71839006745A7BBA71835D /* NativeOptionReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001C /* NativeOptionReader.swift */; };
 		0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; };
 		956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; };
 		4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; };
@@ -31,6 +33,9 @@
 		D4E4CEF854AC537C88407544 /* info in Resources */ = {isa = PBXBuildFile; fileRef = 5F5569D4CA9F5C6ABDB19321; };
 		D62E77C8C01F55FB919CF57A /* flush in Resources */ = {isa = PBXBuildFile; fileRef = 68C7ACB2D8F2527EBB4ED22B; };
 		A4416E6D82995B6082ED6F0C /* filament_mixing in Resources */ = {isa = PBXBuildFile; fileRef = C2CFDCAFE7B55B48BAFD400F; };
+		F02FB83F01EE57A896BEAA37 /* handy_models in Resources */ = {isa = PBXBuildFile; fileRef = 6CC0C24D26455DA1982FFD77; };
+		49552B07D4E95ABC906D836D /* licenses in Resources */ = {isa = PBXBuildFile; fileRef = 2DF800010BC6557EB8CE905A; };
+1627F11B422F5C3DA578B8CA = {isa = PBXBuildFile; fileRef = 0B93148EC7DD51248EEE31BE; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -42,8 +47,10 @@
 		A10000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000008 /* PlateSceneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlateSceneView.swift; sourceTree = "<group>"; };
 		A1000000000000000000000C /* ProcessOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessOptions.swift; sourceTree = "<group>"; };
-		A10000000000000000000019 /* ControlsDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlsDrawer.swift; sourceTree = "<group>"; };
+		A1000000000000000000001A /* NativePostProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePostProcessing.swift; sourceTree = "<group>"; };
 		A10000000000000000000018 /* FlashforgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashforgeClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000001B /* FlashforgeTCPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashforgeTCPClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000001C /* NativeOptionReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOptionReader.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; };
@@ -62,6 +69,10 @@
 		5F5569D4CA9F5C6ABDB19321 /* info */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/info; sourceTree = "<group>"; };
 		68C7ACB2D8F2527EBB4ED22B /* flush */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/flush; sourceTree = "<group>"; };
 		C2CFDCAFE7B55B48BAFD400F /* filament_mixing */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/filament_mixing; sourceTree = "<group>"; };
+		6CC0C24D26455DA1982FFD77 /* handy_models */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/handy_models; sourceTree = "<group>"; };
+		2DF800010BC6557EB8CE905A /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/licenses; sourceTree = "<group>"; };
+0B93148EC7DD51248EEE31BE /* WorkspaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tests/WorkspaceUITests.swift; sourceTree = "<group>"; };
+448C872151DA52B0A65287EC /* OrcaSlicerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = OrcaSlicerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -70,6 +81,7 @@
 			children = (
 				9E9902E359515B20B3342E90,
 				0624E6764D3F5E55BD56F52B,
+                0B93148EC7DD51248EEE31BE,
 			);
 			sourceTree = "<group>";
 		};
@@ -80,11 +92,15 @@
 				A10000000000000000000002 /* OrcaEngine.swift */,
 				A10000000000000000000008 /* PlateSceneView.swift */,
 				A1000000000000000000000C /* ProcessOptions.swift */,
+				2DF800010BC6557EB8CE905A /* licenses */,
+				6CC0C24D26455DA1982FFD77 /* handy_models */,
 				C2CFDCAFE7B55B48BAFD400F /* filament_mixing */,
 				68C7ACB2D8F2527EBB4ED22B /* flush */,
 				5F5569D4CA9F5C6ABDB19321 /* info */,
-				A10000000000000000000019 /* ControlsDrawer.swift */,
+				A1000000000000000000001A /* NativePostProcessing.swift */,
 				A10000000000000000000018 /* FlashforgeClient.swift */,
+				A1000000000000000000001B /* FlashforgeTCPClient.swift */,
+				A1000000000000000000001C /* NativeOptionReader.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -111,12 +127,19 @@
 			isa = PBXGroup;
 			children = (
 				E8F2D39A0AE75600AC68A15D /* OrcaSlicer.app */,
+                448C872151DA52B0A65287EC,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
+/* Begin PBXContainerItemProxy section */
+C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA2010D7B15585D82EB6B0C; proxyType = 1; remoteGlobalIDString = 3787D73AFF9952888A413911; remoteInfo = OrcaSlicer; };
+/* End PBXContainerItemProxy section */
+/* Begin PBXTargetDependency section */
+14FC65F4E6455140A9EEB4BC = {isa = PBXTargetDependency; target = 3787D73AFF9952888A413911; targetProxy = C649BBA53D1B5BA1818AD4FF; };
+/* End PBXTargetDependency section */
 /* Begin PBXNativeTarget section */
 		3787D73AFF9952888A413911 /* OrcaSlicer */ = {
 			isa = PBXNativeTarget;
@@ -135,6 +158,13 @@
 			productReference = E8F2D39A0AE75600AC68A15D /* OrcaSlicer.app */;
 			productType = "com.apple.product-type.application";
 		};
+9FFC549118F959EC84D19D58 /* OrcaSlicerUITests */ = {isa = PBXNativeTarget;
+    buildConfigurationList = E63C14778E7C5ADBA18B40BF;
+    buildPhases = (810B3DDAED6258569AF55800, 6ED38F9CF17158F887FCE1EA, 2389EB99BAAD55F18AF55CD8);
+    buildRules = (); dependencies = (14FC65F4E6455140A9EEB4BC);
+    name = OrcaSlicerUITests; productName = OrcaSlicerUITests;
+    productReference = 448C872151DA52B0A65287EC; productType = "com.apple.product-type.bundle.ui-testing";
+};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -143,7 +173,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
-				LastUpgradeCheck = 1600;
+				LastUpgradeCheck = 1600; TargetAttributes = {9FFC549118F959EC84D19D58 = {CreatedOnToolsVersion = 16.4; TestTargetID = 3787D73AFF9952888A413911; }; };
 			};
 			buildConfigurationList = EE1140893D405633AAD2CF83 /* Build configuration list for PBXProject "OrcaSlicer" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -159,6 +189,7 @@
 			projectRoot = "";
 			targets = (
 				3787D73AFF9952888A413911 /* OrcaSlicer */,
+                9FFC549118F959EC84D19D58,
 			);
 		};
 /* End PBXProject section */
@@ -170,6 +201,8 @@
 			files = (
 				E139BDA632985B149A95D282 /* OrcaSlicerLogo.png in Resources */,
 				E5AEA0B284CF5918B322CF85 /* Assets.xcassets in Resources */,
+				49552B07D4E95ABC906D836D /* licenses in Resources */,
+				F02FB83F01EE57A896BEAA37 /* handy_models in Resources */,
 				A4416E6D82995B6082ED6F0C /* filament_mixing in Resources */,
 				D62E77C8C01F55FB919CF57A /* flush in Resources */,
 				D4E4CEF854AC537C88407544 /* info in Resources */,
@@ -180,6 +213,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+2389EB99BAAD55F18AF55CD8 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -190,6 +224,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+6ED38F9CF17158F887FCE1EA = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -201,8 +236,10 @@
 				C614496105455D56BCAB2958 /* OrcaEngine.swift in Sources */,
 				6E422DAB00D055799ADFD6F0 /* PlateSceneView.swift in Sources */,
 				2210C3F04C685B07AF251E09 /* ProcessOptions.swift in Sources */,
-				F167DC091FAA51DD8E264504 /* ControlsDrawer.swift in Sources */,
+				403EFC569BBC5DAC8FFA488E /* NativePostProcessing.swift in Sources */,
 				55789C7F893C5327BFF3362B /* FlashforgeClient.swift in Sources */,
+				F2855D1046575829B1298374 /* FlashforgeTCPClient.swift in Sources */,
+				9C71839006745A7BBA71835D /* NativeOptionReader.swift in Sources */,
 				0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */,
 				956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */,
 				4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */,
@@ -216,6 +253,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+810B3DDAED6258569AF55800 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (1627F11B422F5C3DA578B8CA); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
@@ -272,8 +310,8 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 				);
-				MARKETING_VERSION = 2.5.1;
-				ORCA_PROFILE_REVISION = d8b0ff714f6c82f3a01b082aee4fa2bf1689399e4bd5ef30872b75c8fd0fe665;
+				MARKETING_VERSION = 2.5.4;
+				ORCA_PROFILE_REVISION = f6f3cf240c11f44b1fd8b2b88c794c7b11862d4bfd43df95e1df071a335cf38d;
 				ORCA_BUILD_REVISION = development;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "x86_64 i386";
 				ONLY_ACTIVE_ARCH = YES;
@@ -318,8 +356,8 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 				);
-				MARKETING_VERSION = 2.5.1;
-				ORCA_PROFILE_REVISION = d8b0ff714f6c82f3a01b082aee4fa2bf1689399e4bd5ef30872b75c8fd0fe665;
+				MARKETING_VERSION = 2.5.4;
+				ORCA_PROFILE_REVISION = f6f3cf240c11f44b1fd8b2b88c794c7b11862d4bfd43df95e1df071a335cf38d;
 				ORCA_BUILD_REVISION = development;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "x86_64 i386";
 				ONLY_ACTIVE_ARCH = YES;
@@ -338,6 +376,26 @@
 			};
 			name = Release;
 		};
+D6F859A83F41525599544EDC = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = com.orcaslicer.ios.uitests;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        GENERATE_INFOPLIST_FILE = YES; SWIFT_VERSION = 5.0;
+        IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+        SDKROOT = iphonesimulator; SUPPORTED_PLATFORMS = iphonesimulator;
+        TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = OrcaSlicer;
+        CODE_SIGNING_ALLOWED = NO;
+        LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+    }; };
+6C29A243FE765002BAF18E68 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = com.orcaslicer.ios.uitests;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        GENERATE_INFOPLIST_FILE = YES; SWIFT_VERSION = 5.0;
+        IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+        SDKROOT = iphonesimulator; SUPPORTED_PLATFORMS = iphonesimulator;
+        TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = OrcaSlicer;
+        CODE_SIGNING_ALLOWED = NO;
+        LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+    }; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -359,6 +417,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+E63C14778E7C5ADBA18B40BF = {isa = XCConfigurationList; buildConfigurations = (D6F859A83F41525599544EDC, 6C29A243FE765002BAF18E68); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = 0BA2010D7B15585D82EB6B0C /* Project object */;

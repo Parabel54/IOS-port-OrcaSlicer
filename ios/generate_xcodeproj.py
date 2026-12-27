@@ -4,6 +4,7 @@ from pathlib import Path
 import uuid
 import argparse
 import hashlib
+import re
 import os
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -15,6 +16,12 @@ args = parser.parse_args()
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
+# Keep the app's visible version aligned with the engine, independently of
+# SLIC3R_VERSION (the separate four-component profile compatibility version).
+version = re.search(r'^\s*set\(SoftFever_VERSION\s+"([0-9]+\.[0-9]+\.[0-9]+)"\s*\)',
+                    (REPO / "version.inc").read_text(), re.MULTILINE)
+if not version:
+    parser.error("Expected a numeric SoftFever_VERSION in version.inc")
 PROJ = ROOT / "OrcaSlicer.xcodeproj"
 PROJ.mkdir(exist_ok=True)
 
@@ -53,12 +60,13 @@ def ignore_desktop_files(directory, names):
     excluded = {".opc", ".dll", ".exe", ".so", ".dylib", ".pdb", ".lib", ".a"}
     return [name for name in names if Path(name).suffix.lower() in excluded or ".so." in name.lower()]
 
-if (REPO / "resources" / "profiles").is_dir():
+source_profiles = REPO / "resources" / "profiles"
+if source_profiles.is_dir():
     PROFILES_DIR.parent.mkdir(parents=True, exist_ok=True)
     if PROFILES_DIR.exists():
         shutil.rmtree(PROFILES_DIR)
-    shutil.copytree(REPO / "resources" / "profiles", PROFILES_DIR, ignore=ignore_desktop_files)
-has_profiles = PROFILES_DIR.is_dir() and any(PROFILES_DIR.glob("*.json"))
+    shutil.copytree(source_profiles, PROFILES_DIR, ignore=ignore_desktop_files)
+has_profiles = source_profiles.is_dir() and PROFILES_DIR.is_dir() and any(PROFILES_DIR.glob("*.json"))
 if args.require_engine and not has_profiles:
     parser.error("Official resources/profiles must be present for an engine build")
 # Official calibration meshes (temp tower, flow, PA, retraction, …)
@@ -151,7 +159,7 @@ def tgt_settings(name: str) -> str:
         "\t\t\t\tLIBRARY_SEARCH_PATHS = (",
         '\t\t\t\t\t"$(inherited)",',
         "\t\t\t\t);",
-        "\t\t\t\tMARKETING_VERSION = 2.5.1;",
+        f"\t\t\t\tMARKETING_VERSION = {version[1]};",
         f"\t\t\t\tORCA_PROFILE_REVISION = {PROFILE_REVISION};",
         f"\t\t\t\tORCA_BUILD_REVISION = {BUILD_REVISION};",
         # Link only the architecture in the selected simulator bundle.

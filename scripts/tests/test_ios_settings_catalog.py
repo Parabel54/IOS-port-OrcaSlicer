@@ -29,6 +29,14 @@ class DesktopSettingsTests(unittest.TestCase):
         self.assertLess(pages[2].index('Extruder'), pages[2].index('Motion ability'))
         self.assertEqual(pages[2][-1], 'Notes')
 
+    def test_type_one_prime_volumes_are_filament_settings_in_desktop_order(self):
+        locations, _ = generator.catalog()
+        regular = locations['1:filament_prime_volume']
+        nozzle_change = locations['1:filament_prime_volume_nc']
+        self.assertEqual(regular[:2], ('Multimaterial', 'Prime volume'))
+        self.assertEqual(nozzle_change[:2], regular[:2])
+        self.assertEqual(nozzle_change[2], regular[2] + 1)
+
     def test_generated_catalog_is_current(self):
         source = (ROOT/'ios/OrcaSlicerApp/ProcessOptions.swift').read_text()
         expected = generator.generated()
