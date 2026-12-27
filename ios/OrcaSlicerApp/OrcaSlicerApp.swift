@@ -3580,8 +3580,6 @@ struct OrcaRootView: View {
                 Section {
                     ForEach(engine.recentModelPaths, id: \.self) { key in
                         if let url = RecentProjectFiles.shared.resolve(key) {
-                            let toolpath = DocumentImportStore.isSlicedArchive(url) ||
-                                DocumentImportStore.toolpathExtensions.contains(url.pathExtension.lowercased())
                             Button {
                                 guard RecentProjectFiles.shared.reachable(url) else {
                                     recentUnavailable = true
@@ -3590,20 +3588,7 @@ struct OrcaRootView: View {
                                 showRecent = false
                                 documents.receive(url)
                             } label: {
-                                HStack {
-                                    Image(systemName: toolpath ? "square.3.layers.3d" : "cube")
-                                        .foregroundStyle(OrcaTheme.accent)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(url.lastPathComponent).lineLimit(2)
-                                        if let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
-                                           let bytes = values.fileSize, let modified = values.contentModificationDate {
-                                            Text("\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) · \(modified.formatted(date: .abbreviated, time: .shortened))")
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        } else {
-                                            Text("File unavailable").font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
+                                RecentFileRow(key: key, url: url)
                             }.buttonStyle(.plain)
                             .swipeActions {
                                 Button("Remove", role: .destructive) { engine.forgetRecent(key) }
@@ -6500,6 +6485,69 @@ private struct WorkspaceAction: Identifiable {
         let text = [title, section, keywords].joined(separator: " ")
         return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
             text.localizedStandardContains(String($0))
+        }
+    }
+}
+
+private struct RecentFileRow: View {
+    let key: String
+    let url: URL
+    @State private var details: RecentFileDetails?
+    @State private var didLoad = false
+
+    var body: some View {
+        let toolpath = DocumentImportStore.isSlicedArchive(url) ||
+            DocumentImportStore.toolpathExtensions.contains(url.pathExtension.lowercased())
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(OrcaTheme.elevated)
+                if let bytes = details?.thumbnail, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().scaledToFit().padding(3)
+                } else {
+                    Image(systemName: toolpath ? "square.3.layers.3d" : "cube")
+                        .foregroundStyle(OrcaTheme.accent)
+                }
+            }
+            .frame(width: 68, height: 58)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(url.lastPathComponent).lineLimit(2)
+                if let details {
+                    Text(summary(details)).font(.caption).foregroundStyle(.secondary)
+                    let bytes = ByteCountFormatter.string(fromByteCount: Int64(details.byteCount), countStyle: .file)
+                    if let modified = details.modified {
+                        Text("\(bytes) · \(modified.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text(bytes).font(.caption2).foregroundStyle(.secondary)
+                    }
+                } else if didLoad {
+                    Text("File unavailable").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: key) {
+            let result = await RecentFilePreviewStore.shared.details(for: key)
+            guard !Task.isCancelled else { return }
+            details = result
+            didLoad = true
+        }
+    }
+
+    private func summary(_ details: RecentFileDetails) -> String {
+        switch details.kind {
+        case .project: String(localized: "3MF project")
+        case .published: String(localized: "Published 3MF")
+        case .slicedProject:
+            details.plates > 0
+                ? String(localized: "Sliced 3MF · Plates \(details.plates)")
+                : String(localized: "Sliced 3MF")
+        case .gcode:
+            if let layers = details.layers {
+                String(localized: "G-code · Layers \(layers)")
+            } else { String(localized: "G-code") }
+        case .model: url.pathExtension.uppercased()
         }
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test both production archive readers with Orca's ZIP64 implementation.
+# Test production archive readers with Orca's ZIP64 implementation.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
@@ -17,3 +17,8 @@ cd "$ROOT"
     -isystem deps_src -isystem deps_src/miniz ios/tests/model_zip_smoke.cpp \
     "$work/archive.o" "$work/miniz.o" -o "$work/model-reader"
 "$work/model-reader" "$work"
+
+"${CXX:-clang++}" -std=c++17 -Wall -Wextra -Werror -pedantic-errors -Isrc/ios \
+    -isystem deps_src -isystem deps_src/miniz ios/tests/recent_3mf_smoke.cpp \
+    "$work/archive.o" "$work/miniz.o" -o "$work/recent-reader"
+"$work/recent-reader" "$work"

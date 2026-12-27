@@ -34,6 +34,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/ConnectionsPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecoveryView.swift" \
+  "$ROOT/ios/OrcaSlicerApp/RecentFilePreview.swift" \
   "$ROOT/ios/OrcaSlicerApp/DocumentImport.swift" \
   "$ROOT/ios/OrcaSlicerApp/NativeDocumentPicker.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaCloudAPI.swift" \
@@ -70,6 +71,11 @@ bash "$ROOT/scripts/test_ios_sliced_archive.sh"
 # Run storage and credential-isolation checks with injected secrets on the Mac host.
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  -D ORCA_RECENT_PARSER_ONLY "$ROOT/ios/OrcaSlicerApp/RecentFilePreview.swift" \
+  "$ROOT/ios/tests/recent_file_preview_smoke.swift" -o "$TEST_DIR/recent-file-preview"
+"$TEST_DIR/recent-file-preview"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterSetup.swift" \

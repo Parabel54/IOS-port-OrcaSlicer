@@ -108,6 +108,30 @@ ORCA_API void orca_sliced_plate_release(orca_plate_export_t *record);
 ORCA_API int orca_session_export_sliced_plates(orca_session_t *s, const orca_plate_export_t *const *records,
                                                int count, const char *output_path);
 
+/** Bounded, read-only probe of an existing 3MF for the Recent files list.
+ * The handle is confined to a single caller and does not require a slicer session.
+ */
+typedef struct orca_recent_3mf orca_recent_3mf_t;
+typedef struct orca_recent_3mf_info {
+    int sliced_plate_count;
+    int first_sliced_plate;
+    int has_project_settings;
+} orca_recent_3mf_info_t;
+
+typedef enum orca_recent_3mf_part {
+    ORCA_RECENT_3MF_RELATIONSHIPS = 0,
+    ORCA_RECENT_3MF_MODEL_PREFIX,
+    ORCA_RECENT_3MF_IMAGE
+} orca_recent_3mf_part_t;
+
+ORCA_API orca_recent_3mf_t *orca_recent_3mf_open(const char *path, orca_recent_3mf_info_t *info);
+/** image_path is used only for IMAGE and is a relative member name inside the
+ * archive. Returns owned bytes, or NULL when absent or unreadable. Use orca_free().
+ */
+ORCA_API unsigned char *orca_recent_3mf_read(orca_recent_3mf_t *reader, orca_recent_3mf_part_t part,
+                                            const char *image_path, size_t *size);
+ORCA_API void orca_recent_3mf_close(orca_recent_3mf_t *reader);
+
 /** Enumerate the positive plate IDs in a sliced 3MF in ascending order.
  * Copies up to capacity IDs to plate_ids and returns the total number of IDs.
  * Pass NULL and 0 to obtain the count. A ZIP with no matching plates returns 0.

@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -53,6 +55,8 @@ struct MobileZipReader {
     mz_zip_archive zip{};
     std::FILE *file = nullptr;
     bool limit_exceeded = false;
+    mz_uint max_entries = sliced_3mf_max_entries;
+    size_t max_directory_bytes = sliced_3mf_max_directory_bytes;
 
     ~MobileZipReader()
     {
@@ -76,8 +80,8 @@ struct MobileZipReader {
         zip.m_pAlloc_opaque = this;
         zip.m_pRealloc = [](void *opaque, void *address, size_t items, size_t size) -> void * {
             auto &reader = *static_cast<MobileZipReader *>(opaque);
-            if (reader.zip.m_total_files > sliced_3mf_max_entries ||
-                (size && items > sliced_3mf_max_directory_bytes / size)) {
+            if (reader.zip.m_total_files > reader.max_entries ||
+                (size && items > reader.max_directory_bytes / size)) {
                 reader.limit_exceeded = true;
                 return nullptr;
             }
@@ -115,14 +119,14 @@ int sliced_3mf_plate_id(mz_zip_archive &zip, mz_uint index)
 }
 
 int check_zip_member(mz_zip_archive &zip, const mz_zip_archive_file_stat &entry,
-                     std::string_view filename, mz_uint64 max_bytes)
+                     std::string_view filename, mz_uint64 max_bytes, bool prefix_only = false)
 {
     // Reject explicitly non-regular ZIP members, including Unix symlinks.
     const auto file_type = (entry.m_external_attr >> 16) & 0170000;
     if (entry.m_is_directory || (file_type && file_type != 0100000) ||
         !entry.m_is_supported || !entry.m_uncomp_size || !entry.m_comp_size)
         return Sliced3mfInvalidArchive;
-    if (entry.m_comp_size > max_bytes || entry.m_uncomp_size > max_bytes)
+    if (entry.m_comp_size > max_bytes || (!prefix_only && entry.m_uncomp_size > max_bytes))
         return Sliced3mfLimitExceeded;
     // Validate the member path and data bounds without imposing a descriptor
     // width. ZIP64 archives can still contain entries with 32-bit descriptors.
@@ -310,6 +314,115 @@ std::string safe_model_zip_path(std::string name)
 }
 
 } // namespace
+
+struct orca_recent_3mf {
+    MobileZipReader archive;
+};
+
+orca_recent_3mf_t *orca_recent_3mf_open(const char *path, orca_recent_3mf_info_t *info)
+{
+    if (!info) return nullptr;
+    *info = {};
+    if (!path || !*path) return nullptr;
+    try {
+        auto reader = std::make_unique<orca_recent_3mf>();
+        reader->archive.max_entries = 8192;
+        reader->archive.max_directory_bytes = 2 * 1024 * 1024;
+        if (reader->archive.open(path) != 0) return nullptr;
+        auto &zip = reader->archive.zip;
+        std::set<int> plates;
+        for (mz_uint index = 0; index < mz_zip_reader_get_num_files(&zip); ++index) {
+            const int plate = sliced_3mf_plate_id(zip, index);
+            mz_zip_archive_file_stat entry{};
+            if (plate > 0 && sliced_3mf_check_plate(zip, index, entry) == 0)
+                plates.insert(plate);
+        }
+        info->sliced_plate_count = static_cast<int>(plates.size());
+        info->first_sliced_plate = plates.empty() ? 0 : *plates.begin();
+        info->has_project_settings =
+            mz_zip_reader_locate_file(&zip, "Metadata/project_settings.config", nullptr, 0) >= 0 ||
+            mz_zip_reader_locate_file(&zip, "Metadata/Slic3r_PE.config", nullptr, 0) >= 0;
+        return reader.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void orca_recent_3mf_close(orca_recent_3mf_t *reader)
+{
+    delete reader;
+}
+
+unsigned char *orca_recent_3mf_read(orca_recent_3mf_t *reader, orca_recent_3mf_part_t part,
+                                   const char *image_path, size_t *size)
+{
+    if (!size) return nullptr;
+    *size = 0;
+    if (!reader) return nullptr;
+    constexpr size_t xml_bytes = 64 * 1024;
+    constexpr size_t image_bytes = 1024 * 1024;
+    const char *path;
+    size_t limit;
+    switch (part) {
+    case ORCA_RECENT_3MF_RELATIONSHIPS: path = "_rels/.rels"; limit = xml_bytes; break;
+    case ORCA_RECENT_3MF_MODEL_PREFIX: path = "3D/3dmodel.model"; limit = 8 * 1024 * 1024; break;
+    case ORCA_RECENT_3MF_IMAGE: path = image_path; limit = image_bytes; break;
+    default: return nullptr;
+    }
+    if (!path || !*path || std::strlen(path) >= MZ_ZIP_MAX_ARCHIVE_FILENAME_SIZE)
+        return nullptr;
+    if (part == ORCA_RECENT_3MF_IMAGE) {
+        const std::string_view member(path);
+        if (member.front() == '/' || member.find_first_of("\\:#?") != std::string_view::npos)
+            return nullptr;
+        for (size_t start = 0; start <= member.size();) {
+            const size_t end = member.find('/', start);
+            const auto component = member.substr(start, end == std::string_view::npos ? end : end - start);
+            if (component.empty() || component == "." || component == "..")
+                return nullptr;
+            if (end == std::string_view::npos) break;
+            start = end + 1;
+        }
+    }
+
+    try {
+        auto &zip = reader->archive.zip;
+        const int index = mz_zip_reader_locate_file(&zip, path, nullptr, 0);
+        const bool prefix = part == ORCA_RECENT_3MF_MODEL_PREFIX;
+        mz_zip_archive_file_stat entry{};
+        if (index < 0 || !mz_zip_reader_file_stat(&zip, index, &entry) ||
+            check_zip_member(zip, entry, entry.m_filename, limit, prefix) != 0)
+            return nullptr;
+
+        const size_t count = static_cast<size_t>(prefix ? std::min<mz_uint64>(xml_bytes, entry.m_uncomp_size) : entry.m_uncomp_size);
+        std::unique_ptr<unsigned char, decltype(&std::free)> bytes(static_cast<unsigned char *>(std::malloc(count)), &std::free);
+        if (!bytes) return nullptr;
+
+        if (prefix && entry.m_uncomp_size > count) {
+            struct Prefix {
+                unsigned char *buffer;
+                size_t capacity;
+                size_t written = 0;
+            } output{bytes.get(), count};
+            mz_zip_reader_extract_to_callback(&zip, index, [](void *opaque, mz_uint64 offset, const void *data, size_t length) {
+                auto &out = *static_cast<Prefix *>(opaque);
+                if (offset != out.written) return size_t{0};
+                const size_t copy = std::min(length, out.capacity - out.written);
+                std::memcpy(out.buffer + out.written, data, copy);
+                out.written += copy;
+                return out.written == out.capacity ? size_t{0} : copy;
+            }, &output, 0);
+            // Reaching the prefix limit intentionally stops decompression.
+            if (output.written != count) return nullptr;
+        } else if (!mz_zip_reader_extract_to_mem(&zip, index, bytes.get(), count, 0)) {
+            return nullptr;
+        }
+        *size = count;
+        return bytes.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
 
 int orca_sliced_3mf_read(const char *archive_path, int *plate_ids, int capacity)
 {

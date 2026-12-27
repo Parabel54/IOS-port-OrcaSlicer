@@ -45,7 +45,7 @@ def uid(key):
 
 IDs = {k: uid(k) for k in [
     "project", "target", "sources", "resources", "frameworks", "product",
-    "swift_app", "swift_engine", "swift_preview_data", "swift_toolpath_obj", "swift_measure", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
+    "swift_app", "swift_engine", "swift_preview_data", "swift_toolpath_obj", "swift_measure", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_recent_file_preview", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
     "swift_creality_print", "swift_elegoo_link", "swift_network_diagnostics", "swift_desktop_help", "swift_scene_benchmark", "swift_workspace_shortcuts", "swift_publish_3mf", "swift_printer_setup", "desktop_tips", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
     "config_list_proj", "config_list_tgt",
     "debug_proj", "release_proj", "debug_tgt", "release_tgt",
@@ -288,6 +288,7 @@ pbx = f'''// !$*UTF8*$!
 		{IDs["swift_orcacloudapi"]} /* OrcaCloudAPI.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000014 /* OrcaCloudAPI.swift */; }};
 		{IDs["swift_nativedocumentpicker"]} /* NativeDocumentPicker.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000013 /* NativeDocumentPicker.swift */; }};
 		{IDs["swift_documentimport"]} /* DocumentImport.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000012 /* DocumentImport.swift */; }};
+		{IDs["swift_recent_file_preview"]} /* RecentFilePreview.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F80C3F63118A53DE8E61B9C2 /* RecentFilePreview.swift */; }};
 		{IDs["swift_startup_view"]} /* StartupRecoveryView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000011 /* StartupRecoveryView.swift */; }};
 		{IDs["swift_startup"]} /* StartupRecovery.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000010 /* StartupRecovery.swift */; }};
 		{IDs["swift_connections_panel"]} /* ConnectionsPanel.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000000F /* ConnectionsPanel.swift */; }};
@@ -332,6 +333,7 @@ pbx = f'''// !$*UTF8*$!
 		A10000000000000000000014 /* OrcaCloudAPI.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAPI.swift; sourceTree = "<group>"; }};
 		A10000000000000000000013 /* NativeDocumentPicker.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDocumentPicker.swift; sourceTree = "<group>"; }};
 		A10000000000000000000012 /* DocumentImport.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentImport.swift; sourceTree = "<group>"; }};
+		F80C3F63118A53DE8E61B9C2 /* RecentFilePreview.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentFilePreview.swift; sourceTree = "<group>"; }};
 		A10000000000000000000011 /* StartupRecoveryView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupRecoveryView.swift; sourceTree = "<group>"; }};
 		A10000000000000000000010 /* StartupRecovery.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupRecovery.swift; sourceTree = "<group>"; }};
 		A1000000000000000000000F /* ConnectionsPanel.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionsPanel.swift; sourceTree = "<group>"; }};
@@ -380,6 +382,7 @@ pbx = f'''// !$*UTF8*$!
 				A10000000000000000000014 /* OrcaCloudAPI.swift */,
 				A10000000000000000000013 /* NativeDocumentPicker.swift */,
 				A10000000000000000000012 /* DocumentImport.swift */,
+				F80C3F63118A53DE8E61B9C2 /* RecentFilePreview.swift */,
 				A10000000000000000000011 /* StartupRecoveryView.swift */,
 				A10000000000000000000010 /* StartupRecovery.swift */,
 				A1000000000000000000000F /* ConnectionsPanel.swift */,
@@ -510,6 +513,7 @@ pbx = f'''// !$*UTF8*$!
 				{IDs["swift_orcacloudapi"]} /* OrcaCloudAPI.swift in Sources */,
 				{IDs["swift_nativedocumentpicker"]} /* NativeDocumentPicker.swift in Sources */,
 				{IDs["swift_documentimport"]} /* DocumentImport.swift in Sources */,
+				{IDs["swift_recent_file_preview"]} /* RecentFilePreview.swift in Sources */,
 				{IDs["swift_startup_view"]} /* StartupRecoveryView.swift in Sources */,
 				{IDs["swift_startup"]} /* StartupRecovery.swift in Sources */,
 				{IDs["swift_connections_panel"]} /* ConnectionsPanel.swift in Sources */,
