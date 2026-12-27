@@ -257,12 +257,17 @@ final class OrcaEngine: ObservableObject {
     @Published var previewThroughMove = Int.max
     @Published private(set) var previewBuilding = false
     @Published private(set) var previewLightweight = false
-    var previewGlossyToolpaths = false {
-        didSet {
-            guard oldValue != previewGlossyToolpaths, gcodeGeometry != nil else { return }
-            previewRefreshTask?.cancel()
-            applyPreviewLayer()
-        }
+    private var previewAppearance = GCodePathGeometry.Appearance()
+
+    func setPreviewAppearance(_ appearance: GCodePathGeometry.Appearance) {
+        let previous = previewAppearance
+        previewAppearance = appearance
+        guard let geometry = gcodeGeometry,
+              previous.glossy != appearance.glossy ||
+              (previous.translucentFilaments != appearance.translucentFilaments &&
+               geometry.hasTranslucentFilaments(in: previewColorMode)) else { return }
+        previewRefreshTask?.cancel()
+        applyPreviewLayer()
     }
 
     // MARK: System presets (all vendors / printers / process / filament)
@@ -1831,7 +1836,7 @@ final class OrcaEngine: ObservableObject {
         let toolMarker = previewShowToolMarker && previewIMEXToolheads?.hasParallelCarriages != true
         let cog = previewShowCenterOfGravity
         let lightweight = previewLightweight || geo.moveCount > 250_000
-        let glossy = previewGlossyToolpaths
+        let appearance = previewAppearance
         previewBuilding = true
         let work = Task.detached(priority: .userInitiated) {
             let filtered = geo.filtered(minZ: lo, maxZ: hi, hiddenFeatures: hidden,
@@ -1840,7 +1845,8 @@ final class OrcaEngine: ObservableObject {
             // filters. A single layer must be scrubbable across the entire slider.
             let range = geo.moveRange(minZ: lo, maxZ: hi, cancelled: { Task.isCancelled })
             let node = filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker,
-                showCenterOfGravity: cog, lightweight: lightweight, glossy: glossy, trackCursor: true,
+                showCenterOfGravity: cog, lightweight: lightweight, glossy: appearance.glossy,
+                translucentFilaments: appearance.translucentFilaments, trackCursor: true,
                 cursorSource: geo, cancelled: { Task.isCancelled })
             return (node, range, filtered.firstSolidExtrusionPosition(cancelled: { Task.isCancelled }))
         }
@@ -3777,6 +3783,8 @@ final class OrcaEngine: ObservableObject {
         let plateCenters: [PreviewMassTimeline.Sample]?
         let belt: PreviewBeltFrame?
         let imex: PreviewIMEXToolheads?
+        let translucentToolPalette: [UInt32]?
+        let opaqueFilamentLayers: [UInt32]?
     }
 
     struct PreviewArchive {
@@ -3966,6 +3974,7 @@ final class OrcaEngine: ObservableObject {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try? decoder.decode(PreviewMetadata.self, from: data)
         }
+        let opaqueFilamentLayers = Set(metadata?.opaqueFilamentLayers ?? [])
         let fileDensities = metadata?.filamentDensities ?? []
         let filamentDensities = fileDensities.isEmpty ? densities : fileDensities
         var segments: UnsafePointer<orca_preview_segment_t>?
@@ -4022,7 +4031,9 @@ final class OrcaEngine: ObservableObject {
                     flow: move.volumetric_flow, actualFlow: move.actual_volumetric_flow,
                     fan: move.fan_speed, temperature: move.temperature, pressureAdvance: move.pressure_advance,
                     acceleration: move.acceleration, jerk: move.jerk, layerTime: move.layer_duration,
-                    tool: Int(move.extruder_id), colorID: Int(move.color_id), rgba: move.color_rgba)
+                    tool: tool, colorID: Int(move.color_id), rgba: move.color_rgba,
+                    opaqueFilamentLayer: !opaqueFilamentLayers.isEmpty && move.color_rgba & 255 < 255 &&
+                        opaqueFilamentLayers.contains(move.layer_id))
                 if !kind.isMarker, !paths.isEmpty {
                     let index = paths.count - 1
                     if let previousEnd = paths[index].points.last,
@@ -4047,6 +4058,7 @@ final class OrcaEngine: ObservableObject {
                 widthRange: (minWidth <= maxWidth ? minWidth : defW)...(maxWidth > 0 ? maxWidth : defW),
                 layerHeightRange: (minHeight <= maxHeight ? minHeight : 0.2)...(maxHeight > 0 ? maxHeight : 0.2),
                 defaultWidth: defW, beltFrame: metadata?.belt)
+            path.translucentToolPalette = metadata?.translucentToolPalette ?? []
             path.prepareColorRanges()
             if let centers = metadata?.plateCenters, !centers.isEmpty {
                 let timeline = PreviewMassTimeline(centers, heights: layerZ)

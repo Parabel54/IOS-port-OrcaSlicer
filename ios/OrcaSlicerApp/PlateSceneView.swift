@@ -3125,6 +3125,11 @@ struct MeshGeometry: Sendable {
 // MARK: - G-code path preview (slic3r Z-up; parent content rotates)
 
 struct GCodePathGeometry {
+    struct Appearance: Equatable, Sendable {
+        var glossy = false
+        var translucentFilaments = false
+    }
+
     // Names and metrics follow libvgcode::EViewType; Z height is an extra mobile view.
     enum ColorMode: String, CaseIterable, Identifiable {
         case summary, feature, filament, speed, actualSpeed, acceleration, jerk
@@ -3203,6 +3208,7 @@ struct GCodePathGeometry {
         var tool: Int = 0
         var colorID: Int = 0
         var rgba: UInt32 = 0x009688ff
+        var opaqueFilamentLayer = false
     }
 
     struct Segment {
@@ -3252,6 +3258,7 @@ struct GCodePathGeometry {
     var toolIDs: [Int] = []
     var filamentIDs: [Int] = []
     var filamentPalette: [Int: UInt32] = [:]
+    var translucentToolPalette: [UInt32] = []
     var centerOfGravity: SCNVector3?
     var plateMass: PreviewMassTimeline?
     var printedCenter: SCNVector3?
@@ -3419,7 +3426,7 @@ struct GCodePathGeometry {
         }
         return GCodePathGeometry(
             segments: out, zMin: zMin, zMax: zMax,
-            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity,
+            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, translucentToolPalette: translucentToolPalette, centerOfGravity: centerOfGravity,
             plateMass: plateMass, printedCenter: plateMass?.partial(through: maxZ).map { SCNVector3($0.x, $0.y, $0.z) },
             boundsMin: boundsMin, boundsMax: boundsMax, beltFrame: beltFrame, showRawBelt: showRawBelt,
             designedBoundsMin: designedBoundsMin, designedBoundsMax: designedBoundsMax, designedHeightRange: designedHeightRange
@@ -3517,13 +3524,17 @@ struct GCodePathGeometry {
 
     /// Check actual GPU color conversion: raw byte attributes previously rendered
     /// a white model despite passing all topology and buffer-layout assertions.
-    private static func compactColorSample(glossy: Bool) -> SIMD4<Int32>? {
+    private static func compactColorSample(glossy: Bool, rgba: UInt32? = nil,
+                                           translucent: Bool = false) -> SIMD4<Int32>? {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let scene = SCNScene()
-        scene.background.contents = UIColor.black
-        let path = Segment(points: [SCNVector3(-1, 0, 0), SCNVector3(1, 0, 0)],
+        scene.background.contents = rgba == nil ? UIColor.black : UIColor.blue
+        var path = Segment(points: [SCNVector3(-1, 0, 0), SCNVector3(1, 0, 0)],
             feature: "Outer wall", width: 1, feedrate: 1200)
-        scene.rootNode.addChildNode(GCodePathGeometry(segments: [path]).makeNode(color: .white, lightweight: true, glossy: glossy))
+        if let rgba { path.metrics.rgba = rgba }
+        scene.rootNode.addChildNode(GCodePathGeometry(segments: [path]).makeNode(color: .white,
+            colorMode: rgba == nil ? .feature : .filament, lightweight: true, glossy: glossy,
+            translucentFilaments: translucent))
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.usesOrthographicProjection = true
@@ -3575,6 +3586,39 @@ struct GCodePathGeometry {
         guard let standard = compactColorSample(glossy: false),
               let glossy = compactColorSample(glossy: true) else { return false }
         return glossy.z > standard.z && glossy.x > glossy.y && glossy.y > glossy.z && glossy.w == standard.w
+            && translucentToolpathsSmokeTest()
+    }
+
+    private static func translucentToolpathsSmokeTest() -> Bool {
+        var wall = Segment(points: [SCNVector3Zero, SCNVector3(10, 0, 0)], feature: "Outer wall",
+            width: 0.4, feedrate: 600, firstMove: 0, lastMove: 0)
+        let solid = wall
+        wall.metrics.rgba = 0xff000000
+        let translucent = wall
+        wall.metrics.opaqueFilamentLayer = true
+        let paths = GCodePathGeometry(segments: [translucent], translucentToolPalette: [0xff000080])
+        guard paths.beadAppearance(for: translucent, mode: .feature, translucent: true).opacity == 255,
+              paths.beadAppearance(for: translucent, mode: .tool, translucent: true).opacity == 128,
+              paths.beadAppearance(for: wall, mode: .summary, translucent: true).opacity == 255,
+              paths.beadAppearance(for: solid, mode: .filament, translucent: true).opacity == 255 else { return false }
+        for lightweight in [true, false] {
+            let root = paths.makeNode(color: .white, colorMode: .filament, lightweight: lightweight,
+                                      translucentFilaments: true, trackCursor: true)
+            guard let material = root.childNodes.first?.geometry?.firstMaterial,
+                  material.blendMode == .alpha, material.readsFromDepthBuffer, !material.writesToDepthBuffer,
+                  abs(material.transparency - 26.0 / 255) < 0.0001,
+                  let renderer = cursorRenderer(for: root), renderer.batches.count == 1 else { return false }
+            updateCursor(on: root, through: -0.5)
+            let partial = root.childNode(withName: "partial-toolpath", recursively: false)?.geometry
+            guard partial?.firstMaterial === material, renderer.batches[0].element.primitiveRange.length == 0,
+                  abs((partial?.boundingBox.max.x ?? -1) - 5) < 0.001 else { return false }
+            updateCursor(on: root, through: 0)
+            guard renderer.batches[0].element.primitiveRange.length > 0 else { return false }
+        }
+        guard let opaque = compactColorSample(glossy: false, rgba: 0xff000080),
+              let blended = compactColorSample(glossy: false, rgba: 0xff000080, translucent: true) else { return false }
+        // The blue background must be visible through the red bead only when enabled.
+        return opaque.x > 120 && opaque.z < 20 && blended.x > 20 && blended.z > opaque.z + 30
     }
 
     static func layeredBeadGPUSmokeTest(snapshotURL: URL? = nil) -> Bool {
@@ -4100,10 +4144,57 @@ struct GCodePathGeometry {
         return Self.gradientColor(t: (v - range.lowerBound) / max(0.001, range.upperBound - range.lowerBound))
     }
 
-    /// A bounded number of geometry buffers share TWO materials for the entire job.
-    /// Per-path materials caused quadratic SceneKit resource-manager cleanup on
-    /// device (exit watchdog in SCNMTLResourceManager::_materialWillDie).
-    func makeNode(color: UIColor, colorMode: ColorMode = .feature, showToolMarker: Bool = false, showCenterOfGravity: Bool = false, lightweight: Bool = false, glossy: Bool = false, trackCursor: Bool = false, cursorSource: GCodePathGeometry? = nil, cancelled: () -> Bool = { false }) -> SCNNode {
+    func hasTranslucentFilaments(in mode: ColorMode) -> Bool {
+        switch mode {
+        case .summary, .filament: return filamentPalette.values.contains { $0 & 255 < 255 }
+        case .tool: return !translucentToolPalette.isEmpty
+        default: return false
+        }
+    }
+
+    func toolSwatch(_ tool: Int, translucent: Bool) -> UIColor {
+        guard translucent, translucentToolPalette.indices.contains(tool),
+              translucentToolPalette[tool] & 255 < 255 else { return Self.toolSwatch(tool) }
+        return Self.translucentSwatch(translucentToolPalette[tool])
+    }
+
+    private static func translucentSwatch(_ rgba: UInt32) -> UIColor {
+        // Desktop 3DScene lifts dark translucent colors to keep shadows legible.
+        if (rgba >> 24) < 51 && ((rgba >> 16) & 255) < 51 && ((rgba >> 8) & 255) < 51 {
+            let alpha = max(0.1, CGFloat(UInt8(truncatingIfNeeded: rgba)) / 255)
+            return UIColor(white: 0.2 + 0.3 * (1 - alpha), alpha: 1)
+        }
+        return filamentSwatch(rgba)
+    }
+
+    private func beadAppearance(for segment: Segment, mode: ColorMode, translucent: Bool) -> (color: UIColor, opacity: UInt8) {
+        let rgba: UInt32
+        if !translucent {
+            return (color(for: segment, mode: mode), 255)
+        }
+        switch mode {
+        case .summary, .filament:
+            rgba = segment.metrics.opaqueFilamentLayer ? 0x808080ff : segment.metrics.rgba
+        case .tool:
+            let tool = segment.metrics.tool
+            rgba = translucentToolPalette.indices.contains(tool) ? translucentToolPalette[tool] : 255
+        default:
+            return (color(for: segment, mode: mode), 255)
+        }
+        let alpha = UInt8(truncatingIfNeeded: rgba)
+        if alpha == 255 {
+            let color = segment.metrics.opaqueFilamentLayer && (mode == .summary || mode == .filament) ?
+                Self.filamentSwatch(rgba) : self.color(for: segment, mode: mode)
+            return (color, 255)
+        }
+        // Desktop keeps clear colors visible at 10% opacity, rounded to a byte.
+        return (Self.translucentSwatch(rgba), max(26, alpha))
+    }
+
+    /// Reuse two materials for opaque jobs and one additional material per
+    /// distinct translucent opacity. SceneKit resource cleanup is quadratic
+    /// when a job allocates a separate material for every individual path.
+    func makeNode(color: UIColor, colorMode: ColorMode = .feature, showToolMarker: Bool = false, showCenterOfGravity: Bool = false, lightweight: Bool = false, glossy: Bool = false, translucentFilaments: Bool = false, trackCursor: Bool = false, cursorSource: GCodePathGeometry? = nil, cancelled: () -> Bool = { false }) -> SCNNode {
         let root = SCNNode()
         root.name = "gcode"
         let solid = SCNMaterial()
@@ -4117,15 +4208,26 @@ struct GCodePathGeometry {
         let lines = SCNMaterial()
         lines.diffuse.contents = UIColor.white
         lines.lightingModel = .constant
+        let materials = BeadMaterials(solid: solid)
         var beads = Batch(material: solid, primitive: .triangles, includeNormals: !lightweight, bakedGloss: lightweight && glossy)
         var travels = Batch(material: lines, primitive: .line, includeNormals: false)
+        var blending: [UInt8: Batch] = [:]
+        var blendingVertices = 0
         let cursorRenderer = trackCursor ? CursorRenderer(geometry: cursorSource ?? self, visible: segments,
-            mode: colorMode, solid: solid, lines: lines, lightweight: lightweight, glossy: glossy) : nil
+            mode: colorMode, materials: materials, lines: lines, lightweight: lightweight, glossy: glossy,
+            translucent: translucentFilaments) : nil
+        func flushBlending() {
+            for opacity in blending.keys.sorted() {
+                blending[opacity]?.flush(into: root, cursorRenderer: cursorRenderer)
+            }
+            blending.removeAll(keepingCapacity: true)
+            blendingVertices = 0
+        }
         for seg in segments {
             if cancelled() { return SCNNode() }
             guard seg.points.count > 1 else { continue }
-            let rgba = self.color(for: seg, mode: colorMode)
             if seg.kind != .extrude || seg.width <= 0.01 {
+                let rgba = self.color(for: seg, mode: colorMode)
                 if seg.kind.isMarker, let point = seg.points.last {
                     let p = displayPoint(point)
                     // Batched cross markers, never one sphere/material per event.
@@ -4146,14 +4248,25 @@ struct GCodePathGeometry {
                 if travels.vertexCount >= 32768 { travels.flush(into: root, cursorRenderer: cursorRenderer) }
             } else {
                 // Split only at a shared endpoint; every original corner survives.
+                let appearance = beadAppearance(for: seg, mode: colorMode, translucent: translucentFilaments)
                 var offset = 0
                 while offset < seg.points.count - 1 {
                     if cancelled() { return SCNNode() }
                     let end = min(offset + 4095, seg.points.count - 1)
-                    beads.appendBead(seg.points[offset...end].map(displayPoint), width: seg.width,
-                                     height: seg.height, color: rgba,
-                                     cursors: trackCursor ? (offset...end).map { seg.cursor(at: $0) } : nil)
-                    if beads.vertexCount >= 32768 { beads.flush(into: root, cursorRenderer: cursorRenderer) }
+                    let points = seg.points[offset...end].map(displayPoint)
+                    let cursors = trackCursor ? (offset...end).map { seg.cursor(at: $0) } : nil
+                    if appearance.opacity == 255 {
+                        beads.appendBead(points, width: seg.width, height: seg.height, color: appearance.color, cursors: cursors)
+                        if beads.vertexCount >= 32768 { beads.flush(into: root, cursorRenderer: cursorRenderer) }
+                    } else {
+                        // Bound pending vertex storage across all alpha buckets.
+                        let count = points.count * 4
+                        if blendingVertices + count > 32768 { flushBlending() }
+                        blending[appearance.opacity, default: Batch(material: materials.material(at: appearance.opacity),
+                            primitive: .triangles, includeNormals: !lightweight, bakedGloss: lightweight && glossy)]
+                            .appendBead(points, width: seg.width, height: seg.height, color: appearance.color, cursors: cursors)
+                        blendingVertices += count
+                    }
                     offset = end
                 }
             }
@@ -4168,6 +4281,7 @@ struct GCodePathGeometry {
             root.addChildNode(marker)
         }
         beads.flush(into: root, cursorRenderer: cursorRenderer)
+        flushBlending()
         travels.flush(into: root, cursorRenderer: cursorRenderer)
         if showCenterOfGravity, let p = centerOfGravity {
             travels.appendMarker(displayPoint(p), radius: 4, color: .systemPink)
@@ -4202,6 +4316,26 @@ struct GCodePathGeometry {
         objc_setAssociatedObject(destination, &cursorRendererKey, cursorRenderer(for: source), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
+    private final class BeadMaterials {
+        private let solid: SCNMaterial
+        private var blending: [UInt8: SCNMaterial] = [:]
+
+        init(solid: SCNMaterial) { self.solid = solid }
+
+        func material(at opacity: UInt8) -> SCNMaterial {
+            if opacity == 255 { return solid }
+            if let existing = blending[opacity] { return existing }
+            let material = solid.copy() as! SCNMaterial
+            material.blendMode = .alpha
+            material.transparencyMode = .aOne
+            material.transparency = CGFloat(opacity) / 255
+            material.writesToDepthBuffer = false
+            material.readsFromDepthBuffer = true
+            blending[opacity] = material
+            return material
+        }
+    }
+
     /// Cached batches keep their GPU buffers. Each frame changes only primitive
     /// ranges and a single partial edge, sharing the job's existing materials.
     private final class CursorRenderer: NSObject {
@@ -4212,17 +4346,18 @@ struct GCodePathGeometry {
         let visibleRanges: [ClosedRange<Double>]
         let endPoint: SCNVector3?
         let mode: ColorMode
-        let solid: SCNMaterial
+        let materials: BeadMaterials
         let lines: SCNMaterial
         let lightweight: Bool
         let glossy: Bool
+        let translucent: Bool
         private var lastRoot: ObjectIdentifier?
         private var lastPosition: Double?
 
-        init(geometry: GCodePathGeometry, visible: [Segment], mode: ColorMode, solid: SCNMaterial, lines: SCNMaterial, lightweight: Bool, glossy: Bool) {
+        init(geometry: GCodePathGeometry, visible: [Segment], mode: ColorMode, materials: BeadMaterials, lines: SCNMaterial, lightweight: Bool, glossy: Bool, translucent: Bool) {
             self.geometry = geometry; self.mode = mode
-            self.solid = solid; self.lines = lines; self.lightweight = lightweight
-            self.glossy = glossy
+            self.materials = materials; self.lines = lines; self.lightweight = lightweight
+            self.glossy = glossy; self.translucent = translucent
             endPoint = visible.last?.points.last.map { geometry.displayPoint($0) }
             // Retain the original job's COW arrays, not a second filtered path
             // tree. Adjacent visible runs need only one cursor interval.
@@ -4288,12 +4423,13 @@ struct GCodePathGeometry {
                 return SCNVector3(from.x + (to.x - from.x) * fraction, from.y + (to.y - from.y) * fraction, from.z + (to.z - from.z) * fraction)
             }
             let a = point(start), tip = point(position)
-            let color = geometry.color(for: segment, mode: mode)
             let bead = segment.kind == .extrude && segment.width > 0.01
-            var batch = Batch(material: bead ? solid : lines, primitive: bead ? .triangles : .line,
-                              includeNormals: bead && !lightweight, bakedGloss: bead && lightweight && glossy)
-            if bead { batch.appendBead([a, tip], width: segment.width, height: segment.height, color: color) }
-            else { batch.appendLines([a, tip], color: color.withAlphaComponent(segment.kind == .extrude ? 1 : 0.65)) }
+            let appearance = geometry.beadAppearance(for: segment, mode: mode, translucent: bead && translucent)
+            var batch = Batch(material: bead ? materials.material(at: appearance.opacity) : lines,
+                              primitive: bead ? .triangles : .line, includeNormals: bead && !lightweight,
+                              bakedGloss: bead && lightweight && glossy)
+            if bead { batch.appendBead([a, tip], width: segment.width, height: segment.height, color: appearance.color) }
+            else { batch.appendLines([a, tip], color: appearance.color.withAlphaComponent(segment.kind == .extrude ? 1 : 0.65)) }
             let holder = SCNNode()
             batch.flush(into: holder)
             partial.geometry = holder.childNodes.first?.geometry

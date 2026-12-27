@@ -593,20 +593,49 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     float vertex_time = 0.f;
     constexpr uint32_t fallback_color = 0x009688ff;
     const auto &palette = result.color_print_colors.empty() ? result.extruder_colors : result.color_print_colors;
-    std::vector<uint32_t> colors(palette.size(), fallback_color);
-    const auto color_byte = [](float channel) { return uint32_t(std::lround(channel * 255.f)); };
-    for (size_t i = 0; i < colors.size(); ++i) {
-        ColorRGBA color;
-        if (decode_color(palette[i], color))
-            colors[i] = (color_byte(color.r()) << 24) | (color_byte(color.g()) << 16) |
-                        (color_byte(color.b()) << 8) | color_byte(color.a());
-    }
+    const auto pack_palette = [](const std::vector<std::string> &palette, uint32_t fallback) {
+        std::vector<uint32_t> colors(palette.size(), fallback);
+        const auto color_byte = [](float channel) { return uint32_t(std::lround(channel * 255.f)); };
+        for (size_t i = 0; i < colors.size(); ++i) {
+            ColorRGBA color;
+            if (decode_color(palette[i], color))
+                colors[i] = (color_byte(color.r()) << 24) | (color_byte(color.g()) << 16) |
+                            (color_byte(color.b()) << 8) | color_byte(color.a());
+        }
+        return colors;
+    };
+    const auto is_translucent = [](uint32_t color) { return (color & 255) < 255; };
+    const auto colors = pack_palette(palette, fallback_color);
+    const bool option_layers_matter = std::any_of(colors.begin(), colors.end(), is_translucent);
+    const auto original_tools = result.color_print_colors.empty() ? std::vector<uint32_t>{} :
+        pack_palette(result.extruder_colors, fallback_color);
+    const auto &tool_colors = result.color_print_colors.empty() ? colors : original_tools;
     // Preserve the desktop processor's complete motion and event stream.
     // SceneKit batches these into shared-material geometry on the Swift side;
     // dropping moves here leaves holes and can erase whole fine-detail layers.
     std::unordered_map<unsigned int, float> layer_times;
-    for (const auto &move : result.moves)
+    std::unordered_map<unsigned int, size_t> ambiguous_color_layers;
+    std::vector<unsigned int> pending_options;
+    bool tool_changed = false;
+    for (const auto &move : result.moves) {
         layer_times[move.layer_id] += move.time[normal_mode];
+        if (!option_layers_matter)
+            continue;
+        // Match libvgcode Layers::update_colorprint_options: a pause or
+        // custom-code event around a known tool change does not hide the color.
+        if (move.type == EMoveType::Tool_change) {
+            for (unsigned int layer : pending_options)
+                --ambiguous_color_layers[layer];
+            pending_options.clear();
+            tool_changed = true;
+        } else if (move.type == EMoveType::Extrude) {
+            pending_options.clear();
+            tool_changed = false;
+        } else if (!tool_changed && (move.type == EMoveType::Pause_Print || move.type == EMoveType::Custom_GCode)) {
+            ++ambiguous_color_layers[move.layer_id];
+            pending_options.push_back(move.layer_id);
+        }
+    }
     s->preview_segments.reserve(result.moves.size());
     Vec3f previous_position = Vec3f::Zero();
     if (!result.moves.empty())
@@ -739,6 +768,17 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
             filament["color"] = result.extruder_colors[id];
     }
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
+    if (std::any_of(tool_colors.begin(), tool_colors.end(), is_translucent))
+        metadata["translucent_tool_palette"] = tool_colors;
+    std::vector<unsigned int> opaque_filament_layers;
+    for (const auto &[layer, options] : ambiguous_color_layers)
+        if (options != 0)
+            opaque_filament_layers.push_back(layer);
+    if (!opaque_filament_layers.empty()) {
+        std::sort(opaque_filament_layers.begin(), opaque_filament_layers.end());
+        metadata["opaque_filament_layers"] = std::move(opaque_filament_layers);
+    }
+
     if (!belt.is_null())
         metadata["belt"] = std::move(belt);
     if (!imex.is_null())

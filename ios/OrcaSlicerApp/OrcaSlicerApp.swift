@@ -192,6 +192,7 @@ struct OrcaRootView: View {
     @AppStorage("orca.realisticView") private var realisticView = false
     @AppStorage("orca.realisticPreview") private var realisticPreview = false
     @AppStorage("orca.realisticGloss") private var realisticGloss = true
+    @AppStorage("orca.previewTranslucentFilaments") private var previewTranslucentFilaments = true
     @AppStorage("orca.realisticShadowMode") private var realisticShadowMode: PlateShadowMode =
         UserDefaults.standard.bool(forKey: "orca.realisticShadows") ? .fixed : .off
     @AppStorage("orca.realisticOcclusion") private var realisticOcclusion = false
@@ -678,7 +679,7 @@ struct OrcaRootView: View {
             })
         }
         .onAppear {
-            engine.previewGlossyToolpaths = glossyPreview
+            engine.setPreviewAppearance(previewAppearance)
             engine.setCollisionVolumesRequested(showCollisionVolumes && mainTab == .prepare)
             importPendingDocuments()
             testDocumentPickerWhenReady()
@@ -687,7 +688,7 @@ struct OrcaRootView: View {
                 try? result.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-camera-smoke.txt"), atomically: true, encoding: .utf8)
             }
         }
-        .onChange(of: glossyPreview) { engine.previewGlossyToolpaths = $0 }
+        .onChange(of: previewAppearance) { engine.setPreviewAppearance($0) }
         .onChange(of: mainTab) { tab in
             if tab != .preview { engine.pauseToolheadPlayback() }
             if tab != .prepare { closePlaneCut() }
@@ -4928,7 +4929,10 @@ struct OrcaRootView: View {
         mainTab == .prepare ? plateTouchMode : (plateTouchMode == .pan ? .pan : .orbit)
     }
 
-    private var glossyPreview: Bool { realisticView && realisticPreview && realisticGloss }
+    private var previewAppearance: GCodePathGeometry.Appearance {
+        let enabled = realisticView && realisticPreview
+        return .init(glossy: enabled && realisticGloss, translucentFilaments: enabled && previewTranslucentFilaments)
+    }
 
     private var plateStage: AnyView {
         AnyView(ZStack {
@@ -5245,6 +5249,8 @@ struct OrcaRootView: View {
             Toggle("Realistic View", isOn: $realisticView)
             if mainTab == .preview {
                 Toggle("Enable in Preview", isOn: $realisticPreview)
+                Toggle("Translucent filaments", isOn: $previewTranslucentFilaments)
+                    .disabled(!realisticView || !realisticPreview)
                 Toggle("Show G-code Window", isOn: $showGCodeWindow)
                     .disabled(engine.previewSource == nil)
                     .accessibilityIdentifier("preview-gcode-source")
@@ -5642,6 +5648,7 @@ struct OrcaRootView: View {
                         Text("Orbit").tag(PlateShadowMode.orbit)
                     }
                     Toggle("Glossy toolpaths", isOn: $realisticGloss)
+                    Toggle("Translucent filaments", isOn: $previewTranslucentFilaments)
                     Text("Static keeps the light over the front left of the plate. Orbit moves it with the camera. Ambient occlusion darkens corners. Both effects can slow down large previews.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -6232,7 +6239,8 @@ struct OrcaRootView: View {
                             else { engine.previewHiddenTools.insert(tool) }
                             engine.requestPreviewLayer()
                         })) {
-                            previewSwatchLabel("Tool \(tool + 1)", color: GCodePathGeometry.toolSwatch(tool))
+                            previewSwatchLabel("Tool \(tool + 1)",
+                                color: geometry.toolSwatch(tool, translucent: previewAppearance.translucentFilaments))
                         }
                     }
                     ForEach(geometry.filamentIDs, id: \.self) { filament in

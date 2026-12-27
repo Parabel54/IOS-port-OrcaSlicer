@@ -2890,6 +2890,38 @@ int main(int argc, char **argv)
         return 11;
     if (!require(has_configured_color, "freshly sliced toolpaths use the configured red filament")) return 11;
     {
+        const std::string color_setting = "; filament_colour = #FF0000";
+        auto translucent_code = gcode;
+        const auto color_position = translucent_code.find(color_setting);
+        const auto wall_position = translucent_code.find(";TYPE:Outer wall");
+        if (!require(color_position != std::string::npos && wall_position != std::string::npos &&
+                     wall_position < color_position, "translucent preview fixture has real Orca toolpaths and embedded colors"))
+            return 11;
+        translucent_code.insert(color_position + color_setting.size(), "80");
+        translucent_code.insert(wall_position, ";PAUSE_PRINT\n");
+        const auto path = directory + "/translucent-preview.gcode";
+        { std::ofstream fixture(path); fixture << translucent_code; }
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> viewer(
+            orca_session_create(argv[2]), orca_session_destroy);
+        diagnostic_session = viewer.get();
+        if (!require(viewer && orca_session_load_gcode(viewer.get(), path.c_str()) == 0,
+                     "open a G-code preview with a translucent filament and a pause")) return 11;
+        const char *metadata = orca_session_preview_metadata_json(viewer.get());
+        const std::string json = metadata ? metadata : "";
+        if (!require(json.find("\"translucent_tool_palette\":[" + std::to_string(0xff000080u)) != std::string::npos &&
+                     json.find("\"opaque_filament_layers\":[") != std::string::npos,
+                     "preview retains the original tool alpha and the desktop's pause-layer exclusion")) return 11;
+        const orca_preview_segment_t *moves = nullptr;
+        size_t count = 0, total = 0;
+        std::unique_ptr<orca_preview_buffer_t, decltype(&orca_preview_buffer_destroy)> translucent(
+            orca_session_take_preview(viewer.get(), &moves, &count, &total), orca_preview_buffer_destroy);
+        if (!require(translucent && moves && count > 0 &&
+                     std::any_of(moves, moves + count, [](const orca_preview_segment_t &move) {
+                         return !move.travel && move.color_rgba == 0xff000080u;
+                     }), "imported extrusion color retains its original alpha byte")) return 11;
+        diagnostic_session = session.get();
+    }
+    {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
             text(orca_session_create(argv[2]), orca_session_destroy);
         if (!text) return 3;
@@ -3078,7 +3110,10 @@ int main(int argc, char **argv)
                      preview_metadata.find("filament_densities") != std::string::npos,
                      "preview metadata uses the file's bed and materials") ||
             !require(preview_metadata.find("\"belt\":") == std::string::npos,
-                     "Cartesian preview omits the belt frame despite embedded default belt settings")) return 11;
+                     "Cartesian preview omits the belt frame despite embedded default belt settings") ||
+            !require(preview_metadata.find("translucent_tool_palette") == std::string::npos &&
+                     preview_metadata.find("opaque_filament_layers") == std::string::npos,
+                     "opaque jobs omit the translucency metadata")) return 11;
         if (!require(preview_metadata.find("\"material_type\":\"") != std::string::npos &&
                      preview_metadata.find("\"color\":\"#FF0000\"") != std::string::npos,
                      "opened preview retains the file's filament material and color for printer mapping")) return 11;
