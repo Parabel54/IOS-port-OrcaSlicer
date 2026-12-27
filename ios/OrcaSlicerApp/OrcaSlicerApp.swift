@@ -5550,13 +5550,22 @@ struct OrcaRootView: View {
         }.background(OrcaTheme.panel))
     }
 
+    @State private var showMoveDetails = false
+
     private var toolpathScrubber: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let geometry = engine.gcodeGeometry {
                 let range = engine.previewMoveRange ?? (0...0)
                 let cursor = engine.previewToolheadMove ?? range.upperBound
                 HStack {
-                    Text("Toolhead position").font(.subheadline.weight(.semibold))
+                    Button {
+                        showMoveDetails.toggle()
+                    } label: {
+                        Label("Toolhead position", systemImage: showMoveDetails ? "chevron.down" : "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("toolhead-details")
+                    .accessibilityHint("Show or hide the current move properties")
                     Spacer()
                     Text("Move \((cursor + 1).formatted(.number.precision(.fractionLength(0...2)))) / \(geometry.moveCount)")
                         .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
@@ -5585,6 +5594,16 @@ struct OrcaRootView: View {
                         Text("10×").tag(10.0)
                         Text("100×").tag(100.0)
                     }.pickerStyle(.menu)
+                }
+                if showMoveDetails {
+                    if let active = engine.previewToolheadMove, let position = engine.previewToolheadPosition,
+                       let details = geometry.moveDetails(at: active) {
+                        PreviewMoveDetails(segment: details.segment, length: details.length, position: position,
+                            location: engine.previewSource?.location(at: active, upperZ: engine.previewMaxZ, upperLayer: nil))
+                    } else {
+                        Text("Drag the move slider or press Play to inspect the current move.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Toggle("Smooth toolhead movement", isOn: $engine.smoothToolheadMovement)
                 Button("Show complete toolpath") {
@@ -7036,8 +7055,51 @@ struct OrcaRootView: View {
 
 }
 
-/// Speed Dial stores stable action IDs only. Look the action up again after
-/// dismissal so a stale selection cannot run against a newly busy session.
+private struct PreviewMoveDetails: View {
+    let segment: GCodePathGeometry.Segment
+    let length: Float
+    let position: SCNVector3
+    let location: GCodePreviewJobSource.Location?
+
+    private func measurement(_ value: Float, digits: Int, unit: String = "") -> String {
+        guard value.isFinite else { return "—" }
+        return value.formatted(.number.precision(.fractionLength(digits))) + (unit.isEmpty ? "" : " " + unit)
+    }
+
+    var body: some View {
+        let metrics = segment.metrics
+        VStack(alignment: .leading, spacing: 5) {
+            Text("X \(measurement(position.x, digits: 3))   Y \(measurement(position.y, digits: 3))   Z \(measurement(position.z, digits: 3)) mm")
+                .fontWeight(.semibold)
+                .accessibilityIdentifier("toolhead-xyz")
+            LabeledContent("Type", value: segment.kind.label)
+            if let location {
+                if let layer = location.layerNumber { LabeledContent("Layer", value: String(layer)) }
+                LabeledContent("G-code line", value: String(location.lineID))
+            }
+            if segment.kind == .extrude {
+                LabeledContent("Line type", value: segment.feature)
+                LabeledContent("Width", value: measurement(segment.width, digits: 3, unit: "mm"))
+                LabeledContent("Height", value: measurement(segment.height, digits: 3, unit: "mm"))
+                LabeledContent("Flow rate", value: measurement(metrics.flow, digits: 3, unit: "mm³/s"))
+                LabeledContent("Actual flow rate", value: measurement(metrics.actualFlow, digits: 3, unit: "mm³/s"))
+            }
+            if !segment.kind.isMarker {
+                LabeledContent("Length", value: measurement(length, digits: 3, unit: "mm"))
+                LabeledContent("Speed", value: measurement(segment.feedrate / 60, digits: 1, unit: "mm/s"))
+                LabeledContent("Actual speed", value: measurement(metrics.actualSpeed, digits: 1, unit: "mm/s"))
+                LabeledContent("Acceleration", value: measurement(metrics.acceleration, digits: 0, unit: "mm/s²"))
+                LabeledContent("Jerk", value: measurement(metrics.jerk, digits: 1, unit: "mm/s"))
+            }
+            LabeledContent("Fan speed", value: measurement(metrics.fan, digits: 0, unit: "%"))
+            LabeledContent("Temperature", value: measurement(metrics.temperature, digits: 0, unit: "°C"))
+            LabeledContent("Pressure advance", value: measurement(metrics.pressureAdvance, digits: 4))
+            if metrics.layerTime > 0 { LabeledContent("Layer time", value: measurement(metrics.layerTime, digits: 2, unit: "s")) }
+        }
+        .font(.caption.monospacedDigit())
+    }
+}
+
 private struct PreviewGCodeWindow: View {
     let source: GCodePreviewSource
     let location: GCodePreviewJobSource.Location?
@@ -7109,6 +7171,8 @@ private struct PreviewGCodeWindow: View {
     }
 }
 
+/// Speed Dial stores stable action IDs only. Look the action up again after
+/// dismissal so a stale selection cannot run against a newly busy session.
 private struct WorkspaceAction: Identifiable {
     let id: String
     let title: String

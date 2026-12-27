@@ -3061,15 +3061,31 @@ struct GCodePathGeometry {
         return .other
     }
 
-    func position(atMove value: Double) -> SCNVector3? {
+    private func segment(atMove value: Double) -> Segment? {
         guard !segments.isEmpty, value.isFinite else { return nil }
         var low = 0, high = segments.count
         while low < high {
             let mid = (low + high) / 2
             if Double(segments[mid].lastMove) < value { low = mid + 1 } else { high = mid }
         }
-        let segment = segments[min(low, segments.count - 1)]
-        guard let last = segment.points.last else { return nil }
+        return segments[min(low, segments.count - 1)]
+    }
+
+    /// Look up the executing edge without copying or walking the full move list.
+    /// At an integer cursor the edge that just finished still owns the readout.
+    func moveDetails(at value: Double) -> (segment: Segment, length: Float)? {
+        guard value > -1, let index = Int(exactly: value.rounded(.up)),
+              let segment = segment(atMove: value),
+              index >= segment.firstMove, index <= segment.lastMove else { return nil }
+        let edge = index - segment.firstMove
+        guard segment.points.indices.contains(edge + 1) else { return nil }
+        let a = segment.points[edge], b = segment.points[edge + 1]
+        let delta = SIMD3<Float>(b.x - a.x, b.y - a.y, b.z - a.z)
+        return (segment, simd_length(delta))
+    }
+
+    func position(atMove value: Double) -> SCNVector3? {
+        guard let segment = segment(atMove: value), let last = segment.points.last else { return nil }
         let offset = max(0, min(Double(segment.points.count - 1), value - Double(segment.firstMove) + 1))
         let index = Int(offset)
         guard index + 1 < segment.points.count else { return displayPoint(last) }
@@ -3611,7 +3627,15 @@ struct GCodePathGeometry {
         elevated.firstMove = 2
         elevated.lastMove = 3
         elevated.points = elevated.points.map { SCNVector3($0.x, $0.y, 3) }
+        elevated.feature = "Support interface"
         let twoLevels = GCodePathGeometry(segments: [detailed, elevated])
+        guard twoLevels.moveDetails(at: -1) == nil, twoLevels.moveDetails(at: .nan) == nil,
+              twoLevels.moveDetails(at: 3.1) == nil,
+              twoLevels.moveDetails(at: 1)?.segment.feature == detailed.feature,
+              let active = twoLevels.moveDetails(at: 1.125),
+              active.segment.feature == "Support interface", active.segment.metrics.temperature == 215,
+              abs(active.length - 10) < 0.0001,
+              twoLevels.moveDetails(at: 0.5)?.segment.metrics.actualSpeed == 12 else { return fail("move detail boundary") }
         guard twoLevels.moveRange(minZ: 3, maxZ: 3) == 1...3,
               twoLevels.moveRange(minZ: 4, maxZ: 4) == nil,
               twoLevels.moveRange(minZ: 0, maxZ: 4, cancelled: { true }) == nil else { return fail("layer range") }

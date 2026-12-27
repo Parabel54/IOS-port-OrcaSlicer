@@ -186,6 +186,12 @@ across corners. Automatic playback advances by commanded feedrates at selected
 speed multipliers; acceleration/dwell physics are not simulated. Show complete,
 pause and step actions reuse the cached geometry.
 
+Open **Toolhead position** in Preview controls while dragging or playing to see
+XYZ in the active display frame and the executing segment's properties. The
+source line and layer use the same mapping as the G-code window. Length is
+the full move in machine space. Speed is converted from mm/min to mm/s.
+The time field reports the layer duration. Elapsed job time remains open.
+
 Preview controls expose native feature/event filters, tool/filament visibility,
 layer bounds and color metrics. Memory-saving rendering bakes shading into the vertex colors without adding a normal buffer. Desktop marker meshes,
 G-code text editing and binary G-code opening are separate viewer capabilities.
