@@ -31,6 +31,8 @@ struct WorkspaceShortcutsSmoke {
         }
         check(.init("C", command: false), context(.prepare), nil)
         check(.init("C", command: false), context(.preview), "preview.source")
+        check(.init("C", command: false), context(.preview, plain: false), nil)
+        check(.init("C", command: false), context(.preview, enabled: []), nil)
         check(.init("l", command: false), context(.prepare), "tool.Support paint")
         check(.init("l", command: false), context(.preview), "preview.singleLayer")
         check(.init("l", command: false), context(.device), nil)

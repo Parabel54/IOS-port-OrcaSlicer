@@ -80,14 +80,20 @@ struct PreviewSourceSmoke {
         let selected = cube.lines(around: 9838)
         precondition(selected.map(\.id) == Array(9835...9841))
         precondition(selected.first { $0.id == 9838 }?.text == "G1 X.773 Y1.497 E.0305")
-        let moveIDs: [UInt32] = [9835, 9838, 9840]
-        let job = GCodePreviewJobSource(file: cube, moveLineIDs: moveIDs, lastExtrusionByZ: [20: 9838])
-        precondition(job.lineID(at: nil, upperZ: 20) == 9838)
-        precondition(job.lineID(at: 0.5, upperZ: 20) == 9838)
-        precondition(job.lineID(at: 2, upperZ: 20) == 9840)
-        precondition(job.lineID(at: -1, upperZ: 20) == nil)
-        precondition(job.lineID(at: .infinity, upperZ: 20) == nil)
-        print("PASS: desktop cube cursor resolves line 9838 and adjacent G-code")
+        let job = GCodePreviewJobSource(file: cube, moveLineIDs: [9835, 9838, 9840, 0, 999_999],
+            lastExtrusionByZ: [20: 9838],
+            moveLayerRuns: [.init(firstMove: 0, layerID: 2), .init(firstMove: 2, layerID: 8)],
+            layerNumbers: [2: 1, 8: 2])
+        precondition(job.location(at: nil, upperZ: 20, upperLayer: 2) == .init(lineID: 9838, layerNumber: 2))
+        for position in [0.25, 0.5, 1.0] {
+            precondition(job.location(at: position, upperZ: 20, upperLayer: 2) == .init(lineID: 9838, layerNumber: 1))
+        }
+        precondition(job.location(at: 1.001, upperZ: 20, upperLayer: 2) == .init(lineID: 9840, layerNumber: 2))
+        for missing in [-1.0, 3, 4, 5, .infinity, .nan] {
+            precondition(job.location(at: missing, upperZ: 20, upperLayer: 2) == nil)
+        }
+        precondition(job.location(at: nil, upperZ: 21, upperLayer: nil) == nil)
+        print("PASS: desktop cube command 9838, selected layer, fractional cursor, layer transition and missing source IDs")
         let expected = (1...520).map { "G1 X\($0) ; rôle" }
         let mixed = expected.enumerated().reduce(into: "") { source, item in
             source += item.element

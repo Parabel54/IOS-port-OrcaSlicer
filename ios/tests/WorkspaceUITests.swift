@@ -340,6 +340,35 @@ final class WorkspaceUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 180), .completed,
                        "Opening G-code must produce a preview without loading or slicing a model")
+        let closeWindow = app.buttons["hide-gcode-window"]
+        if closeWindow.exists { closeWindow.tap() }
+        let view = app.buttons["viewport-view-menu"]
+        XCTAssertTrue(view.isHittable)
+        view.tap()
+        let source = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "preview-gcode-source", "Show G-code Window")).firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        source.tap()
+        XCTAssertTrue(app.scrollViews["preview-gcode-source-lines"].waitForExistence(timeout: 5),
+                      "View must show the source without opening the controls panel")
+        XCTAssertFalse(app.buttons["Hide preview controls"].exists)
+        let command = app.staticTexts["selected-gcode-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertTrue(command.label.hasPrefix("G1 "), "Expected a real extrusion command from the cube")
+        let originalLine = command.value as? String
+        XCTAssertNotNil(originalLine)
+        let layer = app.staticTexts["gcode-command-layer"]
+        XCTAssertTrue(layer.exists)
+        let originalLayer = layer.label
+        attachScreenshot("source-at-top-layer")
+        app.sliders["Upper preview layer"].adjust(toNormalizedSliderPosition: 0.5)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            command.exists && command.label.hasPrefix("G1 ") && (command.value as? String) != originalLine &&
+                layer.exists && layer.label != originalLayer
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        attachScreenshot("source-at-middle-layer")
+
         app.buttons["Preview controls"].tap()
         XCTAssertTrue(app.buttons["Hide preview controls"].waitForExistence(timeout: 10))
         let rendered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -347,25 +376,31 @@ final class WorkspaceUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 60), .completed)
         let controls = app.scrollViews["preview-controls-content"]
-        let source = app.buttons["preview-gcode-source"]
-        for _ in 0..<3 where !source.isHittable { controls.swipeUp() }
-        XCTAssertTrue(source.isHittable)
-        source.tap()
-        XCTAssertTrue(app.scrollViews["preview-gcode-source-lines"].waitForExistence(timeout: 5),
-                      "Standalone preview must resolve the selected layer to source commands")
-        let command = app.staticTexts["selected-gcode-command"]
-        XCTAssertTrue(command.waitForExistence(timeout: 5))
-        XCTAssertTrue(command.label.hasPrefix("G1 "), "Expected a real extrusion command from the cube")
-        let originalLine = command.value as? String
-        XCTAssertNotNil(originalLine)
-        attachScreenshot("source-at-top-layer")
-        app.sliders["Upper preview layer"].adjust(toNormalizedSliderPosition: 0.5)
-        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            command.exists && command.label.hasPrefix("G1 ") && (command.value as? String) != originalLine
+        let manual = app.sliders["Toolpath move"]
+        for _ in 0..<4 where !manual.isHittable { controls.swipeUp(velocity: .slow) }
+        XCTAssertTrue(manual.isHittable)
+        let lastExtrusion = command.value as? String
+        manual.adjust(toNormalizedSliderPosition: 0.4)
+        let scrubbed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard command.exists, let line = command.value as? String else { return false }
+            return line != lastExtrusion
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
-        attachScreenshot("source-at-middle-layer")
-        source.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [scrubbed], timeout: 10), .completed)
+        let manualLine = command.value as? String
+        let playback = app.buttons["toolhead-playback"]
+        for _ in 0..<3 where !playback.isHittable { controls.swipeUp(velocity: .slow) }
+        XCTAssertTrue(playback.isHittable)
+        playback.tap()
+        let advancing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard command.exists, let line = command.value as? String else { return false }
+            return line != manualLine
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [advancing], timeout: 10), .completed)
+        if playback.label == "Pause" { playback.tap() }
+        closeWindow.tap()
+        XCTAssertFalse(command.exists)
+        XCTAssertTrue(app.buttons["Hide preview controls"].exists,
+                      "Hiding source commands must leave the scrubber and filters open")
         let estimation = app.buttons["preview-estimation"]
         for _ in 0..<3 where !estimation.isHittable { controls.swipeUp() }
         XCTAssertTrue(estimation.isHittable)

@@ -3917,6 +3917,7 @@ final class OrcaEngine: ObservableObject {
             var layerSourceLines: [UInt32: UInt32] = [:]
             var moveSourceLines: [UInt32]? = source == nil ? nil : []
             moveSourceLines?.reserveCapacity(count)
+            var moveLayerRuns: [GCodePreviewJobSource.LayerRun] = []
             var minZ = Float.greatestFiniteMagnitude, maxZ = -Float.greatestFiniteMagnitude
             var minFeed = Float.greatestFiniteMagnitude, maxFeed: Float = 0
             var minWidth = Float.greatestFiniteMagnitude, maxWidth: Float = 0
@@ -3924,6 +3925,9 @@ final class OrcaEngine: ObservableObject {
             for (ordinal, move) in records.enumerated() {
                 if ordinal.isMultiple(of: 4096), Task.isCancelled { return nil }
                 moveSourceLines?.append(move.gcode_id)
+                if source != nil, moveLayerRuns.last?.layerID != move.layer_id {
+                    moveLayerRuns.append(.init(firstMove: ordinal, layerID: move.layer_id))
+                }
                 let start = SCNVector3(move.start_x, move.start_y, move.start_z)
                 let end = SCNVector3(move.end_x, move.end_y, move.end_z)
                 let kind = GCodePathGeometry.MoveKind(rawValue: Int(move.move_type)) ?? .travel
@@ -3983,19 +3987,22 @@ final class OrcaEngine: ObservableObject {
                 path.plateMass = timeline
                 if let final = timeline.finished { path.centerOfGravity = SCNVector3(final.x, final.y, final.z) }
             }
+            let layers = Array(Set(layerZ.values)).sorted()
             var jobSource: GCodePreviewJobSource?
             if let source, let moveSourceLines {
+                let numberByHeight = Dictionary(uniqueKeysWithValues: layers.enumerated().map { ($0.element, $0.offset + 1) })
                 var lastExtrusionByZ: [Float: UInt32] = [:]
                 for (layer, line) in layerSourceLines {
                     if let z = layerZ[layer] { lastExtrusionByZ[z] = max(lastExtrusionByZ[z] ?? 0, line) }
                 }
-                jobSource = GCodePreviewJobSource(file: source, moveLineIDs: moveSourceLines, lastExtrusionByZ: lastExtrusionByZ)
+                jobSource = GCodePreviewJobSource(file: source, moveLineIDs: moveSourceLines, lastExtrusionByZ: lastExtrusionByZ,
+                    moveLayerRuns: moveLayerRuns, layerNumbers: layerZ.compactMapValues { numberByHeight[$0] })
             }
             var bed: SIMD2<Float>?
             if let width = metadata?.bedWidth, let depth = metadata?.bedDepth, width > 0, depth > 0 {
                 bed = SIMD2(width, depth)
             }
-            return (path, Array(Set(layerZ.values)).sorted(), totalCount > count, bed, metadata?.statistics, jobSource, metadata?.imex)
+            return (path, layers, totalCount > count, bed, metadata?.statistics, jobSource, metadata?.imex)
         }
         return nil
     }

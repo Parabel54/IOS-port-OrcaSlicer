@@ -172,6 +172,7 @@ struct GCodePreviewSource: Sendable {
         let text: String
     }
 
+    let id = UUID()
     private let data: Data
     private let offsets: [Int]
     // Keep offsets for unusually long records, e.g. embedded thumbnails. A
@@ -244,15 +245,44 @@ struct GCodePreviewSource: Sendable {
 }
 
 struct GCodePreviewJobSource {
+    struct LayerRun {
+        let firstMove: Int
+        let layerID: UInt32
+    }
+
+    struct Location: Equatable {
+        let lineID: UInt32
+        let layerNumber: Int?
+    }
+
     let file: GCodePreviewSource
     let moveLineIDs: [UInt32]
     let lastExtrusionByZ: [Float: UInt32]
+    let moveLayerRuns: [LayerRun]
+    let layerNumbers: [UInt32: Int]
 
-    func lineID(at cursor: Double?, upperZ: Float) -> UInt32? {
-        guard let cursor else { return lastExtrusionByZ[upperZ] }
-        guard cursor > -1, let index = Int(exactly: cursor.rounded(.up)),
-              moveLineIDs.indices.contains(index) else { return nil }
-        return moveLineIDs[index]
+    func location(at cursor: Double?, upperZ: Float, upperLayer: Int?) -> Location? {
+        let line: UInt32
+        let layer: Int?
+        if let cursor {
+            // A fractional move is executing the command that ends at ceil(cursor).
+            guard cursor > -1, let index = Int(exactly: cursor.rounded(.up)),
+                  moveLineIDs.indices.contains(index) else { return nil }
+            line = moveLineIDs[index]
+            var lo = 0, hi = moveLayerRuns.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if moveLayerRuns[mid].firstMove <= index { lo = mid + 1 }
+                else { hi = mid }
+            }
+            layer = lo > 0 ? layerNumbers[moveLayerRuns[lo - 1].layerID] : nil
+        } else {
+            guard let lastExtrusion = lastExtrusionByZ[upperZ] else { return nil }
+            line = lastExtrusion
+            layer = upperLayer
+        }
+        guard line > 0, Int(line) <= file.lineCount else { return nil }
+        return Location(lineID: line, layerNumber: layer)
     }
 }
 

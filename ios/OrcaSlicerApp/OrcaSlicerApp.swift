@@ -113,6 +113,7 @@ struct OrcaRootView: View {
     @State private var moveZ = "0"
     @State private var rotateAmount = "45"
     @State private var showPreviewControls = false
+    @AppStorage("orca.preview.gcode-window") private var showGCodeWindow = false
     @State private var slicedPlateUploadReview: SlicedPlateUploadReview?
     @State private var exportingPreviewToolpaths = false
     @State private var sidebarVisible = true
@@ -846,6 +847,7 @@ struct OrcaRootView: View {
         sidebarVisible = true
         settingsDetent = .large
         showPreviewControls = false
+        showGCodeWindow = false
         show3DNavigator = true
         showZoomButton = true
         selectCameraView(.home)
@@ -974,11 +976,11 @@ struct OrcaRootView: View {
         add("view.labels", String(localized: "Object labels"), view) { showPrepareLabels.toggle() }
         add("view.collisionVolumes", String(localized: "Collision volumes"), view) { showCollisionVolumes.toggle() }
         add("view.wireframe", String(localized: "Wireframe"), view) { showPrepareWireframe.toggle() }
-        add("preview.source", String(localized: "G-code source"), view, enabled: engine.previewSource != nil) {
+        add("preview.source", String(localized: "Show G-code Window"), view, "source current command",
+            enabled: engine.previewSource != nil) {
+            let visible = mainTab == .preview && showGCodeWindow
             selectWorkspace(.preview)
-            let show = !showPreviewControls || !showGCodeSource
-            showPreviewControls = show
-            showGCodeSource = show
+            showGCodeWindow = !visible
         }
         add("preview.singleLayer", String(localized: "Single layer"), view, enabled: !engine.previewLayerHeights.isEmpty) {
             selectWorkspace(.preview)
@@ -4848,6 +4850,7 @@ struct OrcaRootView: View {
                         .padding(8)
                 }
             }
+            .overlay(alignment: .topTrailing) { previewCommandOverlay }
             .overlay(alignment: .bottom) {
                 if mainTab != .device {
                     VStack(spacing: 4) {
@@ -4919,6 +4922,22 @@ struct OrcaRootView: View {
                 }
             }
         })
+    }
+
+    @ViewBuilder
+    private var previewCommandOverlay: some View {
+        if mainTab == .preview, showGCodeWindow, let source = engine.previewSource {
+            GeometryReader { viewport in
+                let location = source.location(at: engine.previewToolheadMove, upperZ: engine.previewMaxZ,
+                    upperLayer: engine.previewLayers.count > 0 ? engine.previewLayers.upper + 1 : nil)
+                PreviewGCodeWindow(source: source.file, location: location,
+                    showsContext: viewport.size.height >= 320, close: { showGCodeWindow = false })
+                    .id(source.file.id)
+                    .frame(width: max(0, min(360, viewport.size.width - 16)))
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+        }
     }
 
     private var modelInformationMenu: some View {
@@ -5011,6 +5030,9 @@ struct OrcaRootView: View {
             Toggle("Realistic View", isOn: $realisticView)
             if mainTab == .preview {
                 Toggle("Enable in Preview", isOn: $realisticPreview)
+                Toggle("Show G-code Window", isOn: $showGCodeWindow)
+                    .disabled(engine.previewSource == nil)
+                    .accessibilityIdentifier("preview-gcode-source")
             }
             if mainTab == .preview && engine.previewIMEXToolheads != nil {
                 Toggle("Show IDEX/IQEX Toolhead", isOn: $showIMEXToolheads)
@@ -5528,36 +5550,6 @@ struct OrcaRootView: View {
         }.background(OrcaTheme.panel))
     }
 
-    @State private var showGCodeSource = false
-
-    private func gcodeSourceWindow(_ source: GCodePreviewJobSource) -> some View {
-        DisclosureGroup("G-code source", isExpanded: $showGCodeSource) {
-            if showGCodeSource {
-                if let selected = source.lineID(at: engine.previewToolheadMove, upperZ: engine.previewMaxZ) {
-                    ScrollView(.horizontal) {
-                        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
-                            ForEach(source.file.lines(around: selected)) { line in
-                                GridRow {
-                                    Text(line.id.formatted(.number.grouping(.never))).foregroundStyle(OrcaTheme.accent)
-                                        .gridColumnAlignment(.trailing)
-                                    Text(verbatim: line.text).lineLimit(1).fixedSize()
-                                        .foregroundStyle(line.text.hasPrefix(";") ? Color.secondary : Color.primary)
-                                        .accessibilityIdentifier(line.id == Int(selected) ? "selected-gcode-command" : "gcode-command-\(line.id)")
-                                        .accessibilityValue(Text(String(line.id)))
-                                }
-                                .background(line.id == Int(selected) ? OrcaTheme.accent.opacity(0.16) : Color.clear)
-                                .accessibilityAddTraits(line.id == Int(selected) ? .isSelected : [])
-                            }
-                        }.font(.caption.monospaced()).padding(8)
-                    }.background(OrcaTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
-                        .accessibilityIdentifier("preview-gcode-source-lines")
-                } else {
-                    Text("Move the toolhead to inspect a G-code command.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }.accessibilityIdentifier("preview-gcode-source")
-    }
-
     private var toolpathScrubber: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let geometry = engine.gcodeGeometry {
@@ -5594,7 +5586,6 @@ struct OrcaRootView: View {
                         Text("100×").tag(100.0)
                     }.pickerStyle(.menu)
                 }
-                if let source = engine.previewSource { gcodeSourceWindow(source) }
                 Toggle("Smooth toolhead movement", isOn: $engine.smoothToolheadMovement)
                 Button("Show complete toolpath") {
                     engine.resetPreviewSequence()
@@ -7010,6 +7001,77 @@ struct OrcaRootView: View {
 
 /// Speed Dial stores stable action IDs only. Look the action up again after
 /// dismissal so a stale selection cannot run against a newly busy session.
+private struct PreviewGCodeWindow: View {
+    let source: GCodePreviewSource
+    let location: GCodePreviewJobSource.Location?
+    let showsContext: Bool
+    let close: () -> Void
+    @State private var rows: [GCodePreviewSource.Line] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("G-code").font(.subheadline.weight(.semibold))
+                Spacer(minLength: 4)
+                if let number = location?.layerNumber {
+                    Text("Layer \(number)").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("gcode-command-layer")
+                }
+                Button(action: close) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide G-code Window")
+                .accessibilityIdentifier("hide-gcode-window")
+            }
+            .padding(.leading, 12)
+            if let location {
+                let center = Int(location.lineID)
+                let visible = rows.filter { abs($0.id - center) <= (showsContext ? 1 : 0) }
+                ScrollView(.horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+                        ForEach(visible) { line in
+                            let selected = line.id == center
+                            GridRow {
+                                Text(line.id.formatted(.number.grouping(.never))).foregroundStyle(OrcaTheme.accent)
+                                    .gridColumnAlignment(.trailing)
+                                    .accessibilityHidden(true)
+                                Text(verbatim: line.text).lineLimit(1).fixedSize()
+                                    .foregroundStyle(line.text.hasPrefix(";") ? Color.secondary : Color.primary)
+                                    .accessibilityIdentifier(selected ? "selected-gcode-command" : "gcode-command-\(line.id)")
+                                    .accessibilityValue(Text(String(line.id)))
+                            }
+                            .background(selected ? OrcaTheme.accent.opacity(0.16) : Color.clear)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .font(.caption.monospaced())
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+                .accessibilityIdentifier("preview-gcode-source-lines")
+            } else {
+                Text("No G-code command at this position.").font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("preview-gcode-window")
+        .onAppear(perform: refreshRows)
+        .onChange(of: location?.lineID) { _ in refreshRows() }
+    }
+
+    private func refreshRows() {
+        guard let line = location?.lineID else { return }
+        // Decode only when a new cursor command needs text outside the current
+        // window. Fractional playback updates on the same line reuse the rows.
+        let center = Int(line)
+        if let first = rows.first, let last = rows.last,
+           first.id <= max(1, center - 1), last.id >= min(source.lineCount, center + 1) { return }
+        rows = source.lines(around: line)
+    }
+}
+
 private struct WorkspaceAction: Identifiable {
     let id: String
     let title: String
