@@ -66,13 +66,12 @@ ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot
 python3 "$ROOT/scripts/audit_ios_app.py" "$APP_BUNDLE" iphonesimulator --arch "$ARCH"
 codesign --force --deep --sign - "$APP_BUNDLE"
 ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
-APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
+APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
 mkdir -p "$APP_DATA/Documents"
 cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
 ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history --test-bundled-plugin \
   | tee "$TEST_DIR/app-launch.log"
 # Wait for the app's full profile startup, not just its initial process spawn.
-APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
 python3 - "$APP_DATA" <<'PYREADY'
 from pathlib import Path
 import sys
@@ -180,7 +179,7 @@ for variant in compact tablet; do
   ios_test_run 120 xcrun simctl boot "$DEVICE"
   ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot-$DEVICE.log"
   ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
-  APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
+  APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
   mkdir -p "$APP_DATA/Documents"
   cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
   cp "$TEST_DIR/cube.gcode" "$APP_DATA/Documents/ios-gcode-smoke.gcode"
@@ -226,7 +225,7 @@ PYLAYOUT
     # force interface orientation through UIWindowScene.requestGeometryUpdate.
     run_workspace_tests tablet-orientation.xcresult ui-attachments ui-test.log
     # XCTest may reinstall the app and replace its data container.
-    APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
+    APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
     cp "$APP_DATA/tmp/orca-workspace-landscape.json" "$TEST_DIR/tablet-landscape.json"
   fi
   ios_test_run 20 xcrun simctl shutdown "$DEVICE"

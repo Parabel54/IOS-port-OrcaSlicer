@@ -22,6 +22,14 @@ class SimulatorRuntimeTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(result.returncode, 0, 'Child validation failure must fail the phase')
 
+    def test_receipt_path_is_resolved_before_cold_launch(self):
+        script = HELPER.with_name('test_ios_preview.sh').read_text()
+        self.assertEqual(script.count('simctl get_app_container'), 1)
+        lookup = script.index('simctl get_app_container')
+        self.assertLess(script.index('simctl install'), lookup)
+        self.assertLess(lookup, script.index('simctl launch'))
+        self.assertIn('check_ios_preview_receipt.py', script[lookup:])
+
     def select(self, sdk, runtimes):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / 'runtimes.json'
