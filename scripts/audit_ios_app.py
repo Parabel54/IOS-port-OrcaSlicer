@@ -81,6 +81,10 @@ def main():
         linked = subprocess.check_output(['otool', '-L', str(binary)], text=True)
         for line in linked.splitlines()[1:]:
             dependency = line.strip().split(' (', 1)[0]
+            # The iOS 18.5 runtime does not ship the Swift WebKit overlay.
+            # The plugin panel must use the callback API in WebKit.framework.
+            if Path(dependency).name == 'libswiftWebKit.dylib':
+                raise SystemExit(f'Unsupported Swift WebKit overlay in {binary.name}: {dependency}')
             if dependency == python_id and has_python and binary in (executable, python):
                 linked_python |= binary == executable
                 continue

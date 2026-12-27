@@ -345,6 +345,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-dead_strip_dylibs",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.orcaslicer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -391,6 +392,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-dead_strip_dylibs",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.orcaslicer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";

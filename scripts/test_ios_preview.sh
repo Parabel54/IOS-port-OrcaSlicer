@@ -44,9 +44,11 @@ ios_test_run 240 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-ver
   "$ROOT/ios/OrcaSlicerApp/NativePostProcessing.swift" "$ROOT/ios/OrcaSlicerApp/BundledDockPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" "$ROOT/ios/tests/PreviewSmokeApp.swift" \
   "$ROOT/ios/OrcaSlicerApp/ToolpathOBJExport.swift" "$ROOT/ios/tests/toolpath_obj_selection.swift" \
-  -framework UIKit -framework SceneKit -framework Metal -framework WebKit -o "$APP/PreviewSmoke" \
+  -Xlinker -dead_strip_dylibs -framework UIKit -framework SceneKit -framework Metal -framework WebKit -o "$APP/PreviewSmoke" \
   2>&1 | tee "$TEST_DIR/build.log"
 codesign --force --sign - "$APP"
+otool -L "$APP/PreviewSmoke" > "$TEST_DIR/libraries.log"
+python3 "$ROOT/scripts/audit_ios_app.py" "$APP" iphonesimulator --arch "$ARCH" --require-plugins
 RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
 DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
 cleanup() {

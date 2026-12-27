@@ -151,10 +151,22 @@ struct BundledDockPanel: View {
                         page = html
                     }
                     if let web, !reply.messages.isEmpty {
-                        // Pass model names as data, even when they contain quotes, HTML or newlines.
-                        let messages = String(decoding: try JSONEncoder().encode(reply.messages), as: UTF8.self)
-                        _ = try await web.callAsyncJavaScript("window.orca.deliver(JSON.parse(messages))",
-                            arguments: ["messages": messages], in: nil, contentWorld: .page)
+                        // iOS 18.5 Simulator lacks the Swift WebKit overlay.
+                        // Keep delivery ordered on the callback API. Base64 keeps
+                        // model names out of the JavaScript syntax entirely.
+                        let payload = try JSONEncoder().encode(reply.messages).base64EncodedString()
+                        let script = """
+                            (() => {
+                                const bytes = Uint8Array.from(atob('\(payload)'), c => c.charCodeAt(0));
+                                window.orca.deliver(JSON.parse(new TextDecoder().decode(bytes)));
+                            })()
+                            """
+                        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                            web.evaluateJavaScript(script, completionHandler: { _, error in
+                                if let error { done.resume(throwing: error) }
+                                else { done.resume(returning: ()) }
+                            })
+                        }
                     }
                 } catch {
                     if !hidden { issue = error.localizedDescription }

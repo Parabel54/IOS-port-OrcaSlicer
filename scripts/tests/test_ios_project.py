@@ -331,6 +331,10 @@ class AppResourceAuditTests(unittest.TestCase):
                 py_link = ' /usr/lib/libc++.1.dylib (compatibility version 1.0)'
                 with self.assertRaisesRegex(SystemExit, 'does not link'):
                     audit.main()
+                for location in ('/usr/lib/swift/', '@rpath/'):
+                    py_link = f' {location}libswiftWebKit.dylib (compatibility version 1.0)'
+                    with self.assertRaisesRegex(SystemExit, 'Unsupported Swift WebKit overlay'):
+                        audit.main()
                 (library / 'orca.py').write_text('unreviewed')
                 with self.assertRaisesRegex(SystemExit, 'Unreviewed'):
                     audit.main()
