@@ -38,7 +38,7 @@ Prepare and Preview reserve the main area for the viewport and a compact action 
 
 A single settings inspector owns Printer, Filament and Process options. Available bounds of at least 860 × 500 points enable a hideable left sidebar; narrower windows use a resizable sheet. This uses actual window bounds, including iPad multitasking, rather than device identity. The app does not require full-screen presentation.
 
-Option ownership and Basic/Advanced/Expert visibility come from the engine's desktop preset lists and ConfigOptionDef. Internal, read-only and developer options are excluded. Desktop Tab.cpp supplies the page, group and row order through scripts/generate_ios_settings.py; unmapped options retain their engine category under Additional settings. Preset selection is searchable. Process and filament preset saves use the existing catalog APIs.
+Option ownership and Basic/Advanced/Expert visibility come from the engine's desktop preset lists and ConfigOptionDef. Internal, read-only and developer options are excluded. The settings catalog derives desktop page, group and row order from `Tab.cpp` and its shared printer retraction lists. Unmapped options retain their engine category under Additional settings. Objects opens on the desktop Frequent page and filters its rows by the selected object, part or height range. Preset selection is searchable. Process and filament preset saves use the existing catalog APIs.
 
 ## G-code post-processing
 

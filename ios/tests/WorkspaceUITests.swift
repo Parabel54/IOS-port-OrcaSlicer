@@ -97,8 +97,9 @@ final class WorkspaceUITests: XCTestCase {
         attachScreenshot("settings-global")
         objects.tap()
 
+        let frequent = app.buttons["Frequent"].firstMatch
         let selected = app.descendants(matching: .any)["settings-selected-object"].firstMatch
-        waitForStableLayout(app, elements: header + [selected])
+        waitForStableLayout(app, elements: header + [frequent, selected])
         let target = app.descendants(matching: .any)["settings-override-target"].firstMatch
         if !target.exists {
             // A loaded model may leave all objects selected. Pick the model

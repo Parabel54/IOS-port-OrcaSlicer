@@ -37,6 +37,64 @@ class DesktopSettingsTests(unittest.TestCase):
         self.assertEqual(nozzle_change[:2], regular[:2])
         self.assertEqual(nozzle_change[2], regular[2] + 1)
 
+    def test_filament_overrides_follow_cooling_and_keep_desktop_order(self):
+        locations, pages = generator.catalog()
+        self.assertEqual(pages[1], [
+            'Filament', 'Cooling', 'Setting Overrides', 'Advanced',
+            'Multimaterial', 'Dependencies', 'Notes',
+        ])
+        overrides = [(key, group) for key, (page, group, _) in locations.items()
+                     if key.startswith('1:') and page == 'Setting Overrides']
+        self.assertEqual(overrides, [
+            ('1:filament_' + key, 'Retraction') for key in (
+                'retraction_length', 'z_hop', 'z_hop_types', 'retract_lift_above',
+                'retract_lift_below', 'retract_lift_enforce', 'retraction_speed',
+                'deretraction_speed', 'retract_restart_extra', 'retraction_minimum_travel',
+                'retract_when_changing_layer', 'wipe', 'wipe_distance', 'retract_before_wipe',
+                'retract_after_wipe', 'long_retractions_when_cut', 'retraction_distances_when_cut',
+            )
+        ] + [
+            ('1:filament_retract_length_toolchange', 'Retraction when switching material'),
+            ('1:filament_retract_restart_extra_toolchange', 'Retraction when switching material'),
+        ] + [('1:filament_ironing_' + key, 'Ironing') for key in ('flow', 'spacing', 'inset', 'speed')])
+
+    def test_extruder_retraction_and_z_hop_follow_desktop_order(self):
+        locations, _ = generator.catalog()
+        groups = {
+            'Retraction': ['retraction_length', 'retract_restart_extra', 'retraction_speed',
+                           'deretraction_speed', 'retraction_minimum_travel',
+                           'retract_when_changing_layer', 'wipe', 'wipe_distance',
+                           'retract_before_wipe', 'retract_after_wipe'],
+            'Z-Hop': ['retract_lift_enforce', 'z_hop_types', 'z_hop', 'travel_slope',
+                      'retract_lift_above', 'retract_lift_below'],
+        }
+        order = [locations['2:extruder_offset'][2]]
+        for group, keys in groups.items():
+            for key in keys:
+                page, name, position = locations['2:' + key]
+                self.assertEqual((page, name), ('Extruder', group))
+                order.append(position)
+        order.append(locations['2:retract_length_toolchange'][2])
+        self.assertEqual(order, list(range(order[0], order[0] + len(order))))
+
+    def test_printer_advanced_rows_keep_their_group_when_appended_later(self):
+        locations, _ = generator.catalog()
+        for key in ('thumbnails', 'use_relative_e_distances', 'use_firmware_retraction',
+                    'time_cost', 'build_plate_tilt_x', 'build_plate_tilt_y'):
+            self.assertEqual(locations['2:' + key][:2], ('Basic information', 'Advanced'))
+            self.assertLess(locations['2:' + key][2], locations['2:belt_printer'][2])
+        self.assertEqual(locations['2:gcode_remap_x'][:2], ('Basic information', 'Machine frame transforms'))
+
+    def test_objects_frequent_page_keeps_desktop_order_and_global_locations(self):
+        locations, pages = generator.catalog()
+        self.assertEqual(pages[3], ['Frequent'])
+        frequent = [(key, group) for key, (page, group, _) in locations.items() if page == 'Frequent']
+        self.assertEqual(frequent, [('3:' + key, '') for key in (
+            'layer_height', 'sparse_infill_density', 'wall_loops', 'enable_support',
+        )])
+        self.assertEqual(locations['0:layer_height'][:2], ('Quality', 'Layer height'))
+        self.assertEqual(locations['0:wall_loops'][:2], ('Strength', 'Walls'))
+
     def test_generated_catalog_is_current(self):
         source = (ROOT/'ios/OrcaSlicerApp/ProcessOptions.swift').read_text()
         expected = generator.generated()
