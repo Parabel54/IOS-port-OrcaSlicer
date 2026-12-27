@@ -35,6 +35,7 @@
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/LayOnFace.hpp"
+#include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/NSVGUtils.hpp"
 #include "libslic3r/ObjectID.hpp"
@@ -47,10 +48,12 @@
 #include "libslic3r/TextConfiguration.hpp"
 #include "libslic3r/TextureDisplacement.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/GCodeStatistics.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Format/3mf.hpp"
+#include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/miniz_extension.hpp"
 // Generated into build dir as libslic3r_version.h (include path via libslic3r target)
@@ -89,6 +92,11 @@ struct orca_preview_buffer {
     std::vector<orca_preview_segment_t> segments;
 };
 
+struct SlicedPlateExport {
+    DynamicPrintConfig config;
+    PlateData plate;
+};
+
 struct orca_session {
     std::string resources_path;
     std::string data_dir_path;
@@ -98,6 +106,7 @@ struct orca_session {
     std::atomic<bool> cancel_requested{false};
     Model       model;
     DynamicPrintConfig config;
+    std::unique_ptr<SlicedPlateExport> sliced_plate;
     bool        has_model{false};
     bool        has_config{false};
     orca_progress_fn progress_fn{nullptr};
@@ -301,6 +310,18 @@ struct orca_session {
         return false;
     }
 };
+
+static void invalidate_object_slice(orca_session_t *s)
+{
+    s->sliced_plate.reset();
+    s->has_slice_stats = false;
+    s->preview_segments.clear();
+    s->preview_metadata.clear();
+    s->preview_total_segments = 0;
+    s->role_names.clear();
+    s->role_meters.clear();
+    s->role_grams.clear();
+}
 
 static void ensure_default_config(orca_session *s)
 {
@@ -659,6 +680,7 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         DynamicPrintConfig next_config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
         if (include_settings) next_config.apply(file_config);
 
+        s->sliced_plate.reset();
         if (!append) {
             s->model = std::move(incoming);
         } else {
@@ -687,9 +709,7 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
         s->has_model = !s->model.objects.empty();
         s->config = std::move(next_config);
         s->has_config = true;
-        s->has_slice_stats = false;
-        s->preview_segments.clear();
-        s->preview_total_segments = 0;
+        invalidate_object_slice(s);
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("load_model: ") + ex.what());
@@ -715,7 +735,7 @@ int orca_session_add_model(orca_session_t *s, const char *path)
     return load_model_impl(s, path, true);
 }
 
-static void invalidate_object_slice(orca_session_t *s);
+static bool is_printer_connection_option(const std::string &key);
 
 int orca_session_load_config(orca_session_t *s, const char *config_path)
 {
@@ -860,6 +880,77 @@ static void normalize_flush_config(DynamicPrintConfig &config)
     config.option<ConfigOptionFloats>("flush_multiplier_fast")->values.resize(nozzles, 1.);
 }
 
+static std::unique_ptr<SlicedPlateExport> capture_sliced_plate(
+    const orca_session_t &session, const Print &print, GCodeProcessorResult &result, const fs::path &path)
+{
+    auto sliced = std::make_unique<SlicedPlateExport>();
+    sliced->config = print.full_print_config();
+    auto &config = sliced->config;
+    auto &plate = sliced->plate;
+    plate.plate_index = 0;
+    plate.gcode_file = fs::absolute(path).lexically_normal().string();
+    plate.is_sliced_valid = true;
+    plate.toolpath_outside = result.toolpath_outside;
+    plate.is_support_used = print.is_support_used();
+    plate.is_label_object_enabled = result.label_object_enabled;
+    plate.timelapse_warning_code = result.timelapse_warning_code;
+    plate.gcode_prediction = std::to_string(static_cast<int>(
+        result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time));
+    plate.first_layer_time = std::to_string(result.initial_layer_time);
+    if (print.print_statistics().total_weight > 0.) {
+        CNumericLocalesSetter locale;
+        char weight[64];
+        std::snprintf(weight, sizeof(weight), "%.2f", print.print_statistics().total_weight);
+        plate.gcode_weight = weight;
+    }
+    plate.limit_filament_maps = result.limit_filament_maps;
+    plate.layer_filaments = result.layer_filaments;
+    plate.filament_change_sequence = result.filament_change_sequence;
+    plate.nozzle_change_sequence = result.nozzle_change_sequence;
+    plate.optimal_assignment = result.optimal_assignment;
+    plate.parse_filament_info(&result);
+    plate.statistics = gcode_statistics_json(result);
+    plate.nozzle_diameters = config.opt_serialize("nozzle_diameter");
+    plate.config.apply_only(config, {"curr_bed_type", "print_sequence", "first_layer_print_sequence",
+        "other_layers_print_sequence", "other_layers_print_sequence_nums", "spiral_mode", "skirt_start_angle",
+        "filament_map_mode", "filament_map", "filament_volume_map",
+        "imex_parallel_mode", "imex_head_filament_map"}, true);
+
+    const std::string &printer_model = config.opt_string("printer_model");
+    if (session.preset_bundle)
+        for (const auto &vendor : session.preset_bundle->vendors)
+            for (const auto &model : vendor.second.models)
+                if (model.name == printer_model)
+                    plate.printer_model_id = model.model_id;
+
+    const auto *ids = config.option<ConfigOptionStrings>("filament_ids");
+    const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
+    for (auto &filament : plate.slice_filaments_info) {
+        std::string display_type;
+        filament.type = config.get_filament_type(display_type, filament.id);
+        filament.filament_id = ids && !ids->values.empty() ? ids->get_at(filament.id) : "";
+        filament.color = colors && !colors->values.empty() ? colors->get_at(filament.id) : "#FFFFFF";
+    }
+    const auto &print_config = print.config();
+    for (unsigned int id : result.used_mixed_filaments) {
+        PlateMixedFilamentInfo mixed;
+        mixed.id = int(id) + 1;
+        mixed.type = print_config.filament_type.get_at(id);
+        mixed.color = print_config.filament_colour.get_at(id);
+        mixed.components = print_config.filament_mixed_components.get_at(id);
+        plate.mixed_filaments_info.push_back(std::move(mixed));
+    }
+
+    // Match the source model's indices and only list instances that were sliced.
+    for (size_t object_index = 0; object_index < print.model().objects.size(); ++object_index) {
+        const ModelObject &object = *print.model().objects[object_index];
+        for (size_t instance_index = 0; instance_index < object.instances.size(); ++instance_index)
+            if (object.instances[instance_index]->is_printable())
+                plate.objects_and_instances.emplace_back(int(object_index), int(instance_index));
+    }
+    return sliced;
+}
+
 int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
 {
     if (!s || !gcode_out_path)
@@ -882,9 +973,7 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
             }
         } guard{s};
         s->clear_error();
-        s->has_slice_stats = false;
-        s->preview_segments.clear();
-        s->preview_total_segments = 0;
+        invalidate_object_slice(s);
         if (!s->has_model) {
             s->set_error("No model loaded");
             return -2;
@@ -893,8 +982,13 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
         normalize_flush_config(s->config);
         s->report_progress(5, "Applying config");
         Print &print = *running;
+        // Host credentials belong to the connection, never to the print job.
+        DynamicPrintConfig job_config = s->config;
+        for (const auto &key : job_config.keys())
+            if (is_printer_connection_option(key))
+                job_config.erase(key);
         // Center / place objects if needed — use model as loaded
-        auto status = print.apply(s->model, s->config);
+        auto status = print.apply(s->model, job_config);
         (void) status;
         if (print.empty()) {
             s->set_error("Print empty after apply — objects outside bed or invalid");
@@ -936,8 +1030,10 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
             return -4;
         }
         capture_processed_gcode(s, result, print.print_statistics().total_cost);
+        auto sliced_plate = capture_sliced_plate(*s, print, result, out);
         if (s->cancel_requested)
             throw CanceledException();
+        s->sliced_plate = std::move(sliced_plate);
         s->has_slice_stats = true;
         s->report_progress(100, "Done");
         return 0;
@@ -951,6 +1047,53 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
     } catch (...) {
         s->set_error("slice: unknown error");
         return -5;
+    }
+}
+
+int orca_session_export_sliced_3mf(orca_session_t *s, const char *gcode_path, const char *output_path)
+{
+    if (!s || !gcode_path || !*gcode_path || !output_path || !*output_path)
+        return -1;
+    s->clear_error();
+    if (!s->has_slice_stats || !s->sliced_plate) {
+        s->set_error(_u8L("Slice the current plate before exporting a sliced 3MF"));
+        return -2;
+    }
+    try {
+        const auto source = fs::absolute(gcode_path).lexically_normal();
+        const auto destination = fs::absolute(output_path).lexically_normal();
+        if (source.string() != s->sliced_plate->plate.gcode_file ||
+            !fs::is_regular_file(source) || std::ifstream(source.string(), std::ios::binary).peek() == std::char_traits<char>::eof()) {
+            s->set_error(_u8L("The current slice's G-code file is unavailable"));
+            return -3;
+        }
+        boost::system::error_code ignored;
+        if (fs::equivalent(source, destination, ignored) || fs::equivalent(source, destination.string() + ".tmp", ignored)) {
+            s->set_error(_u8L("Choose a different destination for the sliced 3MF"));
+            return -3;
+        }
+
+        // The desktop writer changes gcode_file to the entry name while packing.
+        PlateData plate = s->sliced_plate->plate;
+        StoreParams params;
+        params.path = destination.string();
+        params.model = &s->model;
+        params.config = &s->sliced_plate->config;
+        params.plate_data_list.push_back(&plate);
+        params.export_plate_idx = plate.plate_index;
+        params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode
+            | SaveStrategy::SkipModel | SaveStrategy::WithStatistics | SaveStrategy::Zip64;
+        if (!store_bbs_3mf(params)) {
+            s->set_error(_u8L("Could not write the sliced 3MF archive"));
+            return -4;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("export_sliced_3mf: ") + ex.what());
+        return -4;
+    } catch (...) {
+        s->set_error("export_sliced_3mf: unknown error");
+        return -4;
     }
 }
 
@@ -984,6 +1127,7 @@ int orca_session_load_gcode(orca_session_t *s, const char *path)
         s->role_names = std::move(staged.role_names);
         s->role_meters = std::move(staged.role_meters);
         s->role_grams = std::move(staged.role_grams);
+        s->sliced_plate.reset();
         s->has_slice_stats = true;
         return 0;
     } catch (const std::exception &ex) {
@@ -1515,6 +1659,7 @@ int orca_session_center_on_bed(orca_session_t *s)
             }
         }
         Vec3d shift(bed_cx - center.x(), bed_cy - center.y(), 0.0);
+        s->sliced_plate.reset();
         for (ModelObject *obj : s->model.objects) {
             if (!obj) continue;
             for (ModelInstance *inst : obj->instances) {
@@ -1537,11 +1682,14 @@ int orca_session_center_on_bed(orca_session_t *s)
 static void for_each_object(orca_session_t *s, int index, const std::function<void(ModelObject *)> &fn)
 {
     if (index < 0) {
+        s->sliced_plate.reset();
         for (ModelObject *obj : s->model.objects)
             if (obj) fn(obj);
     } else if (index < int(s->model.objects.size())) {
-        if (ModelObject *obj = s->model.objects[size_t(index)])
+        if (ModelObject *obj = s->model.objects[size_t(index)]) {
+            s->sliced_plate.reset();
             fn(obj);
+        }
     }
 }
 
@@ -1778,9 +1926,7 @@ int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float
             if (plane < 0) continue;
             lay_on_face(*object, i, planes[size_t(plane)].normal);
             s->model = std::move(staged);
-            s->has_slice_stats = false;
-            s->preview_segments.clear(); s->preview_metadata.clear(); s->preview_total_segments = 0;
-            s->role_names.clear(); s->role_meters.clear(); s->role_grams.clear();
+            invalidate_object_slice(s);
             s->has_explode_baseline = false; s->explode_baseline_offsets.clear();
             s->explode_factor_current = 0; s->explode_saved = false; s->explode_origin_offsets.clear();
             return 0;
@@ -1874,6 +2020,7 @@ static int append_project_filament(orca_session_t *s, const std::string &color, 
         updated.apply_only(bundle.project_config, bundle.project_config.keys(), true);
         s->config = std::move(updated);
         s->has_config = true;
+        s->sliced_plate.reset();
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("add_project_filament: ") + ex.what());
@@ -2163,9 +2310,7 @@ static int edit_mixed_filament(orca_session_t *s, int slot, const int *component
         project.apply_only(updated, project.keys(), true);
         s->preset_bundle->project_config = std::move(project);
         s->config = std::move(updated);
-        s->has_slice_stats = false;
-        s->preview_segments.clear(); s->preview_metadata.clear(); s->preview_total_segments = 0;
-        s->role_names.clear(); s->role_meters.clear(); s->role_grams.clear();
+        invalidate_object_slice(s);
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("mixed filament: ") + ex.what());
@@ -2377,9 +2522,7 @@ static int assign_project_filament_material(orca_session_t *s, int slot, const c
         }
         s->config = std::move(updated);
         s->has_config = true;
-        s->has_slice_stats = false;
-        s->preview_segments.clear();
-        s->preview_total_segments = 0;
+        invalidate_object_slice(s);
         s->preview_metadata.clear();
         s->role_names.clear();
         s->role_meters.clear();
@@ -2402,6 +2545,7 @@ int orca_session_arrange(orca_session_t *s)
         return -1;
     try {
         ensure_default_config(s);
+        s->sliced_plate.reset();
         s->model.add_default_instances();
 
         // Official libnest2d path (same family as desktop arrange_objects)
@@ -2630,6 +2774,7 @@ int orca_session_set_printable_area(
         char area[128];
         std::snprintf(area, sizeof(area), "0x0,%.6gx0,%.6gx%.6g,0x%.6g",
                       double(width), double(width), double(depth), double(depth));
+        s->sliced_plate.reset();
         s->config.set_deserialize_strict("printable_area", area);
         char hbuf[64];
         std::snprintf(hbuf, sizeof(hbuf), "%.6g", double(height));
@@ -3142,6 +3287,7 @@ int orca_session_select_process(orca_session_t *s, const char *name)
                 s->set_error(reason.empty() ? "load user process failed" : reason);
                 return -4;
             }
+            s->sliced_plate.reset();
             s->config.apply_only(loaded, Preset::print_options(), true);
             s->has_config = true;
             s->selected_process_cache = name;
@@ -3181,6 +3327,7 @@ int orca_session_select_filament(orca_session_t *s, const char *name)
                 s->set_error(reason.empty() ? "load user filament failed" : reason);
                 return -4;
             }
+            s->sliced_plate.reset();
             s->config.apply_only(loaded, Preset::filament_options(), true);
             s->has_config = true;
             s->selected_filament_cache = name;
@@ -3222,6 +3369,7 @@ int orca_session_apply_presets(orca_session_t *s)
         }
 
         s->config = s->preset_bundle->full_config(true);
+        s->sliced_plate.reset();
         if (had_user_proc)
             s->config.apply(user_process_overlay);
         if (had_user_fil)
@@ -3344,6 +3492,7 @@ int orca_session_save_user_printer(orca_session_t *s, const char *name)
         printers.select_preset_by_name(saved_name, true);
         bundle.update_compatible(PresetSelectCompatibleType::Never);
         s->config.option<ConfigOptionString>("printer_settings_id", true)->value = saved_name;
+        s->sliced_plate.reset();
         s->refresh_name_caches();
         return 0;
     } catch (const std::exception &ex) {
@@ -3483,9 +3632,7 @@ int orca_session_import_config(orca_session_t *s, const char *path)
         }
         s->config = std::move(next_config);
         s->has_config = true;
-        s->has_slice_stats = false;
-        s->preview_segments.clear();
-        s->preview_total_segments = 0;
+        invalidate_object_slice(s);
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("import_config: ") + ex.what());
@@ -3824,6 +3971,7 @@ int orca_session_clone_grid(orca_session_t *s, int index, int nx, int ny, float 
         if (!src)
             return -3;
         const float spacing = spacing_mm > 0.f ? spacing_mm : 15.f;
+        s->sliced_plate.reset();
         // Keep original at (0,0) relative offsets; add (nx*ny - 1) clones
         for (int iy = 0; iy < ny; ++iy) {
             for (int ix = 0; ix < nx; ++ix) {
@@ -3951,11 +4099,14 @@ int orca_session_explode_objects(orca_session_t *s, float factor, float spacing_
 
         // Collapse → restore baseline offsets
         if (f <= 0.001f) {
-            if (s->has_explode_baseline)
+            if (s->has_explode_baseline) {
+                s->sliced_plate.reset();
                 restore_explode_baseline(s);
+            }
             return 0;
         }
 
+        s->sliced_plate.reset();
         // Save baseline on first explode (or when object count changed)
         if (!s->has_explode_baseline
             || s->explode_baseline_offsets.size() != s->model.objects.size()) {
@@ -4030,6 +4181,7 @@ int orca_session_add_box(
         mesh.translate(float(-sx * 0.5), float(-sy * 0.5), 0.f);
 
         const char *obj_name = (name && name[0]) ? name : "Text plate";
+        s->sliced_plate.reset();
         ModelObject *obj = s->model.add_object(obj_name, "", std::move(mesh));
         if (!obj) {
             s->set_error("add_box: failed to create object");
@@ -4083,6 +4235,7 @@ int orca_session_add_primitive(orca_session_t *s, int kind, float x, float y, fl
             mesh = TriangleMesh(its_make_torus(radius + tube, tube, step(radius + 2. * tube), step(tube)));
         }
         static const char *names[] = {"Cube", "Cylinder", "Sphere", "Cone", "Torus", "Disc"};
+        s->sliced_plate.reset();
         ModelObject *obj = s->model.add_object(names[kind], "", std::move(mesh));
         obj->add_instance();
         double cx, cy;
@@ -4265,6 +4418,7 @@ int orca_session_repair_mesh(orca_session_t *s, int index)
         }
         int repaired_vols = 0;
         std::string last_err;
+        s->sliced_plate.reset();
         for (int oi : indices) {
             ModelObject *obj = s->model.objects[size_t(oi)];
             if (!obj) continue;
@@ -4327,6 +4481,7 @@ int orca_session_cut_object_z(
                 Geometry::translation_transform(double(z_mm) * Vec3d::UnitZ() - instance_offset),
                 attrs);
         const ModelObjectPtrs new_objects = cut.perform_with_plane();
+        s->sliced_plate.reset();
         s->model.delete_object(size_t(index));
         for (ModelObject *mo : new_objects) {
             if (!mo) continue;
@@ -4479,6 +4634,7 @@ int orca_session_set_calib(
     s->calib_params.step = step;
     // Temp tower / VFA: default nozzle-based resize on (matches desktop)
     s->calib_params.nozzle_based_resize = true;
+    s->sliced_plate.reset();
     return 0;
 }
 
@@ -4488,6 +4644,7 @@ int orca_session_clear_calib(orca_session_t *s)
         return -1;
     s->calib_params = Calib_Params();
     s->calib_params.mode = CalibMode::Calib_None;
+    s->sliced_plate.reset();
     return 0;
 }
 
@@ -4513,13 +4670,6 @@ int orca_object_option_supported(const char *key)
     }();
     const ConfigOptionDef *def = lookup_option_def(key);
     return def && !def->readonly && keys.count(key) != 0 ? 1 : 0;
-}
-
-static void invalidate_object_slice(orca_session_t *s)
-{
-    s->has_slice_stats = false;
-    s->preview_segments.clear(); s->preview_metadata.clear(); s->preview_total_segments = 0;
-    s->role_names.clear(); s->role_meters.clear(); s->role_grams.clear();
 }
 
 static ModelVolume *model_part_at(ModelObject *object, int index)
@@ -5485,6 +5635,7 @@ int orca_session_brim_ear_add(
         // Desktop: place ear on bed plane (world z ≈ 0−), then store object-space.
         Vec3d world_pos(double(world_x), double(world_y), -0.0001);
         Vec3d object_pos = trsf.inverse() * world_pos;
+        s->sliced_plate.reset();
         obj->brim_points.emplace_back(
             float(object_pos.x()), float(object_pos.y()), float(object_pos.z()),
             radius_mm);
@@ -5529,6 +5680,7 @@ int orca_session_brim_ear_remove_nearest(
         }
         if (best < 0)
             return int(obj->brim_points.size()); // nothing removed
+        s->sliced_plate.reset();
         obj->brim_points.erase(obj->brim_points.begin() + best);
         return int(obj->brim_points.size());
     } catch (const std::exception &ex) {
@@ -5542,13 +5694,14 @@ int orca_session_brim_ear_clear(orca_session_t *s, int object_index)
     if (!s || !s->has_model)
         return -1;
     try {
+        if (object_index >= int(s->model.objects.size()))
+            return -2;
+        s->sliced_plate.reset();
         if (object_index < 0) {
             for (ModelObject *obj : s->model.objects)
                 if (obj)
                     obj->brim_points.clear();
         } else {
-            if (object_index >= int(s->model.objects.size()))
-                return -2;
             if (ModelObject *obj = s->model.objects[size_t(object_index)])
                 obj->brim_points.clear();
         }
@@ -5750,6 +5903,7 @@ int orca_session_mesh_boolean(
         }
         // Put result into A's local space (un-apply A instance)
         const Transform3d inv_a = ta.inverse();
+        s->sliced_plate.reset();
         A->clear_volumes();
         int i = 1;
         for (TriangleMesh &m : results) {
@@ -5798,6 +5952,7 @@ int orca_session_simplify_mesh(
             return -3;
         }
         int total_faces = 0;
+        s->sliced_plate.reset();
         for (ModelVolume *vol : obj->volumes) {
             if (!vol || !vol->is_model_part())
                 continue;
@@ -5926,9 +6081,7 @@ int orca_session_split_model(orca_session_t *s, int object_index, int part_index
             object->invalidate_bounding_box();
         }
         s->model = std::move(staged);
-        s->has_slice_stats = false;
-        s->preview_segments.clear();
-        s->preview_total_segments = 0;
+        invalidate_object_slice(s);
         s->preview_metadata.clear();
         s->role_names.clear();
         s->role_meters.clear();
@@ -6124,6 +6277,7 @@ int orca_session_cut_object_plane(
             (keep_lower ? ModelObjectCutAttribute::KeepLower : ModelObjectCutAttributes{});
         Cut cut(object, int(instance_idx), cut_matrix, attrs);
         const ModelObjectPtrs new_objects = cut.perform_with_plane();
+        s->sliced_plate.reset();
         s->model.delete_object(size_t(index));
         for (ModelObject *mo : new_objects) {
             if (!mo)

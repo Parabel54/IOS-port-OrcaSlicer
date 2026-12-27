@@ -70,6 +70,13 @@ ORCA_API void orca_session_set_progress_callback(
  */
 ORCA_API int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path);
 
+/** Package the current locally sliced plate as an Orca .gcode.3mf archive.
+ * Use the slice output path after host post-processing and a separate destination.
+ * The caller serializes access and keeps the G-code file available during export.
+ * Returns 0 on success. The preview buffer may already have been transferred.
+ */
+ORCA_API int orca_session_export_sliced_3mf(orca_session_t *s, const char *gcode_path, const char *output_path);
+
 /**
  * Request cancellation of the active slice. Safe from another thread or the
  * progress callback. Other session calls must be serialized by the caller;

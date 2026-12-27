@@ -1,6 +1,9 @@
 // Exercise import -> slice -> processed preview -> export through the mobile ABI.
 #include "orca_slice_c_api.h"
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "../../deps_src/miniz/miniz.h"
+
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -81,6 +84,7 @@ int main(int argc, char **argv)
     const std::string directory = argv[1];
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";
+    const std::string sliced_3mf = directory + "/cube.gcode.3mf";
     std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
         session(orca_session_create(argv[2]), orca_session_destroy);
     if (!session)
@@ -1050,12 +1054,16 @@ int main(int argc, char **argv)
         // mobile G-code export failure. Preserve its custom 100 mm³ pair.
         {"filament_colour", "#FF0000;#00FF00;#0000FF;#FFFFFF"},
         {"filament_diameter", "1.75,1.75,1.75,1.75"},
-        {"flush_volumes_matrix", "0,100,100,0"}
+        {"flush_volumes_matrix", "0,100,100,0"},
+        {"printhost_apikey", "smoke-private-api-key"},
+        {"flashforge_serial_number", "smoke-private-serial"}
     };
     for (const auto &option : options)
         if (!require(orca_session_set_option(session.get(), option[0], option[1]) == 0, option[0]))
             return 5;
-    if (!require(orca_session_slice_to_gcode(session.get(), output.c_str()) == 0, "slice"))
+    if (!require(orca_session_export_sliced_3mf(session.get(), output.c_str(), sliced_3mf.c_str()) != 0,
+                 "sliced 3MF requires a completed local slice") ||
+        !require(orca_session_slice_to_gcode(session.get(), output.c_str()) == 0, "slice"))
         return 6;
     char flush[2048]{};
     if (!require(orca_session_get_option(session.get(), "flush_volumes_matrix", flush, sizeof(flush)) == 0,
@@ -1064,7 +1072,12 @@ int main(int argc, char **argv)
     for (const char *p = flush; *p; ++p) if (*p == ',') ++separators;
     if (!require(separators == 15, "flush matrix matches four filaments") ||
         !require(std::string(flush).find("0,100,") == 0, "preserve existing custom purge volume")) return 6;
-    std::ifstream stream(output);
+    {
+        std::ofstream post_processed(output, std::ios::binary | std::ios::app);
+        if (!require(bool(post_processed << "\n; Host post-processing output\n"), "simulate a host post-processing edit"))
+            return 7;
+    }
+    std::ifstream stream(output, std::ios::binary);
     const std::string gcode((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (!require(gcode.find(";TYPE:") != std::string::npos, "export contains toolpaths"))
         return 7;
@@ -1264,6 +1277,8 @@ int main(int argc, char **argv)
         if (!require(orca_session_add_primitive(viewer.get(), 0, 5, 5, 5) == 0, "G-code viewer preserves plate fixture") ||
             !require(orca_session_set_option(viewer.get(), "layer_height", "0.16") == 0, "G-code viewer profile fixture") ||
             !require(orca_session_load_gcode(viewer.get(), output.c_str()) == 0, "open existing G-code") ||
+            !require(orca_session_export_sliced_3mf(viewer.get(), output.c_str(), sliced_3mf.c_str()) != 0,
+                     "a standalone G-code preview cannot be exported as a locally sliced plate") ||
             !require(orca_session_object_count(viewer.get()) == 1, "G-code opening keeps the prepare model")) return 11;
         char height[64] = {};
         if (!require(orca_session_get_option(viewer.get(), "layer_height", height, sizeof(height)) == 0 &&
@@ -1451,6 +1466,51 @@ int main(int argc, char **argv)
     if (!require(orca_session_last_slice_stats(session.get(), &previous_time, &previous_filament, &previous_layers) == 0,
                  "failed import preserves valid slice statistics"))
         return 11;
+    {
+        const orca_preview_segment_t *taken = nullptr;
+        size_t taken_count = 0, taken_total = 0;
+        std::unique_ptr<orca_preview_buffer_t, decltype(&orca_preview_buffer_destroy)> owner(
+            orca_session_take_preview(session.get(), &taken, &taken_count, &taken_total), orca_preview_buffer_destroy);
+        if (!require(owner && taken_count > 0 && taken_count == taken_total, "transfer the local slice preview") ||
+            !require(orca_session_export_sliced_3mf(session.get(), broken.c_str(), sliced_3mf.c_str()) != 0,
+                     "reject an unrelated file as the current slice") ||
+            !require(orca_session_export_sliced_3mf(session.get(), output.c_str(), output.c_str()) != 0,
+                     "keep the source G-code intact if named as the destination") ||
+            !require(orca_session_export_sliced_3mf(session.get(), output.c_str(), sliced_3mf.c_str()) == 0,
+                     "export sliced 3MF after preview ownership transfer") ||
+            !require(orca_session_export_sliced_3mf(session.get(), output.c_str(), sliced_3mf.c_str()) == 0,
+                     "repeat export from the same finalized source")) return 11;
+
+        mz_zip_archive archive{};
+        if (!require(mz_zip_reader_init_file(&archive, sliced_3mf.c_str(), 0), "open the sliced 3MF archive")) return 11;
+        const auto member = [&archive](const char *path) {
+            size_t size = 0;
+            std::unique_ptr<void, decltype(&mz_free)> bytes(mz_zip_reader_extract_file_to_heap(&archive, path, &size, 0), mz_free);
+            return bytes ? std::string(static_cast<const char *>(bytes.get()), size) : std::string();
+        };
+        const std::string packed_gcode = member("Metadata/plate_1.gcode");
+        const std::string md5 = member("Metadata/plate_1.gcode.md5");
+        const std::string project_settings = member("Metadata/project_settings.config");
+        const std::string slice_info = member("Metadata/slice_info.config");
+        const std::string statistics = member("Metadata/plate_1.statistics.json");
+        const std::string rels = member("Metadata/_rels/model_settings.config.rels");
+        const std::string model = member("3D/3dmodel.model");
+        mz_zip_reader_end(&archive);
+        if (!require(packed_gcode == gcode && packed_gcode.find("; Host post-processing output") != std::string::npos,
+                     "pack the actual post-processed G-code bytes") ||
+            !require(md5.size() == 32 && md5.find_first_not_of("0123456789ABCDEF") == std::string::npos &&
+                     rels.find("/Metadata/plate_1.gcode") != std::string::npos,
+                     "write the desktop G-code checksum and relationship") ||
+            !require(project_settings.find("\"layer_height\"") != std::string::npos &&
+                     slice_info.find("<filament ") != std::string::npos && slice_info.find("#FF0000") != std::string::npos &&
+                     !statistics.empty(), "include project settings, filament use and slice statistics") ||
+            !require(packed_gcode.find("smoke-private-") == std::string::npos &&
+                     project_settings.find("smoke-private-") == std::string::npos,
+                     "keep printer credentials out of both the project settings and G-code") ||
+            !require(model.find("<build") != std::string::npos && model.find("<item ") == std::string::npos,
+                     "write the desktop sliced plate format with an empty model build")) return 11;
+        std::printf("PASS: sliced 3MF contains the finalized G-code and native plate metadata\n");
+    }
     // A failed next slice must invalidate the prior successful statistics/preview.
     if (!require(orca_session_set_option(session.get(), "layer_height", "5") == 0, "set invalid layer height") ||
         !require(orca_session_slice_to_gcode(session.get(), (directory + "/invalid.gcode").c_str()) != 0,
@@ -1458,8 +1518,9 @@ int main(int argc, char **argv)
         return 12;
     orca_preview_segment_t *stale = nullptr;
     size_t stale_count = 0, stale_total = 0;
-    if (!require(orca_session_export_preview(session.get(), &stale, &stale_count, &stale_total) != 0,
-                 "failed slice cannot export stale preview")) {
+    if (!require(orca_session_export_preview(session.get(), &stale, &stale_count, &stale_total) != 0 &&
+                 orca_session_export_sliced_3mf(session.get(), output.c_str(), sliced_3mf.c_str()) != 0,
+                 "failed slice cannot export stale preview or sliced 3MF")) {
         orca_free(stale);
         return 13;
     }
@@ -1473,9 +1534,14 @@ int main(int argc, char **argv)
     orca_session_set_progress_callback(session.get(), nullptr, nullptr);
     if (!require(cancelled == -7, "cancel active slice"))
         return 15;
-    if (!require(orca_session_slice_to_gcode(session.get(), (directory + "/recovered.gcode").c_str()) == 0,
+    const std::string recovered_gcode = directory + "/recovered.gcode";
+    if (!require(orca_session_slice_to_gcode(session.get(), recovered_gcode.c_str()) == 0,
                  "slice again after cancellation"))
         return 16;
+    if (!require(orca_session_translate_object(session.get(), 0, 1, 0, 0) == 0 &&
+                 orca_session_export_sliced_3mf(session.get(), recovered_gcode.c_str(), sliced_3mf.c_str()) != 0 &&
+                 orca_session_translate_object(session.get(), 0, -1, 0, 0) == 0,
+                 "moving a model invalidates the locally sliced plate export")) return 16;
     {
         const std::string supported_gcode = directory + "/support-preview.gcode";
         const std::string prefix = "; generated by OrcaSlicer 2.5.1\nG90\nM83\nG92 E0\n"
