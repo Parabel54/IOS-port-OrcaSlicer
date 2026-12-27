@@ -209,7 +209,7 @@ struct Publish3MFPanel: View {
             .sheet(isPresented: $showFiles, onDismiss: clearExport) {
                 if let exportURL {
                     NativeDocumentPicker(multipleModels: false, onPick: { urls in saved = !urls.isEmpty },
-                                         onDismiss: { showFiles = false }, exportingFile: exportURL)
+                                         onDismiss: { showFiles = false }, exportingFiles: [exportURL])
                 }
             }
             .interactiveDismissDisabled(writing)

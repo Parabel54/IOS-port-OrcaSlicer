@@ -170,6 +170,32 @@ final class WorkspaceUITests: XCTestCase {
     }
 
     @MainActor
+    private func exerciseSaveAs(_ app: XCUIApplication) {
+        let dial = app.buttons["speed-dial"]
+        waitForStableLayout(app, elements: [dial])
+        dial.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("save project as")
+        let action = app.buttons["action-save-as"]
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+        action.tap()
+        let prompt = app.alerts["Save project as"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        XCTAssertTrue(prompt.textFields.firstMatch.exists)
+        prompt.buttons["Choose location…"].tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: prompt)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 45), "A fresh 3MF must reach the native Files destination picker")
+        cancel.tap()
+        let slice = app.buttons["slice-plate"]
+        waitForStableLayout(app, elements: [slice, dial])
+        XCTAssertTrue(slice.isEnabled, "Cancelling Save As must leave the imported project editable")
+    }
+
+    @MainActor
     func testPreviewNavigation() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -273,6 +299,7 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["camera-home"].tap()
         exerciseObjectSettings(app)
         exerciseDockPlugin(app)
+        exerciseSaveAs(app)
         let dial = app.buttons["speed-dial"]
         waitForStableLayout(app, elements: [dial])
         dial.tap()

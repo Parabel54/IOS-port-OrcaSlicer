@@ -129,6 +129,14 @@ struct OrcaRootView: View {
     @State private var showRecent = false
     @State private var recentUnavailable = false
     @State private var showProjectName = false
+    @State private var chooseSaveLocation = false
+    @State private var savingProjectToFiles = false
+    @State private var projectExport: ProjectExport?
+
+    private struct ProjectExport: Identifiable {
+        let id = UUID()
+        let files: [URL]
+    }
     @State private var showPublish3MF = false
     @State private var projectName = ""
     @State private var layerHeight = "0.20"
@@ -644,6 +652,18 @@ struct OrcaRootView: View {
                 documentPicker = nil
             })
         }
+        .sheet(item: $projectExport, onDismiss: {
+            importPendingDocuments()
+            importCloudPresetsIfReady()
+        }) { export in
+            NativeDocumentPicker(multipleModels: false, onPick: { urls in
+                if urls.count == export.files.count {
+                    status = String(localized: "Project saved in Files. A copy is in Recent files.")
+                } else {
+                    operationError = String(localized: "Files returned fewer items than expected. All plates are available in Recent files.")
+                }
+            }, onDismiss: { projectExport = nil }, exportingFiles: export.files)
+        }
         .sheet(isPresented: $reviewingReplacement, onDismiss: finishReplacementReview) {
             if let document = replacementDocument {
                 replacementPanel(document).presentationDetents([.medium, .large])
@@ -879,10 +899,27 @@ struct OrcaRootView: View {
         }
     }
 
-    private func promptProjectName() {
+    private func promptProjectName(chooseLocation: Bool = false) {
+        chooseSaveLocation = chooseLocation
         let title = engine.modelName.map { ($0 as NSString).deletingPathExtension } ?? ""
         projectName = title.isEmpty || title.contains("/") || title.contains(":") ? "OrcaSlicer" : title
         showProjectName = true
+    }
+
+    @MainActor
+    private func saveNamedProject() async {
+        let export = chooseSaveLocation
+        savingProjectToFiles = export
+        defer { savingProjectToFiles = false }
+        // Write a fresh, recoverable snapshot before UIKit presents Files.
+        // Keep every plate together through the fallback to separate 3MFs.
+        guard let files = await engine.saveProject3MF(allPlates: true, title: projectName), !files.isEmpty else {
+            operationError = engine.lastMessage
+            return
+        }
+        projectFiles = files
+        status = engine.lastMessage
+        if export { projectExport = ProjectExport(files: files) }
     }
 
     private var arrangeControls: some View {
@@ -984,6 +1021,9 @@ struct OrcaRootView: View {
         add("zip", String(localized: "Import ZIP Archive"), file, "model") { requestDocumentPicker(.modelArchive) }
         add("library", String(localized: "Model library"), file, "add primitive handy cube cylinder") { showModelLibrary = true }
         add("save", String(localized: "Save project"), file, "3mf", enabled: engine.hasModelsToExport) { promptProjectName() }
+        add("save-as", String(localized: "Save project as…"), file, "3mf Files", enabled: engine.hasModelsToExport) {
+            promptProjectName(chooseLocation: true)
+        }
         add("publish-3mf", String(localized: "Publish 3MF"), file, "publish embedded settings material export Files",
             enabled: engine.canPublish3MF) { showPublish3MF = true }
         add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
@@ -4219,6 +4259,10 @@ struct OrcaRootView: View {
                 UIAction(title: "Save project…", attributes: engine.hasModelsToExport ? [] : .disabled) { _ in
                     promptProjectName()
                 },
+                UIAction(title: String(localized: "Save project as…"),
+                         attributes: engine.hasModelsToExport && !workspaceActionBusy ? [] : .disabled) { _ in
+                    promptProjectName(chooseLocation: true)
+                },
                 UIAction(title: String(localized: "Publish 3MF…"), attributes: engine.canPublish3MF && !isSlicing ? [] : .disabled) { _ in
                     showPublish3MF = true
                 }
@@ -4267,18 +4311,19 @@ struct OrcaRootView: View {
             } message: {
                 Text("This resets all plates and Undo history. Save keeps the project in OrcaSlicer/Projects. Incompatible settings require separate plate files. Your current print presets stay selected.")
             }
-            .alert("Save project", isPresented: $showProjectName) {
+            .alert(chooseSaveLocation ? String(localized: "Save project as") : String(localized: "Save project"),
+                   isPresented: $showProjectName) {
                 TextField("Project name", text: $projectName)
-                Button("Save") {
-                    Task { @MainActor in
-                        projectFiles = await engine.saveProject3MF(allPlates: true, title: projectName) ?? []
-                        status = engine.lastMessage
-                        if projectFiles.isEmpty { operationError = engine.lastMessage }
-                    }
+                Button(chooseSaveLocation ? String(localized: "Choose location…") : String(localized: "Save")) {
+                    Task { await saveNamedProject() }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Save all plates in OrcaSlicer/Projects. If their settings need separate files, Share sends all of them. Reopen from Recent files.")
+                if chooseSaveLocation {
+                    Text("Save all plates, then choose a location in Files. Recent files keeps a local copy even if you cancel the picker.")
+                } else {
+                    Text("Save all plates in OrcaSlicer/Projects. If their settings need separate files, Share sends all of them. Reopen from Recent files.")
+                }
             }
             .alert(String(localized: "Model export warning"), isPresented: Binding(
                 get: { modelExportWarning != nil },
@@ -7045,7 +7090,7 @@ struct OrcaRootView: View {
 
     private var editingModalPresented: Bool {
         assembly != nil || showMMUPalette ||
-        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || cloneSelection != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        slicedPlateUploadReview != nil || documentPicker != nil || savingProjectToFiles || projectExport != nil || reviewingReplacement || showSpeedDial || showDialArrange || cloneSelection != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {

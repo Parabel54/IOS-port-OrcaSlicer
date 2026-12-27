@@ -65,13 +65,13 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
     let onPick: ([URL]) -> Void
     let onDismiss: () -> Void
     var openingDirectory: URL?
-    var exportingFile: URL?
+    var exportingFiles: [URL] = []
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onDismiss: onDismiss) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        if let exportingFile {
-            let picker = UIDocumentPickerViewController(forExporting: [exportingFile], asCopy: true)
+        if !exportingFiles.isEmpty {
+            let picker = UIDocumentPickerViewController(forExporting: exportingFiles, asCopy: true)
             picker.delegate = context.coordinator
             return picker
         }

@@ -52,7 +52,7 @@ struct WorkspaceShortcut {
         .init("o", "open"),
         .init("i", "append"),
         .init("s", "save"),
-        .init("s", "save", shift: true),
+        .init("s", "save-as", shift: true),
         .init("e", "publish-3mf", shift: true),
         .init("r", "slice", scope: .canvas),
         .init("g", "export-sliced", scope: .canvas),
