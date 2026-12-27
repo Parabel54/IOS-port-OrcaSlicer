@@ -48,7 +48,7 @@ The Zmod native hook implements ghzserg/zmod_preprocess's MD5 header, filament c
 
 The macOS host test compares output byte-for-byte with a vendored upstream reference over ordinary G-code, multicolor metadata, polygons, duplicate headers, non-UTF8 comments and CR/LF inputs. It also checks MD5, repeated execution and rejection of unsupported commands. This validates the native port rather than the ability to execute Python on iOS.
 
-General desktop Python plugin packages, their dependencies and wxWidgets host APIs do not have an iOS runtime. The native Zmod post-processing hook does not provide arbitrary Python/plugin binary compatibility.
+The [bundled Python host](ios-plugin-runtime.md) runs the desktop G-code Stamp sample. Other Python packages, their dependencies and wxWidgets APIs still require porting and validation. The native Zmod post-processing hook does not provide arbitrary Python/plugin binary compatibility.
 
 ## Platform flags
 

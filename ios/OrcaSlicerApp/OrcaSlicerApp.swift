@@ -3978,6 +3978,14 @@ struct OrcaRootView: View {
             else { mainTab = .prepare }
             if ProcessInfo.processInfo.arguments.contains("--test-document-import"), success,
                engine.hasModel, engine.objectCount == 1 {
+                #if ORCA_BUNDLED_PLUGINS
+                if ProcessInfo.processInfo.arguments.contains("--test-bundled-plugin") {
+                    let passed = await Task.detached { NativePostProcessing.bundledPluginSmokeTest() }.value
+                    let result = passed ? "PASS: bundled plugin and Zmod checksum" : "FAIL: bundled plugin"
+                    try? result.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-plugin-smoke.txt"),
+                                      atomically: true, encoding: .utf8)
+                }
+                #endif
                 if ProcessInfo.processInfo.arguments.contains("--test-instance-history") {
                     try? await engine.instanceHistorySmokeTest().write(
                         to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-instance-history-smoke.txt"),

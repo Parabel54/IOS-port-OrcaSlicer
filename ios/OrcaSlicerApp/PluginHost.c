@@ -1,0 +1,68 @@
+// Embed the app's prelinked CPython only on first use. The interpreter owns
+// no application signals, environment-provided search paths or user site.
+#include <Python.h>
+#include <pthread.h>
+#include <stdio.h>
+#include "PluginHost.h"
+
+static pthread_mutex_t plugin_lock = PTHREAD_MUTEX_INITIALIZER;
+static int owns_python;
+
+static int init_runtime(const char *library, char *error, size_t capacity)
+{
+    if (owns_python) return 1;
+    if (Py_IsInitialized()) {
+        snprintf(error, capacity, "A different Python interpreter is already active");
+        return 0;
+    }
+    PyConfig config;
+    PyConfig_InitIsolatedConfig(&config);
+    config.site_import = 0;
+    config.write_bytecode = 0;
+    config.install_signal_handlers = 0;
+    config.configure_c_stdio = 0;
+    config.module_search_paths_set = 1;
+    PyStatus status = PyConfig_SetBytesString(&config, &config.home, library);
+    if (!PyStatus_Exception(status))
+        status = PyWideStringList_Append(&config.module_search_paths, config.home);
+    if (!PyStatus_Exception(status))
+        status = Py_InitializeFromConfig(&config);
+    if (PyStatus_Exception(status))
+        snprintf(error, capacity, "%s", status.err_msg ? status.err_msg : "Cannot start bundled Python");
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status)) return 0;
+    owns_python = 1;
+    PyEval_SaveThread();
+    return 1;
+}
+
+int orca_run_bundled_postprocess(const char *library, const char *file,
+                                 const char *name, const char *host, const char *json,
+                                 char *error, size_t capacity)
+{
+    if (!library || !file || !name || !host || !json || !error || !capacity) return -1;
+    error[0] = 0;
+    pthread_mutex_lock(&plugin_lock);
+    if (!init_runtime(library, error, capacity)) {
+        pthread_mutex_unlock(&plugin_lock);
+        return -1;
+    }
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("orca");
+    PyObject *result = module ? PyObject_CallMethod(module, "dispatch", "ssss", file, name, host, json) : NULL;
+    const int ok = result == Py_True;
+    if (!ok) {
+        PyObject *exc = PyErr_GetRaisedException();
+        PyObject *text = exc ? PyObject_Str(exc) : NULL;
+        const char *detail = text ? PyUnicode_AsUTF8(text) : NULL;
+        snprintf(error, capacity, "%s", detail ? detail : "Bundled plugin failed");
+        Py_XDECREF(text);
+        Py_XDECREF(exc);
+        PyErr_Clear();
+    }
+    Py_XDECREF(result);
+    Py_XDECREF(module);
+    PyGILState_Release(state);
+    pthread_mutex_unlock(&plugin_lock);
+    return ok ? 0 : -1;
+}

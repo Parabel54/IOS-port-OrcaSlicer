@@ -5,6 +5,8 @@ on:
       - 'ios/**'
       - 'src/ios/orca_slice_c_api.h'
       - 'scripts/check_ios_swift.sh'
+      - 'scripts/prepare_ios_plugins.py'
+      - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'scripts/test_ios_preview.sh'
       - 'scripts/check_ios_preview_receipt.py'
       - 'scripts/ios_simulator_helpers.sh'

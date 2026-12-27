@@ -22,6 +22,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             FileManager.default.temporaryDirectory.appendingPathComponent("layered-beads.png")
         }
         let checks: [(String, () -> Bool)] = [
+            ("bundled_plugin", NativePostProcessing.bundledPluginSmokeTest),
             ("camera", { PlateSceneView.cameraSmokeTest(includePreview: false, includePaint: false,
                 onFailure: { diagnostics["camera"] = $0 }) }),
             ("painted_filaments_gpu", PlateSceneView.filamentPaintSmokeTest),
@@ -44,7 +45,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             "source": ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] ?? "unknown",
             "tests": results, "diagnostics": diagnostics, "completed": completed,
             "passed": completed && results.values.allSatisfy { $0 },
-            "scope": "SceneKit camera, geometry and GPU; no slicing engine or full-app UI"
+            "scope": "SceneKit camera, geometry, GPU and bundled Python post-processing. Excludes the full app and slicing engine."
         ]
         do {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-renderer.json")

@@ -47,9 +47,14 @@ rotation/scaling, mirror, fit/drop, arrange/orient, point measurement, painting
 and mesh repair/simplify/cut/boolean/split operations. Split to objects/parts uses
 the shared model routines and retains native transforms, overrides and painting.
 Lay on Face maps the tapped world point into the touched instance, uses native
-hull-plane picking and invokes the shared lay-on-face algorithm. Candidate-plane
-highlighting, full part-tree/gizmo interactions, advanced assembly/CAD, emboss,
-SVG and texture-displacement interfaces are separate from these tools.
+hull-plane picking and invokes the shared lay-on-face algorithm. The model library extrudes text with the bundled Nanum Gothic font. Files can open
+or append STEP assemblies, SVG solids, Draco, glTF, FBX and Apple Model I/O
+formats. The importer stages a single file. External sidecars, texture-to-color
+dialogs, interactive STEP tolerances and surface emboss remain open. Mesh Tools
+can bake an 8-bit PNG across a solid part with physical depth, tiling and
+projection controls. It does not expose the complete desktop layer/mask editor.
+Candidate-plane highlighting, the full part tree and assembly workspace are
+also outstanding.
 
 A session gate serializes native imports, slicing, preset mutation and model
 algorithms. Heavy model/profile operations prepare a 3MF undo snapshot and run
@@ -182,8 +187,7 @@ speed multipliers; acceleration/dwell physics are not simulated. Show complete,
 pause and step actions reuse the cached geometry.
 
 Preview controls expose native feature/event filters, tool/filament visibility,
-layer bounds and color metrics. Memory-saving rendering removes expensive shading
-while retaining paths, the source file and statistics. Desktop marker meshes,
+layer bounds and color metrics. Memory-saving rendering bakes shading into the vertex colors without adding a normal buffer. Desktop marker meshes,
 G-code text editing and binary G-code opening are separate viewer capabilities.
 
 ## Camera and plugin boundaries
@@ -199,7 +203,7 @@ views and Home share the same framing path. Focused camera/GPU assertions are
 separate from native/full-app/hardware validation; see [renderer validation](ios-renderer-validation.md).
 
 Native Zmod-compatible hooks run before an exported URL is published for sharing
-or upload. Unknown commands fail explicitly. This does not supply the general
+or upload. The [bundled plugin host](ios-plugin-runtime.md) dispatches G-code Stamp after Zmod. Unknown commands fail explicitly. This does not supply the general
 desktop plugin runtime, its Python/native dependencies, wx UI or the reported
 third-party plugin packages. Account/provider and printer/VPN protocols likewise
 require real service/device acceptance beyond fixtures.

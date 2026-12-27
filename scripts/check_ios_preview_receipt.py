@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-EXPECTED_TESTS = {"camera", "painted_filaments_gpu", "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry"}
+EXPECTED_TESTS = {"bundled_plugin", "camera", "painted_filaments_gpu", "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry"}
 
 
 def validate(result, source):

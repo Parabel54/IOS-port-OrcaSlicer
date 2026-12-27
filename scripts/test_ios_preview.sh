@@ -22,8 +22,21 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps({
     'LSRequiresIPhoneOS': True, 'UIDeviceFamily': [1, 2], 'UILaunchScreen': {},
 }))
 PYINFO
+RUNTIME_DIR="$(mktemp -d)"
+trap 'rm -rf "$RUNTIME_DIR"' EXIT
+ios_test_run 180 python3 "$ROOT/scripts/prepare_ios_plugins.py" iphonesimulator "$ARCH" "$RUNTIME_DIR"
+mkdir -p "$APP/Frameworks"
+ditto "$RUNTIME_DIR/OrcaPython" "$APP/OrcaPython"
+ditto "$RUNTIME_DIR/Python.framework" "$APP/Frameworks/Python.framework"
+rm -rf "$APP/Frameworks/Python.framework/Headers"
+codesign --force --sign - "$APP/Frameworks/Python.framework"
+ios_test_run 90 xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK_PATH" \
+  -I "$RUNTIME_DIR/Python.framework/Headers" -c "$ROOT/ios/OrcaSlicerApp/PluginHost.c" -o "$RUNTIME_DIR/PluginHost.o"
 ios_test_run 240 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 \
   -sdk "$SDK_PATH" -target "$ARCH-apple-ios16.0-simulator" \
+  -D ORCA_BUNDLED_PLUGINS -import-objc-header "$ROOT/ios/OrcaSlicerApp/PluginHost.h" \
+  "$RUNTIME_DIR/PluginHost.o" -F "$RUNTIME_DIR" -framework Python -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+  "$ROOT/ios/OrcaSlicerApp/NativePostProcessing.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" "$ROOT/ios/tests/PreviewSmokeApp.swift" \
   -framework UIKit -framework SceneKit -framework Metal -o "$APP/PreviewSmoke" \
   2>&1 | tee "$TEST_DIR/build.log"
@@ -32,6 +45,7 @@ RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
 DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
 cleanup() {
   test_exit=$?
+  rm -rf "$RUNTIME_DIR"
   ios_test_run 20 xcrun simctl spawn "$DEVICE" log show --last 3m --style compact \
     --predicate 'process == "PreviewSmoke"' > "$TEST_DIR/app.log" 2>&1 || true
   if [[ "$test_exit" != 0 ]]; then

@@ -88,6 +88,31 @@ class ProjectGenerationTests(unittest.TestCase):
         archive.write_bytes(b'!<arch>\n')
         return archive
 
+    def test_plugin_project_requires_both_runtime_and_reviewed_scripts(self):
+        self.engine('iphoneos')
+        def generate():
+            return subprocess.run([sys.executable, str(self.root / 'ios/generate_xcodeproj.py'),
+                                   '--require-engine', 'iphoneos', '--with-bundled-plugins'], capture_output=True, text=True)
+        self.assertNotEqual(generate().returncode, 0)
+        for name in ('Python.framework/Python', 'Python.framework/Headers/Python.h', 'Python.framework/Info.plist',
+                     'OrcaPython/encodings/__init__.py', 'OrcaPython/LICENSE.txt',
+                     'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py'):
+            asset = self.root / 'ios/OrcaSlicerApp/Resources' / name
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_bytes(b'fixture')
+        result = generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        project = self.root / 'ios/OrcaSlicer.xcodeproj/project.pbxproj'
+        pbx = project.read_text()
+        self.assertEqual(pbx.count('ORCA_LINKED ORCA_BUNDLED_PLUGINS'), 2)
+        self.assertIn('RemoveHeadersOnCopy', pbx)
+        self.assertIn('path = PluginHost.c;', pbx)
+        self.assertIn('path = Resources/Python.framework;', pbx)
+        self.assertIn('OrcaPython in Resources', pbx)
+        self.assertEqual(self.generate('iphoneos').returncode, 0)
+        for token in ('Python.framework', 'PluginHost.c', 'OrcaPython', 'ORCA_BUNDLED_PLUGINS'):
+            self.assertNotIn(token, project.read_text())
+
     def test_marketing_version_tracks_desktop_and_requires_numeric_components(self):
         self.engine('iphoneos')
         version = self.root / 'version.inc'
@@ -257,6 +282,50 @@ class ToolchainArchitectureTests(unittest.TestCase):
 
 
 class AppResourceAuditTests(unittest.TestCase):
+    def test_python_framework_requires_real_bundle_contract(self):
+        spec = importlib.util.spec_from_file_location('audit_ios_app', SOURCE.parents[1] / 'scripts/audit_ios_app.py')
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'OrcaSlicer'}))
+            (app / 'OrcaSlicer').write_bytes(b'app')
+            framework = app / 'Frameworks/Python.framework'
+            framework.mkdir(parents=True)
+            runtime = framework / 'Python'
+            (framework / 'Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'org.python.python', 'CFBundleExecutable': 'Python'}))
+            library = app / 'OrcaPython'
+            (library / 'encodings').mkdir(parents=True)
+            for name in ('LICENSE.txt', 'encodings/__init__.py'):
+                (library / name).write_text('fixture')
+            shutil.copy(SOURCE.parent / 'plugins/orca.py', library)
+            shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_gcode_stamp_plugin_any.py', library)
+            platform = 'IOS'
+            py_link = ' @rpath/Python.framework/Python (compatibility version 3.13.0)'
+            def output(command, text):
+                if command[1] == 'lipo':
+                    return 'arm64'
+                if command[1] == 'vtool':
+                    return ' platform ' + (platform if command[-1] == str(runtime) else 'IOS')
+                return 'image:\n' + py_link + '\n /usr/lib/libSystem.B.dylib (compatibility version 1.0)'
+            with mock.patch.object(sys, 'argv', ['audit', str(app), 'iphoneos', '--require-plugins']), \
+                    mock.patch.object(audit.subprocess, 'check_output', side_effect=output):
+                with self.assertRaisesRegex(SystemExit, 'Missing embedded'):
+                    audit.main()
+                runtime.write_bytes(b'framework')
+                audit.main()
+                platform = 'IOSSIMULATOR'
+                with self.assertRaisesRegex(SystemExit, 'Wrong platform'):
+                    audit.main()
+                platform = 'IOS'
+                py_link = ' /usr/lib/libc++.1.dylib (compatibility version 1.0)'
+                with self.assertRaisesRegex(SystemExit, 'does not link'):
+                    audit.main()
+                (library / 'orca.py').write_text('unreviewed')
+                with self.assertRaisesRegex(SystemExit, 'Unreviewed'):
+                    audit.main()
+
     def test_binary_platform_and_architecture_must_match_requested_target(self):
         script = SOURCE.parents[1] / 'scripts/audit_ios_app.py'
         spec = importlib.util.spec_from_file_location('audit_ios_app', script)

@@ -25,6 +25,7 @@ def main():
     parser.add_argument('app', type=Path)
     parser.add_argument('sdk', choices=['iphoneos', 'iphonesimulator'])
     parser.add_argument('--arch', choices=['arm64', 'x86_64'], default='arm64')
+    parser.add_argument('--require-plugins', action='store_true')
     args = parser.parse_args()
     if args.sdk == 'iphoneos' and args.arch != 'arm64':
         parser.error('Device apps must use arm64')
@@ -38,6 +39,34 @@ def main():
         info = plistlib.load(stream)
     executable = args.app / info['CFBundleExecutable']
     binaries = [executable] + list((args.app / 'Frameworks').glob('*.dylib'))
+    frameworks = args.app / 'Frameworks'
+    python = frameworks / 'Python.framework' / 'Python'
+    python_id = '@rpath/Python.framework/Python'
+    unexpected = [f.name for f in args.app.rglob('*.framework') if f != python.parent]
+    if unexpected:
+        raise SystemExit(f'Unexpected embedded frameworks: {unexpected}')
+    has_python = python.is_file()
+    if args.require_plugins and not has_python:
+        raise SystemExit('Missing embedded Python framework')
+    if has_python:
+        if python.is_symlink() or python.parent.is_symlink():
+            raise SystemExit('Unexpected Python framework link')
+        with (python.parent / 'Info.plist').open('rb') as stream:
+            runtime = plistlib.load(stream)
+        if runtime.get('CFBundleIdentifier') != 'org.python.python' or runtime.get('CFBundleExecutable') != 'Python':
+            raise SystemExit('Unexpected Python framework identity')
+        if (python.parent / 'Headers').exists():
+            raise SystemExit('Remove Python development headers before packaging')
+        library = args.app / 'OrcaPython'
+        for file in ('LICENSE.txt', 'encodings/__init__.py', 'orca.py', 'orca_gcode_stamp_plugin_any.py'):
+            if not (library / file).is_file():
+                raise SystemExit(f'Missing bundled plugin resource: {file}')
+        for script, reference in [('orca.py', 'ios/plugins/orca.py'),
+                                  ('orca_gcode_stamp_plugin_any.py', 'sandboxes/orca_gcode_stamp_plugin_any.py')]:
+            if (library / script).read_bytes() != (Path(__file__).resolve().parents[1] / reference).read_bytes():
+                raise SystemExit(f'Unreviewed bundled plugin source: {script}')
+        binaries.append(python)
+    linked_python = False
     expected = 'IOS' if args.sdk == 'iphoneos' else 'IOSSIMULATOR'
     for binary in binaries:
         architectures = subprocess.check_output(['xcrun', 'lipo', '-archs', str(binary)], text=True).split()
@@ -50,10 +79,15 @@ def main():
         linked = subprocess.check_output(['otool', '-L', str(binary)], text=True)
         for line in linked.splitlines()[1:]:
             dependency = line.strip().split(' (', 1)[0]
+            if dependency == python_id and has_python and binary in (executable, python):
+                linked_python |= binary == executable
+                continue
             if dependency.startswith(('/System/Library/', '/usr/lib/', '@rpath/libswift')):
                 continue
             raise SystemExit(f'Unexpected dynamic dependency in {binary.name}: {dependency}')
-    print(f'PASS: {args.sdk} bundle has no desktop executables/caches and uses iOS binaries and Apple runtime libraries')
+    if has_python and not linked_python:
+        raise SystemExit('App does not link its bundled interpreter')
+    print(f'PASS: {args.sdk} bundle has no desktop executables/caches and uses audited iOS binaries and runtime dependencies')
 
 
 if __name__ == '__main__':

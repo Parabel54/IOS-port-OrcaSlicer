@@ -1961,6 +1961,10 @@ enum DesktopSettings {
 
 /// Native hook configuration writes the same post_process field desktop Orca uses.
 struct NativeProcessingPanel: View {
+    #if ORCA_BUNDLED_PLUGINS
+    @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
+    @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
+    #endif
     @ObservedObject var engine: OrcaEngine
     @State private var commands = ""
     @State private var message = ""
@@ -1981,7 +1985,7 @@ struct NativeProcessingPanel: View {
                     if engine.applyConfigOption(key: "post_process", value: commands) { message = "Zmod enabled. Save the process preset to keep this setting." }
                     else { message = engine.lastMessage }
                 }
-                Button("Disable post-processing") {
+                Button("Disable scripts") {
                     commands = ""
                     _ = engine.applyConfigOption(key: "post_process", value: commands)
                     message = engine.lastMessage
@@ -1992,8 +1996,19 @@ struct NativeProcessingPanel: View {
                 Text("Supported arguments: --no-simplify-objects, --simplify-objects <mm>.")
                 Link("Zmod source and documentation", destination: URL(string: "https://github.com/ghzserg/zmod_preprocess")!)
             }
+            #if ORCA_BUNDLED_PLUGINS
+            Section("Bundled plugins") {
+                Toggle("G-code Stamp", isOn: $stampEnabled)
+                    .accessibilityIdentifier("plugin-gcode-stamp")
+                if stampEnabled {
+                    TextField("Comment (optional)", text: $stampText)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                }
+                Text("Orca’s Python example adds a comment after the first line. It runs after the scripts above on each new slice, up to 16 MiB of G-code. This setting applies across presets on this device.")
+            }
+            #endif
             Section("Desktop plugin compatibility") {
-                Text("Arbitrary Python plugins and desktop dynamic libraries do not have a runtime in this iOS build. Unsupported script commands stop export with an error.")
+                Text("Cloud packages, arbitrary scripts and desktop libraries cannot run here. Unsupported script commands stop export with an error.")
             }
             if !message.isEmpty { Text(message).font(.caption) }
         }.navigationTitle("Post-processing plugins")

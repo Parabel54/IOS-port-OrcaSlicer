@@ -10,7 +10,7 @@ case "$SDK" in
 esac
 SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
 xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
-  -D ORCA_LINKED -sdk "$SDK_PATH" -target "$SWIFT_TARGET" \
+  -D ORCA_LINKED -D ORCA_BUNDLED_PLUGINS -sdk "$SDK_PATH" -target "$SWIFT_TARGET" \
   -I "$ROOT/src/ios" -import-objc-header "$ROOT/ios/OrcaSlicerApp/Bridging-Header.h" \
   "$ROOT/ios/OrcaSlicerApp/OrcaSlicerApp.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaEngine.swift" \

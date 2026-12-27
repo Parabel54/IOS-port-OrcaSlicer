@@ -12,6 +12,8 @@ parser.add_argument("--require-engine", choices=("iphoneos", "iphonesimulator"),
                     help="Fail instead of generating an unlinked app for this SDK")
 parser.add_argument("--simulator-arch", choices=("arm64", "x86_64"), default="arm64",
                     help="Architecture of the simulator engine bundle (default: arm64)")
+parser.add_argument("--with-bundled-plugins", action="store_true",
+                    help="Embed the pre-staged iOS CPython framework and reviewed plugins for this SDK")
 args = parser.parse_args()
 
 ROOT = Path(__file__).resolve().parent
@@ -84,6 +86,16 @@ has_calib = CALIB_DIR.is_dir() and any(CALIB_DIR.rglob("*"))
 
 # Small engine data tables used by nozzle validation, flush prediction and mixing.
 engine_resource_folders = []
+if args.with_bundled_plugins:
+    if not args.require_engine:
+        parser.error("Bundled plugins require a linked engine for one SDK")
+    resources = ROOT / "OrcaSlicerApp" / "Resources"
+    for asset in ("Python.framework/Python", "Python.framework/Headers/Python.h", "Python.framework/Info.plist",
+                  "OrcaPython/encodings/__init__.py", "OrcaPython/LICENSE.txt", "OrcaPython/orca.py",
+                  "OrcaPython/orca_gcode_stamp_plugin_any.py"):
+        if not (resources / asset).is_file():
+            parser.error(f"Run scripts/prepare_ios_plugins.py first. Missing {asset}")
+    engine_resource_folders.append("OrcaPython")
 for folder in ("info", "flush", "filament_mixing", "handy_models"):
     source = REPO / "resources" / folder
     destination = ROOT / "OrcaSlicerApp" / "Resources" / folder
@@ -527,6 +539,36 @@ def ui_section(section, objects):
     global pbx
     end = "/* End " + section + " section */"
     pbx = pbx.replace(end, objects + "\n" + end)
+
+if args.with_bundled_plugins:
+    # This stage is prepared for one SDK and architecture. Keep the Python
+    # headers at build time only and let Xcode embed and sign the framework.
+    runtime = uid("python/framework")
+    host = uid("python/host")
+    host_build = uid("python/host-source")
+    link = uid("python/link")
+    copy = uid("python/copy")
+    phase = uid("python/embed")
+    ui_section("PBXFileReference", f'''{runtime} /* Python.framework */ = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = Resources/Python.framework; sourceTree = "<group>"; }};
+{host} /* PluginHost.c */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = PluginHost.c; sourceTree = "<group>"; }};''')
+    ui_section("PBXBuildFile", f'''{host_build} = {{isa = PBXBuildFile; fileRef = {host}; }};
+{link} = {{isa = PBXBuildFile; fileRef = {runtime}; }};
+{copy} = {{isa = PBXBuildFile; fileRef = {runtime}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }}; }};''')
+    pbx = pbx.replace("A10000000000000000000001 /* OrcaSlicerApp.swift */,",
+                      f"A10000000000000000000001 /* OrcaSlicerApp.swift */, {host}, {runtime},", 1)
+    pbx = pbx.replace(f'{IDs["swift_app"]} /* OrcaSlicerApp.swift in Sources */,',
+                      f'{IDs["swift_app"]} /* OrcaSlicerApp.swift in Sources */, {host_build},', 1)
+    pbx = pbx.replace(f'{IDs["resources"]} /* Resources */,', f'{IDs["resources"]} /* Resources */, {phase},', 1)
+    pbx = pbx.replace("/* Begin PBXFrameworksBuildPhase section */", f'''/* Begin PBXCopyFilesBuildPhase section */
+{phase} = {{isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10;
+    files = ({copy},); name = "Embed bundled Python"; runOnlyForDeploymentPostprocessing = 0; }};
+/* End PBXCopyFilesBuildPhase section */
+/* Begin PBXFrameworksBuildPhase section */''', 1)
+    start = pbx.index("files = (", pbx.index("/* Begin PBXFrameworksBuildPhase section */"))
+    pbx = pbx[:start] + pbx[start:].replace("files = (", f"files = ({link},", 1)
+    pbx = pbx.replace('= "ORCA_LINKED";', '= "ORCA_LINKED ORCA_BUNDLED_PLUGINS";')
+    pbx = pbx.replace('HEADER_SEARCH_PATHS = (', '''FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/OrcaSlicerApp/Resources");
+                HEADER_SEARCH_PATHS = ("$(SRCROOT)/OrcaSlicerApp/Resources/Python.framework/Headers",''')
 
 pbx = pbx.replace("LastUpgradeCheck = 1600;", f"LastUpgradeCheck = 1600; TargetAttributes = {{{ui['target']} = {{CreatedOnToolsVersion = 16.4; TestTargetID = {IDs['target']}; }}; }};")
 ui_section("PBXBuildFile", f'{ui["build"]} = {{isa = PBXBuildFile; fileRef = {ui["file"]}; }};')

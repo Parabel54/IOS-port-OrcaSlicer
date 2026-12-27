@@ -69,7 +69,7 @@ ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
 APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
 mkdir -p "$APP_DATA/Documents"
 cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
-ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history \
+ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history --test-bundled-plugin \
   | tee "$TEST_DIR/app-launch.log"
 # Wait for the app's full profile startup, not just its initial process spawn.
 APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
@@ -91,7 +91,7 @@ PYREADY
 ios_test_run 20 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/app-launch.png"
 printf 'OrcaSlicer on iPhone 16 after profile startup and fixture import.\nCapture source: xcrun simctl io, before the native engine smoke test.\nRuntime: %s\nSDK: %s\n' \
   "$RUNTIME" "$SDK_VERSION" > "$TEST_DIR/app-launch.txt"
-python3 - "$APP_DATA" <<'PYTEST'
+python3 - "$APP_DATA" "$APP_BUNDLE" <<'PYTEST'
 from pathlib import Path
 import sys
 root = Path(sys.argv[1]) / 'tmp'
@@ -107,6 +107,11 @@ history = root / 'orca-instance-history-smoke.txt'
 if not history.is_file() or not history.read_text().startswith('PASS:'):
     raise SystemExit('Native instance/empty-plate Undo/Redo test failed or did not run')
 print(history.read_text())
+if (Path(sys.argv[2]) / 'Frameworks/Python.framework/Python').is_file():
+    plugin = root / 'orca-plugin-smoke.txt'
+    if not plugin.is_file() or not plugin.read_text().startswith('PASS:'):
+        raise SystemExit('Bundled post-processing plugin or Zmod verification failed')
+    print(plugin.read_text())
 camera = root / 'orca-camera-smoke.txt'
 if not camera.is_file() or not camera.read_text().startswith('PASS:'):
     raise SystemExit('Camera pan/orbit/zoom smoke test failed')

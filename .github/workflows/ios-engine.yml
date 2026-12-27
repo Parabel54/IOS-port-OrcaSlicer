@@ -13,6 +13,7 @@ on:
       - 'scripts/bundle_engine_libs.sh'
       - 'scripts/tests/test_ios_project.py'
       - 'resources/**'
+      - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - '.github/workflows/ios-engine.yml'
 permissions:
   contents: read
@@ -56,7 +57,18 @@ jobs:
           key: ios-engine-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sdk }}-${{ matrix.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('src/**', 'deps_src/**', 'deps/**', 'cmake/**', 'version.inc', 'CMakeLists.txt', 'scripts/build_ios_deps.sh', 'scripts/build_ios_engine_after_deps.sh', 'scripts/bundle_engine_libs.sh', '.github/workflows/ios-engine.yml') }}
       - name: Install build tools
         if: steps.engine-cache.outputs.cache-hit != 'true'
-        run: brew install cmake autoconf automake libtool pkg-config ccache
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          missing=()
+          for tool in cmake autoconf automake glibtoolize pkg-config ccache; do
+            if ! command -v "$tool" >/dev/null; then
+              if [[ "$tool" == glibtoolize ]]; then missing+=(libtool); else missing+=("$tool"); fi
+            fi
+          done
+          if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
       - name: Restore SDK dependencies
         if: steps.engine-cache.outputs.cache-hit != 'true'
         id: deps-cache
@@ -102,8 +114,10 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+      - name: Stage verified iOS Python and bundled post-processing
+        run: python3 scripts/prepare_ios_plugins.py "${{ matrix.sdk }}" "${{ matrix.arch }}" ios/OrcaSlicerApp/Resources
       - name: Require linked engine and current profiles
-        run: python3 ios/generate_xcodeproj.py --require-engine "${{ matrix.sdk }}" --simulator-arch "${{ matrix.arch }}"
+        run: python3 ios/generate_xcodeproj.py --require-engine "${{ matrix.sdk }}" --simulator-arch "${{ matrix.arch }}" --with-bundled-plugins
       - name: Compile unsigned app
         run: |
           xcodebuild -project ios/OrcaSlicer.xcodeproj -scheme OrcaSlicer \
@@ -119,7 +133,7 @@ jobs:
         run: |
           mkdir -p build-artifacts
           app="build-ios-app/Build/Products/Release-${IOS_SDK}/OrcaSlicer.app"
-          python3 scripts/audit_ios_app.py "$app" "$IOS_SDK" --arch "${{ matrix.arch }}"
+          python3 scripts/audit_ios_app.py "$app" "$IOS_SDK" --arch "${{ matrix.arch }}" --require-plugins
           if [[ "$IOS_SDK" == iphoneos ]]; then
             package_dir="$RUNNER_TEMP/orca-unsigned-package"
             mkdir -p "$package_dir/Payload"

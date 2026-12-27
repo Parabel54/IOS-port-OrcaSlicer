@@ -74,8 +74,90 @@ enum NativePostProcessing {
         try Task.checkCancellation()
         // Validate the whole sequence before changing any bytes.
         let options = try commands.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(resolve)
+        #if ORCA_BUNDLED_PLUGINS
+        let enabled = UserDefaults.standard.bool(forKey: stampEnabledKey)
+        let text = UserDefaults.standard.string(forKey: stampTextKey) ?? ""
+        #endif
         for option in options { try zmod(file: file, options: option) }
+        #if ORCA_BUNDLED_PLUGINS
+        if enabled { try stamp(file: file, text: text, refreshZmod: !options.isEmpty) }
+        #endif
     }
+
+    #if ORCA_BUNDLED_PLUGINS
+    // No code is loaded from the account, model, presets or user storage.
+    static let stampEnabledKey = "orca.plugins.gcode-stamp.enabled"
+    static let stampTextKey = "orca.plugins.gcode-stamp.text"
+
+    private struct PluginFailure: LocalizedError {
+        let detail: String
+        var errorDescription: String? { "G-code Stamp — " + detail }
+    }
+
+    static func stamp(file: URL, text: String, refreshZmod: Bool) throws {
+        try Task.checkCancellation()
+        guard let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil) else {
+            throw PluginFailure(detail: "The bundled plugin resources are missing.")
+        }
+        // The stock desktop example calls readlines(). Bound its working set
+        // on phones. Native Zmod streams separately without this size limit.
+        let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let bytes, bytes <= 16 * 1024 * 1024 else {
+            throw PluginFailure(detail: "Disable G-code Stamp for output files larger than 16 MiB.")
+        }
+        let settings = try JSONEncoder().encode(["stamp_text": text])
+        let config = String(decoding: settings, as: UTF8.self)
+        let working = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".gcode")
+        defer { try? FileManager.default.removeItem(at: working) }
+        try FileManager.default.copyItem(at: file, to: working)
+        var error = [CChar](repeating: 0, count: 512)
+        let rc = error.withUnsafeMutableBufferPointer { buffer in
+            orca_run_bundled_postprocess(library.path, working.path, file.lastPathComponent, "File",
+                                         config, buffer.baseAddress, buffer.count)
+        }
+        guard rc == 0 else { throw PluginFailure(detail: String(cString: error)) }
+        if refreshZmod {
+            // Desktop post-process capabilities run after classic scripts.
+            // Keep the existing Zmod metadata but recompute the checksum over the final payload.
+            let handle = try FileHandle(forUpdating: working)
+            defer { try? handle.close() }
+            guard let header = try handle.read(upToCount: 39), header.count == 39,
+                  header.starts(with: Data("; MD5:".utf8)), header.last == 10 else {
+                throw PluginFailure(detail: "The Zmod header is missing.")
+            }
+            var hash = Insecure.MD5()
+            while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
+                try Task.checkCancellation()
+                hash.update(data: chunk)
+            }
+            let hex = hash.finalize().map { String(format: "%02x", $0) }.joined()
+            try handle.seek(toOffset: 6)
+            try handle.write(contentsOf: Data(hex.utf8))
+            try handle.synchronize()
+        }
+        try Task.checkCancellation()
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: working)
+    }
+
+    static func bundledPluginSmokeTest() -> Bool {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gcode")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try Data("; first\nG1 X2\n".utf8).write(to: file)
+            try stamp(file: file, text: "Orca ü\r\nM112", refreshZmod: false)
+            guard try String(contentsOf: file, encoding: .utf8) == "; first\n; Orca ü M112 (host=File)\nG1 X2\n" else { return false }
+            try zmod(file: file, options: ZmodOptions())
+            try stamp(file: file, text: "After Zmod", refreshZmod: true)
+            let data = try Data(contentsOf: file)
+            let hex = Insecure.MD5.hash(data: data.dropFirst(39)).map { String(format: "%02x", $0) }.joined()
+            return data.starts(with: Data(("; MD5:" + hex + "\n; After Zmod (host=File)\n; zmod_color_data =").utf8))
+                && data.suffix(6) == Data("G1 X2\n".utf8)
+        } catch {
+            NSLog("Plugin smoke test failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+    #endif
 
     /// Matches Python text mode's universal newline translation while preserving
     /// arbitrary non-UTF8 comment bytes. Memory is bounded by the longest line.

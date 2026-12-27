@@ -17,6 +17,8 @@ static preview geometry. The layered test measures repeated changes in
 brightness across adjacent walls of the same filament. Its GPU snapshot is
 retained with the JSON results for visual inspection.
 
+The same focused app also checks the [bundled plugin host](ios-plugin-runtime.md) against the exported G-code and Zmod checksum.
+
 The app writes an atomic JSON receipt after each check. Progress receipts remain
 incomplete until the complete suite finishes. A receipt contains the checkout
 commit, named boolean results, completion/summary flags and camera assertion
