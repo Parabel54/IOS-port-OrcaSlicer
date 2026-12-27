@@ -31,6 +31,8 @@
 #include <string>
 #include <utility>
 
+#include "libslic3r/BeltTransform.hpp"
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Color.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Emboss.hpp"
@@ -335,9 +337,74 @@ static void ensure_default_config(orca_session *s)
     s->has_config = true;
 }
 
+static nlohmann::json capture_belt_preview(const GCodeProcessorResult &result, const PrintConfig &config,
+                                            const Print *print)
+{
+    if (!config.belt_printer.value || !std::isfinite(result.belt_tilt_angle) || result.belt_tilt_angle <= 0.f)
+        return nullptr;
+
+    Transform3d inverse = BeltTransformPipeline::build_gcode_back_transform(config);
+    inverse.translate(Vec3d(0., 0., -double(result.belt_z_origin)));
+    if (!inverse.matrix().allFinite())
+        return nullptr;
+
+    // Match GCodeViewer's min-corner translation when sliced model shells are
+    // available. A stand-alone file uses its own affine map with no shell anchor.
+    if (print && !inverse.matrix().isApprox(Transform3d::Identity().matrix())) {
+        BoundingBoxf3 model;
+        for (const PrintObject *object : print->objects())
+            for (const ModelInstance *instance : object->model_object()->instances)
+                model.merge(object->model_object()->instance_bounding_box(*instance));
+
+        if (model.defined) {
+            BoundingBoxf3 full, clipped;
+            size_t count = 0, kept = 0;
+            auto accumulate = [&](bool body_only) {
+                for (const auto &move : result.moves) {
+                    if (move.type != EMoveType::Extrude || move.layer_id < 1)
+                        continue;
+                    const auto role = move.extrusion_role;
+                    if (body_only && (role == erSupportMaterial || role == erSupportMaterialInterface ||
+                        role == erSupportTransition || role == erSkirt || role == erBrim || role == erWipeTower))
+                        continue;
+                    const Vec3d point = inverse * move.position.cast<double>();
+                    full.merge(point);
+                    ++count;
+                    if (point.y() >= model.min.y() - 10. && point.y() <= model.max.y() + 10.) {
+                        clipped.merge(point);
+                        ++kept;
+                    }
+                }
+            };
+            accumulate(true);
+            if (count == 0)
+                accumulate(false);
+            if (full.defined)
+                inverse.pretranslate(model.min - (clipped.defined && kept >= (count + 1) / 2 ? clipped : full).min);
+        }
+    }
+
+    auto rows = nlohmann::json::array();
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 4; ++column)
+            rows.push_back(inverse.matrix()(row, column));
+
+    // The display height is a slicer annotation, independent of either
+    // render frame's Z coordinate. Some older files have only layer IDs.
+    auto heights = nlohmann::json::object();
+    std::optional<unsigned int> last_layer;
+    for (const auto &move : result.moves)
+        if (move.layer_id != last_layer && move.type == EMoveType::Extrude &&
+            move.extrusion_role != erCustom && std::isfinite(move.print_z) && move.print_z != 0.f) {
+            heights[std::to_string(move.layer_id)] = move.print_z;
+            last_layer = move.layer_id;
+        }
+    return {{"machine_to_designed", std::move(rows)}, {"layer_heights", std::move(heights)}};
+}
+
 // Sliced and opened G-code use the same interpreted motion/statistics contract.
 static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResult &result,
-                                    std::optional<double> slice_cost = std::nullopt)
+                                    std::optional<double> slice_cost, nlohmann::json belt)
 {
     constexpr size_t normal_mode = static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal);
     const auto &stats = result.print_statistics;
@@ -494,6 +561,8 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
             {"flushed", amount(flushed)}, {"tower", amount(tower)}, {"total", amount(volume)}});
     }
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
+    if (!belt.is_null())
+        metadata["belt"] = std::move(belt);
     metadata["statistics"] = {
         {"total_seconds", total_time}, {"prepare_seconds", time_mode.prepare_time},
         {"total_filament", {{"meters", total_meters}, {"grams", total_grams}}},
@@ -1046,7 +1115,8 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
             s->set_error("export_gcode returned empty path");
             return -4;
         }
-        capture_processed_gcode(s, result, print.print_statistics().total_cost);
+        capture_processed_gcode(s, result, print.print_statistics().total_cost,
+                                capture_belt_preview(result, print.config(), &print));
         auto sliced_plate = capture_sliced_plate(*s, print, result, out);
         if (s->cancel_requested)
             throw CanceledException();
@@ -1131,7 +1201,13 @@ int orca_session_load_gcode(orca_session_t *s, const char *path)
         // Parsing/allocation failures must leave the existing plate, presets and
         // preview untouched. Only preview results are committed after success.
         orca_session_t staged;
-        capture_processed_gcode(&staged, result);
+        nlohmann::json belt;
+        if (result.belt_tilt_angle > 0.f) {
+            FullPrintConfig config;
+            config.apply(processor.export_config_for_render(), true);
+            belt = capture_belt_preview(result, config, nullptr);
+        }
+        capture_processed_gcode(&staged, result, std::nullopt, std::move(belt));
         s->preview_segments = std::move(staged.preview_segments);
         s->preview_total_segments = staged.preview_total_segments;
         s->preview_metadata = std::move(staged.preview_metadata);

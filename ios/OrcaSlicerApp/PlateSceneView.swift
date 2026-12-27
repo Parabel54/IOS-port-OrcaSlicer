@@ -2568,6 +2568,7 @@ struct GCodePathGeometry {
         var metrics = Metrics()
         var firstMove: Int = 0
         var lastMove: Int = 0
+        var beltLayer: Float? = nil
         // Cursor positions of Z/sequence-clipped endpoints. Interior vertices
         // still correspond to consecutive original moves.
         var startPosition: Double? = nil
@@ -2607,6 +2608,34 @@ struct GCodePathGeometry {
     var printedCenter: SCNVector3?
     var boundsMin: SIMD3<Float>?
     var boundsMax: SIMD3<Float>?
+    var beltFrame: PreviewBeltFrame?
+    var showRawBelt = false
+    var designedBoundsMin: SIMD3<Float>? = nil
+    var designedBoundsMax: SIMD3<Float>? = nil
+    var designedHeightRange: ClosedRange<Float>? = nil
+
+    var displayBounds: (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        if !showRawBelt, let min = designedBoundsMin, let max = designedBoundsMax { return (min, max) }
+        if let min = boundsMin, let max = boundsMax { return (min, max) }
+        return nil
+    }
+
+    func displayPoint(_ point: SCNVector3) -> SCNVector3 {
+        guard !showRawBelt, let beltFrame else { return point }
+        let p = beltFrame.designedPosition(SIMD3(point.x, point.y, point.z))
+        return SCNVector3(p.x, p.y, p.z)
+    }
+
+    func includes(_ segment: Segment, minZ: Float, maxZ: Float) -> Bool {
+        if let layer = segment.beltLayer {
+            // Start/end moves can sit outside the extrusion stops in the slider.
+            let stop = min(zMax, max(zMin, layer))
+            return stop >= minZ && stop <= maxZ
+        }
+        guard let a = segment.points.first, let b = segment.points.last else { return false }
+        return max(a.z, b.z) >= minZ - 0.001 && min(a.z, b.z) <= maxZ + 0.001
+    }
+
     var features: [String] { featureNames }
     var moveCount: Int { (segments.last?.lastMove ?? -1) + 1 }
 
@@ -2662,9 +2691,9 @@ struct GCodePathGeometry {
         guard let last = segment.points.last else { return nil }
         let offset = max(0, min(Double(segment.points.count - 1), value - Double(segment.firstMove) + 1))
         let index = Int(offset)
-        guard index + 1 < segment.points.count else { return last }
+        guard index + 1 < segment.points.count else { return displayPoint(last) }
         let a = segment.points[index], b = segment.points[index + 1], t = Float(offset - Double(index))
-        return SCNVector3(a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t, a.z + (b.z-a.z)*t)
+        return displayPoint(SCNVector3(a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t, a.z + (b.z-a.z)*t))
     }
 
     /// Advance along commanded feedrates without building a second per-move
@@ -2733,6 +2762,10 @@ struct GCodePathGeometry {
                 let g = Self.group(for: seg.feature)
                 if !enabled.contains(g) { continue }
             }
+            if seg.beltLayer != nil {
+                if includes(seg, minZ: minZ, maxZ: maxZ) { out.append(seg) }
+                continue
+            }
             // Keep separate runs when a path exits/re-enters the Z range;
             // filtering vertices alone would draw a false connecting extrusion.
             var run: [SCNVector3] = []
@@ -2775,7 +2808,8 @@ struct GCodePathGeometry {
             segments: out, zMin: zMin, zMax: zMax,
             feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity,
             plateMass: plateMass, printedCenter: plateMass?.partial(through: maxZ).map { SCNVector3($0.x, $0.y, $0.z) },
-            boundsMin: boundsMin, boundsMax: boundsMax
+            boundsMin: boundsMin, boundsMax: boundsMax, beltFrame: beltFrame, showRawBelt: showRawBelt,
+            designedBoundsMin: designedBoundsMin, designedBoundsMax: designedBoundsMax, designedHeightRange: designedHeightRange
         )
     }
 
@@ -2963,7 +2997,46 @@ struct GCodePathGeometry {
         return completed > 150 && (0..<30).contains(future)
     }
 
+    private static func beltFrameSmokeTest() -> Bool {
+        let metadata = """
+        {"machine_to_designed":[-1,0,0,220,0,-0.5,1,-18,0,0.5,0,0],"layer_heights":{"1":0.2,"4":0.8}}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let frame = try? decoder.decode(PreviewBeltFrame.self, from: Data(metadata.utf8)) else { return false }
+        let first = Segment(points: [SCNVector3(10, 10, 22), SCNVector3(20, 14, 24)],
+            feature: "Outer wall", width: 0.45, feedrate: 1200, firstMove: 0, lastMove: 0, beltLayer: 1)
+        let second = Segment(points: [SCNVector3(20, 14, 24), SCNVector3(30, 12, 22)],
+            feature: "Outer wall", width: 0.45, feedrate: 1200, firstMove: 1, lastMove: 1, beltLayer: 4)
+        var designed = GCodePathGeometry(segments: [first, second], zMin: 1, zMax: 4, beltFrame: frame)
+        designed.prepareColorRanges()
+        var raw = designed
+        raw.showRawBelt = true
+        guard frame.layerHeight(at: 1) == 0.2, frame.layerHeight(at: 4) == 0.8,
+              frame.layerHeight(at: 2) == nil,
+              let designedCursor = designed.position(atMove: -0.5),
+              let rawCursor = raw.position(atMove: -0.5),
+              designedCursor.x == 205, designedCursor.y == -1, designedCursor.z == 6,
+              rawCursor.x == 15, rawCursor.y == 12, rawCursor.z == 23,
+              designed.displayBounds?.min.x == 190, raw.displayBounds?.min.x == 10,
+              designed.colorRange(for: .height) == 6...6.5, raw.colorRange(for: .height) == 23...23,
+              designed.advanceToolhead(from: -1, seconds: 0.2) == raw.advanceToolhead(from: -1, seconds: 0.2),
+              designed.moveCount == raw.moveCount else { return false }
+        let designedLayer = designed.filtered(minZ: 1, maxZ: 1)
+        let rawLayer = raw.filtered(minZ: 1, maxZ: 1)
+        guard designedLayer.segments.map(\.lastMove) == [0],
+              rawLayer.segments.map(\.lastMove) == [0],
+              raw.filtered(minZ: 4, maxZ: 4).segments.map(\.lastMove) == [1] else { return false }
+        let designedNode = designedLayer.makeNode(color: .white, trackCursor: true)
+        let rawNode = rawLayer.makeNode(color: .white, trackCursor: true)
+        guard let designedBatch = designedNode.childNode(withName: "toolpath-batch", recursively: false),
+              let rawBatch = rawNode.childNode(withName: "toolpath-batch", recursively: false) else { return false }
+        return designedBatch.boundingBox.min.x > 199 && rawBatch.boundingBox.max.x < 21 &&
+            endPoint(in: designedNode)?.z == 7 && endPoint(in: rawNode)?.z == 24
+    }
+
     static func previewSmokeTest(includeProgressive: Bool = true) -> Bool {
+        guard beltFrameSmokeTest() else { return false }
         let motion = Segment(points: [SCNVector3(0,0,0), SCNVector3(10,0,0), SCNVector3(20,0,0)],
                              feature: "Outer wall", width: 0.4, feedrate: 600, firstMove: 0, lastMove: 1)
         guard let halfway = GCodePathGeometry(segments: [motion]).position(atMove: 0.5),
@@ -3151,7 +3224,9 @@ struct GCodePathGeometry {
 
     func value(for seg: Segment, mode: ColorMode) -> Float {
         switch mode {
-        case .height: return ((seg.points.first?.z ?? zMin) + (seg.points.last?.z ?? zMin)) * 0.5
+        case .height:
+            guard let a = seg.points.first, let b = seg.points.last else { return zMin }
+            return (displayPoint(a).z + displayPoint(b).z) * 0.5
         case .layerHeight: return seg.height
         case .lineWidth: return seg.width
         case .speed: return seg.feedrate / 60
@@ -3174,6 +3249,8 @@ struct GCodePathGeometry {
         var weighted = SIMD3<Double>.zero, mass = 0.0
         var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var high = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        var designedLow = low, designedHigh = high
+        var designedZMin = Float.greatestFiniteMagnitude, designedZMax = -Float.greatestFiniteMagnitude
         // Same model-only exclusions as libvgcode's center-of-gravity marker.
         let excluded: Set<String> = ["Skirt", "Brim", "Support", "Support interface", "Support transition", "Prime tower", "Custom"]
         for seg in segments where seg.kind == .extrude {
@@ -3183,6 +3260,17 @@ struct GCodePathGeometry {
             for p in seg.points {
                 let value = SIMD3<Float>(p.x, p.y, p.z)
                 low = simd_min(low, value); high = simd_max(high, value)
+                if let beltFrame {
+                    let displayed = beltFrame.designedPosition(value)
+                    designedLow = simd_min(designedLow, displayed)
+                    designedHigh = simd_max(designedHigh, displayed)
+                }
+            }
+            if let beltFrame, let a = seg.points.first, let b = seg.points.last {
+                let lo = beltFrame.designedPosition(SIMD3(a.x, a.y, a.z)).z
+                let hi = beltFrame.designedPosition(SIMD3(b.x, b.y, b.z)).z
+                let z = (lo + hi) * 0.5
+                designedZMin = min(designedZMin, z); designedZMax = max(designedZMax, z)
             }
             if excluded.contains(seg.feature) { continue }
             for (a, b) in zip(seg.points, seg.points.dropFirst()) {
@@ -3195,6 +3283,9 @@ struct GCodePathGeometry {
         featureNames = features.sorted(); toolIDs = tools.sorted(); filamentIDs = filamentPalette.keys.sorted()
         boundsMin = low.x <= high.x ? low : nil
         boundsMax = low.x <= high.x ? high : nil
+        designedBoundsMin = designedLow.x <= designedHigh.x ? designedLow : nil
+        designedBoundsMax = designedLow.x <= designedHigh.x ? designedHigh : nil
+        designedHeightRange = designedZMin <= designedZMax ? designedZMin...designedZMax : nil
         if mass > 0 {
             let p = weighted / mass
             centerOfGravity = SCNVector3(Float(p.x), Float(p.y), Float(p.z))
@@ -3203,7 +3294,12 @@ struct GCodePathGeometry {
         for mode in ColorMode.allCases where mode.isNumeric {
             var lo = Float.greatestFiniteMagnitude, hi = -Float.greatestFiniteMagnitude
             for seg in segments where seg.kind == .extrude {
-                let v = value(for: seg, mode: mode)
+                let v: Float
+                if mode == .height, let a = seg.points.first, let b = seg.points.last {
+                    v = (a.z + b.z) * 0.5
+                } else {
+                    v = value(for: seg, mode: mode)
+                }
                 if v.isFinite { lo = min(lo, v); hi = max(hi, v) }
             }
             metricRanges[mode] = lo <= hi ? lo...hi : 0...0
@@ -3211,6 +3307,7 @@ struct GCodePathGeometry {
     }
 
     func colorRange(for mode: ColorMode) -> ClosedRange<Float> {
+        if mode == .height, !showRawBelt, let designedHeightRange { return designedHeightRange }
         if let range = metricRanges[mode] { return range }
         switch mode {
         case .height: return min(zMin, zMax)...max(zMin, zMax)
@@ -3272,7 +3369,8 @@ struct GCodePathGeometry {
             guard seg.points.count > 1 else { continue }
             let rgba = self.color(for: seg, mode: colorMode)
             if seg.kind != .extrude || seg.width <= 0.01 {
-                if seg.kind.isMarker, let p = seg.points.last {
+                if seg.kind.isMarker, let point = seg.points.last {
+                    let p = displayPoint(point)
                     // Batched cross markers, never one sphere/material per event.
                     let r: Float = seg.kind == .seam ? 0.35 : 0.65
                     let ends = [SCNVector3(p.x-r,p.y,p.z), SCNVector3(p.x+r,p.y,p.z),
@@ -3283,7 +3381,7 @@ struct GCodePathGeometry {
                 } else {
                     for (edge, pair) in zip(seg.points, seg.points.dropFirst()).enumerated() {
                         let (a, b) = pair
-                        travels.appendLines([a, b], color: rgba.withAlphaComponent(seg.kind == .extrude ? 1 : 0.65))
+                        travels.appendLines([displayPoint(a), displayPoint(b)], color: rgba.withAlphaComponent(seg.kind == .extrude ? 1 : 0.65))
                         if trackCursor { travels.recordCut(at: seg.cursor(at: edge + 1)) }
                         if travels.vertexCount >= 32768 { travels.flush(into: root, cursorRenderer: cursorRenderer) }
                     }
@@ -3295,7 +3393,7 @@ struct GCodePathGeometry {
                 while offset < seg.points.count - 1 {
                     if cancelled() { return SCNNode() }
                     let end = min(offset + 4095, seg.points.count - 1)
-                    beads.appendBead(Array(seg.points[offset...end]), width: seg.width,
+                    beads.appendBead(seg.points[offset...end].map(displayPoint), width: seg.width,
                                      height: seg.height, color: rgba,
                                      cursors: trackCursor ? (offset...end).map { seg.cursor(at: $0) } : nil)
                     if beads.vertexCount >= 32768 { beads.flush(into: root, cursorRenderer: cursorRenderer) }
@@ -3306,7 +3404,7 @@ struct GCodePathGeometry {
         if showToolMarker, let p = segments.last?.points.last {
             let marker = SCNNode()
             marker.name = "scrub-toolhead"
-            marker.position = p
+            marker.position = displayPoint(p)
             var cross = Batch(material: lines, primitive: .line, includeNormals: false)
             cross.appendMarker(SCNVector3Zero, radius: 3, color: .systemYellow)
             cross.flush(into: marker)
@@ -3315,9 +3413,9 @@ struct GCodePathGeometry {
         beads.flush(into: root, cursorRenderer: cursorRenderer)
         travels.flush(into: root, cursorRenderer: cursorRenderer)
         if showCenterOfGravity, let p = centerOfGravity {
-            travels.appendMarker(p, radius: 4, color: .systemPink)
+            travels.appendMarker(displayPoint(p), radius: 4, color: .systemPink)
             if let current = printedCenter {
-                travels.appendMarker(current, radius: 3, color: .systemCyan)
+                travels.appendMarker(displayPoint(current), radius: 3, color: .systemCyan)
             }
             travels.flush(into: root) // Job annotation, independent of move cursor.
         }
@@ -3366,7 +3464,7 @@ struct GCodePathGeometry {
         init(geometry: GCodePathGeometry, visible: [Segment], mode: ColorMode, solid: SCNMaterial, lines: SCNMaterial, lightweight: Bool) {
             self.geometry = geometry; self.mode = mode
             self.solid = solid; self.lines = lines; self.lightweight = lightweight
-            endPoint = visible.last?.points.last
+            endPoint = visible.last?.points.last.map { geometry.displayPoint($0) }
             // Retain the original job's COW arrays, not a second filtered path
             // tree. Adjacent visible runs need only one cursor interval.
             var ranges: [ClosedRange<Double>] = []
@@ -3424,7 +3522,8 @@ struct GCodePathGeometry {
             let edgeStart = segment.cursor(at: edge), edgeEnd = segment.cursor(at: edge + 1)
             let start = max(edgeStart, visible.lowerBound), end = min(edgeEnd, visible.upperBound)
             guard position > start, position < end else { return }
-            let from = segment.points[edge], to = segment.points[edge + 1]
+            let from = geometry.displayPoint(segment.points[edge])
+            let to = geometry.displayPoint(segment.points[edge + 1])
             func point(_ cursor: Double) -> SCNVector3 {
                 let fraction = Float((cursor - edgeStart) / (edgeEnd - edgeStart))
                 return SCNVector3(from.x + (to.x - from.x) * fraction, from.y + (to.y - from.y) * fraction, from.z + (to.z - from.z) * fraction)

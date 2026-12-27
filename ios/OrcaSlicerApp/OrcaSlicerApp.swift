@@ -3037,7 +3037,7 @@ struct OrcaRootView: View {
                 showGCode: mainTab == .preview,
                 toolheadPosition: engine.previewToolheadPosition,
                 toolheadMove: engine.previewToolheadMove,
-                toolpathGeometry: engine.gcodeGeometry,
+                toolpathGeometry: engine.displayedGCodeGeometry,
                 showToolhead: engine.previewShowToolMarker,
                 smoothToolhead: engine.smoothToolheadMovement,
                 showShell: engine.previewShowShell,
@@ -3261,6 +3261,10 @@ struct OrcaRootView: View {
             Toggle("Zoom button", isOn: $showZoomButton)
             Toggle("Axes", isOn: $showPlateAxes)
             Toggle("Gridlines", isOn: $showPlateGridlines)
+            if mainTab == .preview && engine.gcodeGeometry?.beltFrame != nil {
+                Toggle("Show raw G-code (belt only)", isOn: $engine.previewShowsRawBelt)
+                    .accessibilityIdentifier("preview-belt-raw-gcode")
+            }
         }
         Section {
             Toggle("Overhangs", isOn: $showPrepareOverhangs)
@@ -3698,7 +3702,9 @@ struct OrcaRootView: View {
             HStack {
                 Text("Layer \(upperPreviewLayer + 1) / \(engine.previewLayerHeights.count)")
                 Spacer()
-                Text(String(format: "Z %.2f mm", engine.previewMaxZ))
+                if let height = engine.previewUpperLayerHeight {
+                    Text(String.localizedStringWithFormat("Z %.2f mm", height))
+                }
             }.font(.caption.monospacedDigit())
             Slider(value: upperLayerBinding, in: 0...Double(max(1, engine.previewLayerHeights.count - 1)), step: 1)
                 .disabled(engine.previewLayerHeights.count < 2).tint(OrcaTheme.accent)
@@ -3804,15 +3810,17 @@ struct OrcaRootView: View {
             .accessibilityLabel(visible ? Text("Hide \(name)") : Text("Show \(name)"))
     }
 
-    private func massReadout(_ title: LocalizedStringKey, sample: PreviewMassTimeline.Sample, color: Color) -> some View {
-        VStack(alignment: .leading) {
+    private func massReadout(_ title: LocalizedStringKey, sample: PreviewMassTimeline.Sample,
+                             geometry: GCodePathGeometry, color: Color) -> some View {
+        let position = geometry.displayPoint(SCNVector3(sample.x, sample.y, sample.z))
+        return VStack(alignment: .leading) {
             HStack {
                 Circle().fill(color).frame(width: 10, height: 10)
                 Text(title)
                 Spacer()
                 Text(String.localizedStringWithFormat("%.2f g", sample.grams))
             }
-            Text(String.localizedStringWithFormat("X %.2f · Y %.2f · Z %.2f mm", sample.x, sample.y, sample.z))
+            Text(String.localizedStringWithFormat("X %.2f · Y %.2f · Z %.2f mm", position.x, position.y, position.z))
                 .monospacedDigit().foregroundStyle(.secondary)
         }.font(.caption)
     }
@@ -4016,7 +4024,7 @@ struct OrcaRootView: View {
             if engine.previewBuilding {
                 ProgressView("Updating toolpaths…").accessibilityIdentifier("preview-building")
             }
-            if let geometry = engine.gcodeGeometry {
+            if let geometry = engine.displayedGCodeGeometry {
                 Button("Show current layer only") {
                     engine.previewMinZ = engine.previewMaxZ
                     engine.resetPreviewSequence()
@@ -4051,10 +4059,10 @@ struct OrcaRootView: View {
                     }))
                     if engine.previewShowCenterOfGravity, let mass = geometry.plateMass {
                         if let final = mass.finished {
-                            massReadout("Finished plate", sample: final, color: .pink)
+                            massReadout("Finished plate", sample: final, geometry: geometry, color: .pink)
                         }
                         if let partial = mass.partial(through: engine.previewMaxZ) {
-                            massReadout("Printed through layer", sample: partial, color: .cyan)
+                            massReadout("Printed through layer", sample: partial, geometry: geometry, color: .cyan)
                         }
                     }
                     ForEach(GCodePathGeometry.MoveKind.allCases.filter { $0 != .extrude }) { kind in
@@ -4097,7 +4105,7 @@ struct OrcaRootView: View {
 
             }
 
-            if engine.previewColorMode.isNumeric, let geometry = engine.gcodeGeometry {
+            if engine.previewColorMode.isNumeric, let geometry = engine.displayedGCodeGeometry {
                 let range = geometry.colorRange(for: engine.previewColorMode)
                 let unit = engine.previewColorMode.unit
                 LinearGradient(colors: [Color(uiColor: GCodePathGeometry.gradientColor(t: 0)),

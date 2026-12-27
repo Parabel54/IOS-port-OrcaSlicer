@@ -46,9 +46,26 @@ final class OrcaEngine: ObservableObject {
     @Published var previewIsReduced = false
     @Published private(set) var previewFromFile = false
     @Published private(set) var previewBedSize: SIMD2<Float>?
-    var previewBounds: (min: SIMD3<Float>, max: SIMD3<Float>)? {
-        guard let low = gcodeGeometry?.boundsMin, let high = gcodeGeometry?.boundsMax else { return nil }
-        return (low, high)
+    @Published var previewShowsRawBelt = false {
+        didSet {
+            guard oldValue != previewShowsRawBelt, gcodeGeometry?.beltFrame != nil else { return }
+            if let cursor = previewToolheadMove, let geometry = displayedGCodeGeometry {
+                previewToolheadPosition = geometry.position(atMove: cursor)
+            }
+            gcodePathNode = nil
+            previewRefreshTask?.cancel()
+            applyPreviewLayer()
+        }
+    }
+    var displayedGCodeGeometry: GCodePathGeometry? {
+        var geometry = gcodeGeometry
+        geometry?.showRawBelt = previewShowsRawBelt
+        return geometry
+    }
+    var previewBounds: (min: SIMD3<Float>, max: SIMD3<Float>)? { displayedGCodeGeometry?.displayBounds }
+    var previewUpperLayerHeight: Float? {
+        guard let belt = gcodeGeometry?.beltFrame else { return previewMaxZ }
+        return belt.layerHeight(at: previewMaxZ)
     }
     @Published var objectCount: Int = 0
     @Published var objectNames: [String] = []
@@ -64,7 +81,7 @@ final class OrcaEngine: ObservableObject {
     @Published var activeProcessProfile: String = "process_0.20mm_Standard"
     /// Approximate solid volume from orca_session_model_info (mm³); 0 if unknown
     @Published var modelVolumeMm3: Float = 0
-    /// Layer scrubber: max/min Z shown in Preview (mm) — horizontal clip plane
+    /// Layer scrubber bounds in Z for Cartesian jobs and native layer IDs for belt jobs.
     @Published var previewMaxZ: Float = 100
     @Published var previewMinZ: Float = 0
     @Published var previewLayerHeights: [Float] = []
@@ -1386,9 +1403,7 @@ final class OrcaEngine: ObservableObject {
         // visibility, while physical nozzle travel still belongs to the route.
         var first: Int?, last: Int?
         for segment in geometry.segments {
-            guard let a = segment.points.first, let b = segment.points.last,
-                  max(a.z, b.z) >= previewMinZ - 0.001,
-                  min(a.z, b.z) <= previewMaxZ + 0.001 else { continue }
+            guard geometry.includes(segment, minZ: previewMinZ, maxZ: previewMaxZ) else { continue }
             first = first ?? segment.firstMove
             last = segment.lastMove
         }
@@ -1415,7 +1430,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     private func updateToolhead(to value: Double) {
-        guard let geometry = gcodeGeometry, value.isFinite else { return }
+        guard let geometry = displayedGCodeGeometry, value.isFinite else { return }
         let cursor = max(-1, min(value, Double(max(0, geometry.moveCount - 1))))
         previewThroughMove = max(0, Int(cursor))
         previewToolheadMove = cursor
@@ -1458,7 +1473,7 @@ final class OrcaEngine: ObservableObject {
         previewBuildTask?.cancel()
         let generation = UUID()
         previewGeneration = generation
-        guard let geo = gcodeGeometry else {
+        guard let geo = displayedGCodeGeometry else {
             gcodePathNode = nil
             previewBuilding = false
             return
@@ -2728,6 +2743,7 @@ final class OrcaEngine: ObservableObject {
         let filamentDensities: [Float]
         let statistics: GCodePreviewStatistics?
         let plateCenters: [PreviewMassTimeline.Sample]?
+        let belt: PreviewBeltFrame?
     }
 
     struct PreviewArchive {
@@ -2940,6 +2956,7 @@ final class OrcaEngine: ObservableObject {
                 let start = SCNVector3(move.start_x, move.start_y, move.start_z)
                 let end = SCNVector3(move.end_x, move.end_y, move.end_z)
                 let kind = GCodePathGeometry.MoveKind(rawValue: Int(move.move_type)) ?? .travel
+                let beltLayer = metadata?.belt == nil ? nil : Float(move.layer_id)
                 if kind == .extrude && roleLabels[move.role] == nil {
                     roleLabels[move.role] = String(cString: orca_preview_role_name(move.role))
                 }
@@ -2951,8 +2968,9 @@ final class OrcaEngine: ObservableObject {
                     // Desktop Layers excludes startup/custom extrusion from layer
                     // stops: a purge at Z=10 must not replace the first layer's Z.
                     if feature != "Custom" {
-                        minZ = min(minZ, move.end_z); maxZ = max(maxZ, move.end_z)
-                        layerZ[move.layer_id] = max(layerZ[move.layer_id] ?? move.end_z, move.end_z)
+                        let selection = beltLayer ?? move.end_z
+                        minZ = min(minZ, selection); maxZ = max(maxZ, selection)
+                        layerZ[move.layer_id] = max(layerZ[move.layer_id] ?? selection, selection)
                         if source != nil { layerSourceLines[move.layer_id] = move.gcode_id }
                     }
                 }
@@ -2969,7 +2987,7 @@ final class OrcaEngine: ObservableObject {
                     if let previousEnd = paths[index].points.last,
                        paths[index].feature == feature, paths[index].width == move.width, paths[index].height == move.height,
                        paths[index].feedrate == move.feedrate, paths[index].kind == kind,
-                       paths[index].metrics == metrics,
+                       paths[index].metrics == metrics, paths[index].beltLayer == beltLayer,
                        previousEnd.x == start.x, previousEnd.y == start.y, previousEnd.z == start.z {
                         paths[index].points.append(end)
                         paths[index].lastMove = ordinal
@@ -2978,7 +2996,7 @@ final class OrcaEngine: ObservableObject {
                 }
                 paths.append(GCodePathGeometry.Segment(points: [start, end],
                     feature: feature, width: move.width, feedrate: move.feedrate, height: move.height,
-                    kind: kind, metrics: metrics, firstMove: ordinal, lastMove: ordinal))
+                    kind: kind, metrics: metrics, firstMove: ordinal, lastMove: ordinal, beltLayer: beltLayer))
             }
             // Accumulate ranges in the conversion pass instead of copying large
             // arrays of bridge records with filter/map for each numeric field.
@@ -2987,7 +3005,7 @@ final class OrcaEngine: ObservableObject {
                 feedMin: minFeed <= maxFeed ? minFeed : 0, feedMax: maxFeed,
                 widthRange: (minWidth <= maxWidth ? minWidth : defW)...(maxWidth > 0 ? maxWidth : defW),
                 layerHeightRange: (minHeight <= maxHeight ? minHeight : 0.2)...(maxHeight > 0 ? maxHeight : 0.2),
-                defaultWidth: defW)
+                defaultWidth: defW, beltFrame: metadata?.belt)
             path.prepareColorRanges()
             if let centers = metadata?.plateCenters, !centers.isEmpty {
                 let timeline = PreviewMassTimeline(centers, heights: layerZ)

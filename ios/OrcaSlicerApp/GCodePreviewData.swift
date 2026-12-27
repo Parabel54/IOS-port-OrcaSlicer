@@ -1,5 +1,37 @@
 import Foundation
 
+struct PreviewBeltFrame: Decodable, Sendable {
+    private let machineToDesigned: [Double]
+    private let layerHeights: [String: Float]
+
+    private enum CodingKeys: String, CodingKey { case machineToDesigned, layerHeights }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let matrix = try values.decode([Double].self, forKey: .machineToDesigned)
+        guard matrix.count == 12, matrix.allSatisfy(\.isFinite) else {
+            throw DecodingError.dataCorruptedError(forKey: .machineToDesigned, in: values,
+                debugDescription: "Expected a finite 3 × 4 belt transform.")
+        }
+        machineToDesigned = matrix
+        layerHeights = try values.decode([String: Float].self, forKey: .layerHeights)
+    }
+
+    func designedPosition(_ point: SIMD3<Float>) -> SIMD3<Float> {
+        let p = SIMD3<Double>(point)
+        func row(_ index: Int) -> Float {
+            Float(machineToDesigned[index] * p.x + machineToDesigned[index + 1] * p.y +
+                machineToDesigned[index + 2] * p.z + machineToDesigned[index + 3])
+        }
+        return SIMD3(row(0), row(4), row(8))
+    }
+
+    func layerHeight(at selection: Float) -> Float? {
+        guard let id = UInt32(exactly: selection) else { return nil }
+        return layerHeights[String(id)]
+    }
+}
+
 /// Native layer IDs are one-based. One slider stop can span multiple layer
 /// IDs, and purge-only moves can leave gaps in the displayed Z levels.
 struct PreviewMassTimeline {
