@@ -117,11 +117,15 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         window.rootViewController = hosting
         defer { window.rootViewController = previous }
 
-        let initialDeadline = ContinuousClock.now + .seconds(15)
-        guard let webView = await waitForDockValue(until: initialDeadline, poll: { dockWebView(in: hosting.view) }) else {
-            return "No WKWebView appeared for the bundled dock panel"
+        // Mounting the SwiftUI panel can consume most of a cold simulator's
+        // startup time. Give WebKit its own deadline once its view is on screen.
+        guard let webView = await waitForDockValue(until: .now + .seconds(30), poll: {
+            let web = dockWebView(in: hosting.view)
+            return web?.window === window ? web : nil
+        }) else {
+            return "No WKWebView attached to the dock panel window within 30 seconds"
         }
-        if let failure = await dockRowsFailure(in: webView, expecting: initial, until: initialDeadline) {
+        if let failure = await dockRowsFailure(in: webView, expecting: initial, until: .now + .seconds(45)) {
             return "Initial page refresh: \(failure)"
         }
 
@@ -166,24 +170,27 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         let columns = ["Name", "Parts", "Copies"]
         let rows = [[object.name, String(object.volumes), String(object.instances)]]
         var pending = false
-        var lastResult = "No JavaScript response from WebKit"
+        var lastResult: String?
         var matched = false
         let success = await waitForDockValue(until: deadline) {
             if matched { return true }
             // Keep polling bounded if WebKit never replies and avoid queueing duplicate reads.
-            if !pending {
+            if !pending && !webView.isLoading {
                 pending = true
                 webView.evaluateJavaScript(script) { result, error in
                     pending = false
-                    lastResult = result as? String ?? error?.localizedDescription ?? "Missing page data"
-                    if let page = try? JSONDecoder().decode(DockSnapshot.self, from: Data(lastResult.utf8)) {
+                    let response = result as? String ?? error?.localizedDescription ?? "Missing page data"
+                    lastResult = response
+                    if let page = try? JSONDecoder().decode(DockSnapshot.self, from: Data(response.utf8)) {
                         matched = page.headings == columns && page.rows == rows && !page.containsImage
                     }
                 }
             }
             return nil
         }
-        return success == nil ? lastResult : nil
+        guard success == nil && !matched else { return nil }
+        let detail = lastResult ?? (pending ? "No JavaScript response" : "No DOM probe completed")
+        return "\(detail) (attached: \(webView.window != nil), loading: \(webView.isLoading), progress: \(webView.estimatedProgress))"
     }
 
     private func waitForDockValue<Value>(until deadline: ContinuousClock.Instant, poll: () -> Value?) async -> Value? {
