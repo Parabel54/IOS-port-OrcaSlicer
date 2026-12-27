@@ -24,7 +24,11 @@ File associations use the model UTIs and Orca archive extensions with alternate-
 
 Orca Cloud sign-in uses the upstream authentication endpoints and native device-only Keychain tokens. Physical printer inventory is fetched from `/api/v1/printers`. Printer, filament and process settings come from the separate `/api/v1/sync/pull` profile endpoint. A pull without a cursor requests a full snapshot, matching desktop startup.
 
-Downloaded profiles retain their cloud identity, owner and update time. The C ABI loads them into the corresponding official preset collection, resolves inherited bases and saves user profiles for later startup. Name conflicts with unrelated local presets and unresolved inheritance are reported. Compatibility filtering still applies to filament/process choices; the account panel can show all presets.
+Downloaded profiles retain their cloud identity, owner and update time. The C ABI loads them into the corresponding official preset collection, resolves inherited bases and saves user profiles for later startup. Name conflicts with unrelated local presets and unresolved inheritance are reported. Compatibility filtering applies to filament and process choices. The account panel can show all presets for the signed-in user.
+
+An explicitly different owner in a pull, including an older nested owner field, rejects that snapshot before it can replace the last valid one. The native import checks the owner again. Upload requests require the matching session. Older authenticated records without an owner field still use the authenticated account.
+
+The app keeps local and signed-in printer, process and filament choices separately. On an upgrade the previous selection is eligible for restoration only when present in the visible catalog. The catalog is scoped before initial profile loading, including offline launches with a stored session. Signing out or switching accounts refreshes the catalog when the slicer is idle. This preserves the settings on the current project. Existing files remain in the shared data directory, so two owners using an identical preset filename can still encounter a reported conflict. No files are deleted to resolve the conflict.
 
 Uploading local presets is an explicit action. The engine exports user presets, including legacy mobile process/filament saves, with their proper type. The host uses `/api/v1/sync/push` and the original update time for existing records. Stable upload identities allow the app to recognize its own uploaded copies. A 409 preserves the conflicting versions; the app does not force-push. Host addresses and `printhost_` credentials are removed from upload content. Saved native LAN connection credentials remain in Keychain.
 
@@ -67,7 +71,7 @@ The Add menu exposes the desktop primitives (cube, cylinder, sphere, cone, torus
 
 Scale supports one-finger vertical dragging, uniform percentages and separate local-axis percentages. Engine transforms retain the selected object's visible center and bed contact; uniform group scaling shares the group's center. The transform inspector accepts relative X/Y/Z moves and axis/angle rotation. Apply dismisses the inspector so the model remains visible. Fit-to-bed and automatic orientation create undo snapshots.
 
-Preset selection uses engine ownership metadata: cloud, local user, and system presets appear in separate sections. My presets is the initial source whenever personal compatible presets exist. System and All remain available explicitly. Filament/process compatibility filtering uses PresetBundle's selected-printer compatibility.
+Cloud, local user and system presets appear in separate sections. My presets opens when compatible personal presets exist, including when the active printer is a system preset. A sync completing while the picker is open respects an explicit source selection. System, Installed and All are available as applicable. Filament/process compatibility filtering uses PresetBundle's selected-printer compatibility.
 
 ## Processed preview and flush configuration
 

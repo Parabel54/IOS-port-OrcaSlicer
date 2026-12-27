@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StartupRecoveryView: View {
     @StateObject private var documents = DocumentInbox()
+    @StateObject private var cloudAccount = OrcaCloudAccount()
     @State private var loadProfiles: Bool?
     @State private var needsRecovery = StartupRecovery().interrupted
     @State private var preparing = false
@@ -12,7 +13,7 @@ struct StartupRecoveryView: View {
         Group {
             if let loadProfiles {
                 WorkspaceShortcutHost {
-                    OrcaRootView(loadSystemProfiles: loadProfiles, documents: documents)
+                    OrcaRootView(loadSystemProfiles: loadProfiles, documents: documents, cloudAccount: cloudAccount)
                 }
             } else {
                 VStack(spacing: 20) {

@@ -697,6 +697,15 @@ ORCA_API float orca_session_filament_role_grams(orca_session_t *s, int index);
 ORCA_API int orca_session_set_data_dir(orca_session_t *s, const char *data_path);
 
 /**
+ * Restrict catalog access while the session is idle. NULL uses the legacy
+ * unscoped catalog. An empty string permits local presets, while an account
+ * ID also permits presets for that account. Bundled system presets remain
+ * available. Effective project settings and preset files are undisturbed.
+ * @return 0 on success, negative on failure.
+ */
+ORCA_API int orca_session_set_catalog_owner(orca_session_t *s, const char *owner);
+
+/**
  * Install + load ALL system profiles from resources/profiles via official PresetBundle.
  * May take several seconds on first run (copies to data_dir/system).
  * @return 0 on success (partial vendor failures still return 0 if any loaded)

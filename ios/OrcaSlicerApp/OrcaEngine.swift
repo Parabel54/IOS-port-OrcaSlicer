@@ -305,9 +305,7 @@ final class OrcaEngine: ObservableObject {
     /// Second object index for mesh boolean (W2); -1 = auto next/prev
     @Published var booleanOtherObjectIndex: Int = -1
 
-    private let prefsPrinterKey = "orca.lastPrinter"
-    private let prefsProcessKey = "orca.lastProcess"
-    private let prefsFilamentKey = "orca.lastFilament"
+    private var catalogOwner: String
     private let prefsCompatKey = "orca.compatibleOnly"
     static let prefsWizardDoneKey = "orca.configWizardDone"
     static let prefsPreferredVendorsKey = "orca.preferredVendors"
@@ -402,12 +400,19 @@ final class OrcaEngine: ObservableObject {
 
     let automaticProfileLoading: Bool
 
-    init(loadSystemProfiles: Bool = true) {
+    init(loadSystemProfiles: Bool = true, catalogOwner: String = "") {
         automaticProfileLoading = loadSystemProfiles
+        self.catalogOwner = catalogOwner
         #if ORCA_LINKED
         let res = Bundle.main.resourcePath
         session = orca_session_create(res)
-        if session == nil {
+        if let session, catalogOwner.withCString({ orca_session_set_catalog_owner(session, $0) }) != 0 {
+            orca_session_destroy(session)
+            self.session = nil
+            startupFinished = true
+            lastMessage = String(localized: "Could not open the printer and material catalog for this account.")
+            StartupRecovery().finish()
+        } else if session == nil {
             startupFinished = true
             lastMessage = "orca_session_create failed"
             StartupRecovery().finish()
@@ -776,9 +781,8 @@ final class OrcaEngine: ObservableObject {
             setCompatibleOnly(compatibleOnly)
         }
         // Restore last selection if still present; else prefer known printers
-        let savedPrinter = UserDefaults.standard.string(forKey: prefsPrinterKey) ?? ""
-        let savedProcess = UserDefaults.standard.string(forKey: prefsProcessKey)
-        let savedFilament = UserDefaults.standard.string(forKey: prefsFilamentKey)
+        let saved = PresetSelection.read(owner: catalogOwner)
+        let savedPrinter = saved.printer
         var picked = false
         if !savedPrinter.isEmpty, printerNames.contains(savedPrinter) {
             picked = selectPrinter(savedPrinter)
@@ -798,13 +802,11 @@ final class OrcaEngine: ObservableObject {
             _ = selectPrinter(first)
         }
         // Restore process/filament if still in (filtered) lists
-        if let sp = savedProcess,
-           !sp.isEmpty, processNames.contains(sp) || userProcessNames.contains(sp) {
-            _ = selectProcess(sp)
+        if !saved.process.isEmpty, processNames.contains(saved.process) || userProcessNames.contains(saved.process) {
+            _ = selectProcess(saved.process)
         }
-        if let sf = savedFilament,
-           !sf.isEmpty, filamentNames.contains(sf) || userFilamentNames.contains(sf) {
-            _ = selectFilament(sf)
+        if !saved.filament.isEmpty, filamentNames.contains(saved.filament) || userFilamentNames.contains(saved.filament) {
+            _ = selectFilament(saved.filament)
         }
         let mem = reportMemoryMB()
         lastMessage = String(
@@ -1139,6 +1141,7 @@ final class OrcaEngine: ObservableObject {
 
     @MainActor
     func importCloudProfiles(_ profiles: [OrcaCloudProfile], owner: String, adoptedIDs: Set<String> = []) async -> Bool {
+        guard !owner.isEmpty, owner == catalogOwner else { return false }
         guard !sessionBusy, !presetsLoading, !sliceRunning, startupFinished else { return false }
         #if ORCA_LINKED
         guard let session else { return false }
@@ -1309,7 +1312,31 @@ final class OrcaEngine: ObservableObject {
         installedPrinterVariants != nil && !printerSetupCatalog.vendors.isEmpty
     }
 
-    var savedPrinterName: String? { UserDefaults.standard.string(forKey: prefsPrinterKey) }
+    var savedPrinterName: String? {
+        let name = PresetSelection.read(owner: catalogOwner).printer
+        return printerNames.contains(name) ? name : nil
+    }
+
+    func updateCatalogOwner(_ owner: String) -> Bool {
+        guard startupFinished, !sessionBusy, !sliceRunning, !presetsLoading else { return false }
+        if owner == catalogOwner { return true }
+        #if ORCA_LINKED
+        guard let session, owner.withCString({ orca_session_set_catalog_owner(session, $0) }) == 0 else {
+            lastMessage = String(localized: "Could not switch the preset catalog.")
+            return false
+        }
+        #endif
+        catalogOwner = owner
+        #if ORCA_LINKED
+        if presetsLoaded {
+            // Do not reapply unrelated print settings to a project already on the bed.
+            refreshPresetLists()
+            activeProcessProfile = selectedProcess
+            refreshCoverAndBedTexture()
+        }
+        #endif
+        return true
+    }
 
     func saveInstalledPrinterVariants(_ keys: Set<PrinterVariantKey>?) {
         InstalledPrinterVariants.write(keys)
@@ -1317,9 +1344,8 @@ final class OrcaEngine: ObservableObject {
     }
 
     private func persistSelection() {
-        UserDefaults.standard.set(selectedPrinter, forKey: prefsPrinterKey)
-        UserDefaults.standard.set(selectedProcess, forKey: prefsProcessKey)
-        UserDefaults.standard.set(selectedFilament, forKey: prefsFilamentKey)
+        PresetSelection(printer: selectedPrinter, process: selectedProcess,
+                        filament: selectedFilament).write(owner: catalogOwner)
     }
 
     /// Printers for a vendor (empty vendor = all). Optional search filter.

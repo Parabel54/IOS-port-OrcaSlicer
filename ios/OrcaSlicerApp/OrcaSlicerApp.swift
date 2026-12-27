@@ -70,12 +70,14 @@ struct OrcaRootView: View {
 
     @ObservedObject private var documents: DocumentInbox
 
-    init(loadSystemProfiles: Bool = true, documents: DocumentInbox? = nil) {
+    init(loadSystemProfiles: Bool = true, documents: DocumentInbox? = nil, cloudAccount: OrcaCloudAccount) {
         _documents = ObservedObject(wrappedValue: documents ?? DocumentInbox())
-        _engine = StateObject(wrappedValue: OrcaEngine(loadSystemProfiles: loadSystemProfiles))
+        _cloudAccount = ObservedObject(wrappedValue: cloudAccount)
+        _engine = StateObject(wrappedValue: OrcaEngine(loadSystemProfiles: loadSystemProfiles,
+                                                       catalogOwner: cloudAccount.ownerID ?? ""))
     }
     @StateObject private var connections = PrinterConnections()
-    @StateObject private var cloudAccount = OrcaCloudAccount()
+    @ObservedObject private var cloudAccount: OrcaCloudAccount
     @State private var documentPicker: DocumentImportRequest?
     @State private var modelZIPArchive: ModelZIPArchive?
     @State private var pendingDocumentPicker: DocumentImportRequest?
@@ -682,6 +684,8 @@ struct OrcaRootView: View {
         .task(id: cloudAccount.signedIn) { await cloudAccount.syncWhileSignedIn() }
         .onChange(of: cloudAccount.busy) { busy in if !busy { importCloudPresetsIfReady() } }
         .onChange(of: cloudAccount.profileRevision) { _ in importCloudPresetsIfReady() }
+        .onChange(of: processingDocument) { processing in if !processing { importCloudPresetsIfReady() } }
+        .onChange(of: cloudAccount.ownerID) { _ in importCloudPresetsIfReady() }
         .onChange(of: engine.sessionBusy) { importing in
             if !importing {
                 if showCollisionVolumes && mainTab == .prepare && engine.collisionVolumePreview == nil {
@@ -7046,6 +7050,10 @@ struct OrcaRootView: View {
 
     private func importCloudPresetsIfReady() {
         Task { @MainActor in
+            // Refresh access even on logout or an offline launch, independently of
+            // network completion. Session and slice observers retry after a busy period.
+            guard !isSlicing, !processingDocument,
+                  engine.updateCatalogOwner(cloudAccount.ownerID ?? "") else { return }
             guard let owner = cloudAccount.ownerID, cloudAccount.lastPresetSync != nil,
                   cloudPresetRevision != cloudAccount.profileRevision, !cloudAccount.busy, !processingDocument,
                   !isSlicing, !engine.sliceRunning, !engine.presetsLoading, !engine.sessionBusy,
@@ -8949,5 +8957,5 @@ private struct OrcaLogoMark: View {
 }
 
 #Preview {
-    OrcaRootView().preferredColorScheme(.dark)
+    OrcaRootView(cloudAccount: OrcaCloudAccount()).preferredColorScheme(.dark)
 }

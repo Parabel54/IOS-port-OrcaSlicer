@@ -107,6 +107,36 @@ enum InstalledPrinterVariants {
     }
 }
 
+/// Keep the last matching set together. Legacy names are only candidates
+/// for restoration and must still be present in the visible native catalog.
+struct PresetSelection: Equatable {
+    let printer: String
+    let process: String
+    let filament: String
+
+    static func prefersPersonal(origins: [String: Int]) -> Bool {
+        origins.values.contains { $0 == 1 || $0 == 2 }
+    }
+
+    private static func key(_ owner: String) -> String {
+        "orca.preset-selection.v1." + (owner.isEmpty ? "local" : "account." + owner)
+    }
+
+    static func read(owner: String, from defaults: UserDefaults = .standard) -> Self {
+        if let values = defaults.dictionary(forKey: key(owner)) as? [String: String] {
+            return Self(printer: values["printer"] ?? "", process: values["process"] ?? "",
+                        filament: values["filament"] ?? "")
+        }
+        return Self(printer: defaults.string(forKey: "orca.lastPrinter") ?? "",
+                    process: defaults.string(forKey: "orca.lastProcess") ?? "",
+                    filament: defaults.string(forKey: "orca.lastFilament") ?? "")
+    }
+
+    func write(owner: String, to defaults: UserDefaults = .standard) {
+        defaults.set(["printer": printer, "process": process, "filament": filament], forKey: Self.key(owner))
+    }
+}
+
 #if os(iOS)
 import SwiftUI
 

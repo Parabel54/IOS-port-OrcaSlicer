@@ -3655,15 +3655,111 @@ int main(int argc, char **argv)
                      orca_session_save_user_filament(variants.get(), "Variant Slot") == 0,
                      "single material with two nozzle variants")) return 17;
     }
+    const std::string other_owner_presets = directory + "/second-owner-fixture.json";
+    {
+        std::ofstream output(other_owner_presets);
+        output << R"([{"id":"00000000-0000-4000-8000-000000000006","updated_time":44,
+                        "content":{"name":"iOS second account process","type":"process","version":"2.5.1",
+                                   "layer_height":"0.27","print_settings_id":"iOS second account process"}}])";
+    }
+    diagnostic_session = session.get();
+    if (!require(orca_session_import_cloud_presets(session.get(), other_owner_presets.c_str(), "another-fixture-owner") == 1,
+                 "seed a second offline account in the shared desktop catalog")) return 17;
     std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
         reopened(orca_session_create(argv[2]), orca_session_destroy);
-    if (!require(orca_session_set_data_dir(reopened.get(), data_dir.c_str()) == 0 &&
+    diagnostic_session = reopened.get();
+    auto has_named_preset = [&](int (*count)(orca_session_t *), const char *(*name)(orca_session_t *, int),
+                                std::string_view sought) {
+        for (int i = 0; i < count(reopened.get()); ++i) {
+            const char *entry = name(reopened.get(), i);
+            if (entry && entry == sought) return true;
+        }
+        return false;
+    };
+    auto read_preset_fixture = [](const std::filesystem::path &file) {
+        std::ifstream input(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const auto cloud_process_dir = std::filesystem::path(data_dir) / "user/default/process";
+    auto cloud_process_file = cloud_process_dir / "iOS cloud process.json";
+    if (!std::filesystem::exists(cloud_process_file))
+        cloud_process_file = cloud_process_dir / "base/iOS cloud process.json";
+    const std::string original_cloud_process = read_preset_fixture(cloud_process_file);
+    const std::filesystem::path conflict_import = std::filesystem::path(directory) / "iOS cloud process.json";
+    const std::string scoped_export = directory + "/scoped-profiles.json";
+    // Simulate a filesystem alias even on case-sensitive fixture volumes.
+    const auto cloud_alias = cloud_process_file.parent_path() / "Existing Alias.json";
+    const auto alias_import = std::filesystem::path(directory) / "existing-alias-import.json";
+    {
+        std::ofstream input(alias_import);
+        input << R"({"name":"Existing Alias","type":"process","version":"2.5.1","inherits":"",
+                     "print_settings_id":"Existing Alias","layer_height":"0.41"})";
+    }
+    {
+        std::ofstream input(conflict_import);
+        input << R"({"name":"iOS cloud process","type":"process","version":"2.5.1","inherits":"",
+                     "print_settings_id":"iOS cloud process","layer_height":"0.41"})";
+    }
+    if (!require(!original_cloud_process.empty(), "Cloud comparison fixture contains the original preset") ||
+        !require(orca_session_set_catalog_owner(reopened.get(), "") == 0 &&
+                 orca_session_set_data_dir(reopened.get(), data_dir.c_str()) == 0 &&
                  orca_session_load_all_presets(reopened.get()) == 0 &&
+                 !has_named_preset(orca_session_printer_count, orca_session_printer_name, "iOS cloud printer") &&
+                 !has_named_preset(orca_session_process_count, orca_session_process_name, "iOS cloud process") &&
+                 !has_named_preset(orca_session_filament_count, orca_session_filament_name, "iOS cloud PLA") &&
+                 !has_named_preset(orca_session_user_process_count, orca_session_user_process_name, "Existing Legacy Process") &&
+                 has_named_preset(orca_session_user_process_count, orca_session_user_process_name, "Mobile_ Fine") &&
+                 orca_session_select_process(reopened.get(), "Mobile_ Fine") == 0,
+                 "cold signed-out catalog keeps local choices and hides previously cached cloud presets and shadows") ||
+        !require(orca_session_export_user_profiles(reopened.get(), scoped_export.c_str()) > 0 &&
+                 read_preset_fixture(scoped_export).find("fixture-owner") == std::string::npos &&
+                 read_preset_fixture(scoped_export).find("Existing Legacy Process") == std::string::npos,
+                 "signed-out export excludes cloud ownership and same-name legacy shadows") ||
+        !require(orca_session_set_catalog_owner(reopened.get(), "fixture-owner") == 0 &&
+                 std::string_view(orca_session_selected_process(reopened.get())) == "Mobile_ Fine" &&
+                 orca_session_select_printer(reopened.get(), "iOS cloud printer") == 0 &&
+                 orca_session_select_process(reopened.get(), "iOS cloud process") == 0 &&
+                 orca_session_select_filament(reopened.get(), "iOS cloud PLA") == 0 &&
+                 !has_named_preset(orca_session_process_count, orca_session_process_name, "iOS second account process") &&
+                 orca_session_apply_presets(reopened.get()) == 0 &&
+                 orca_session_set_option(reopened.get(), "layer_height", "0.18") == 0 &&
+                 orca_session_export_user_profiles(reopened.get(), scoped_export.c_str()) > 0 &&
+                 read_preset_fixture(scoped_export).find("fixture-owner") != std::string::npos,
+                 "matching offline account reuses owned presets and preserves authorized existing selections")) return 17;
+    std::filesystem::create_hard_link(cloud_process_file, cloud_alias);
+    char scoped_value[256]{};
+    if (!require(orca_session_set_catalog_owner(reopened.get(), "another-fixture-owner") == 0 &&
+                 has_named_preset(orca_session_process_count, orca_session_process_name, "iOS second account process") &&
+                 std::string_view(orca_session_selected_printer(reopened.get())).empty() &&
+                 std::string_view(orca_session_selected_process(reopened.get())).empty() &&
+                 std::string_view(orca_session_selected_filament(reopened.get())).empty() &&
+                 std::string_view(orca_session_filament_slot_name(reopened.get(), 0)).empty() &&
+                 orca_session_get_option(reopened.get(), "layer_height", scoped_value, sizeof(scoped_value)) == 0 &&
+                 std::string_view(scoped_value) == "0.18",
+                 "switching owners detaches cached names while preserving the open project's config") ||
+        !require(orca_session_preset_origin(reopened.get(), 0, "iOS cloud process") == -1 &&
+                 orca_session_select_printer(reopened.get(), "iOS cloud printer") < 0 &&
+                 orca_session_select_process(reopened.get(), "iOS cloud process") < 0 &&
+                 orca_session_select_process(reopened.get(), "Existing Legacy Process") < 0 &&
+                 orca_session_select_filament(reopened.get(), "iOS cloud PLA") < 0 &&
+                 orca_session_set_filament_slot(reopened.get(), 0, "iOS cloud PLA") < 0,
+                 "other accounts cannot resolve foreign presets by name or choose them for a project slot") ||
+        !require(orca_session_save_user_printer(reopened.get(), "iOS cloud printer") < 0 &&
+                 orca_session_save_user_process(reopened.get(), "iOS cloud process") < 0 &&
+                 orca_session_save_user_filament(reopened.get(), "iOS cloud PLA") < 0 &&
+                 orca_session_import_user_preset(reopened.get(), conflict_import.c_str(), 0) < 0 &&
+                 orca_session_import_preset_catalog(reopened.get(), conflict_import.c_str()) < 0 &&
+                 orca_session_import_preset_catalog(reopened.get(), alias_import.c_str()) < 0 &&
+                 orca_session_import_cloud_presets(reopened.get(), (directory + "/cloud-presets.json").c_str(), "fixture-owner") < 0 &&
+                 read_preset_fixture(cloud_process_file) == original_cloud_process,
+                 "foreign names refuse save, direct import and Cloud import without altering cached files") ||
+        !require(orca_session_set_catalog_owner(reopened.get(), nullptr) == 0 &&
                  orca_session_preset_origin(reopened.get(), 2, "Saved Mobile Printer") == 2 &&
                  orca_session_select_printer(reopened.get(), "Saved Mobile Printer") == 0 &&
                  orca_session_select_process(reopened.get(), "Mobile_ Fine") == 0 &&
                  orca_session_select_filament(reopened.get(), "Legacy Full Filament") == 0 &&
                  orca_session_apply_presets(reopened.get()) == 0, "restore saved printer, process and filament in fresh session")) return 17;
+    std::filesystem::remove(cloud_alias);
     char restored_value[4096] = {};
     if (!require(orca_session_get_option(reopened.get(), "printable_height", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value) == "217", "saved printer height survives a fresh session") ||

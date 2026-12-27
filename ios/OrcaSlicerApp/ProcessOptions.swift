@@ -176,7 +176,13 @@ private struct PresetSelectionList: View {
     var onChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
-    @State private var source = 0
+    @State private var chosenSource: Int?
+
+    // Allow a completed sync to update the initial tab while the list
+    // is open. A user's explicit choice always wins.
+    private var source: Int {
+        chosenSource ?? (PresetSelection.prefersPersonal(origins: engine.presetOrigins[scope] ?? [:]) ? 0 : 1)
+    }
 
     private var names: [String] {
         scope == 2 ? engine.printerNames : scope == 1 ? engine.filamentNames : engine.processNames
@@ -199,9 +205,10 @@ private struct PresetSelectionList: View {
 
     private func matching(_ group: Int) -> [String] {
         let pinnedNames = Set(pinned)
+        let installedOnly = scope == 2 && group == 0 && source == 1 && engine.showsInstalledPrinterVariants
         return names.filter { name in
             guard origin(name) == group && !pinnedNames.contains(name) && matchesSearch(name) else { return false }
-            if scope == 2 && group == 0 && source == 1 && engine.showsInstalledPrinterVariants {
+            if installedOnly {
                 return engine.printerSetupCatalog.isInstalled(preset: name, variants: engine.installedPrinterVariants)
             }
             return true
@@ -210,7 +217,7 @@ private struct PresetSelectionList: View {
 
     var body: some View {
         List {
-            Picker("Preset source", selection: $source) {
+            Picker("Preset source", selection: Binding(get: { source }, set: { chosenSource = $0 })) {
                 Text("My presets").tag(0)
                 if scope == 2 && engine.showsInstalledPrinterVariants {
                     Text("Installed").tag(1)
@@ -257,13 +264,6 @@ private struct PresetSelectionList: View {
         }
         .searchable(text: $search, prompt: "Search presets")
         .navigationTitle("Select preset")
-        .onAppear {
-            if scope == 2, !selected.isEmpty {
-                source = origin(selected) > 0 ? 0 : 1
-            } else {
-                source = names.contains(where: { origin($0) > 0 }) ? 0 : 1
-            }
-        }
         .alert("Preset selection failed", isPresented: Binding(get: { selectionFailed }, set: { selectionFailed = $0 })) {
             Button("OK", role: .cancel) {}
         } message: { Text(engine.lastMessage) }

@@ -28,6 +28,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <system_error>
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -208,6 +209,82 @@ struct orca_session {
     std::vector<std::string> user_process_names;
     std::vector<std::string> user_filament_names;
 
+    std::optional<std::string> catalog_owner;
+    std::array<std::set<std::string>, 3> owner_hidden;
+    std::array<bool, 3> detached_preset{};
+    std::vector<std::string> scoped_user_process_names;
+    std::vector<std::string> scoped_user_filament_names;
+
+    bool allows_catalog_preset(const PresetCollection &collection, const Preset *preset) const {
+        if (!catalog_owner)
+            return true;
+        // Project-embedded settings belong to the opened document. Account
+        // metadata on a cached preset or its inherited base is different.
+        for (size_t depth = 0; preset && !preset->is_system && !preset->is_default && !preset->is_project_embedded; ++depth) {
+            if ((!preset->user_id.empty() && preset->user_id != *catalog_owner) || depth >= 128)
+                return false;
+            preset = collection.get_preset_parent(*preset);
+        }
+        return true;
+    }
+
+    bool allows_catalog_name(const PresetCollection &collection, const std::string &name) const {
+        return !catalog_owner || allows_catalog_preset(collection, collection.find_preset(name, false));
+    }
+
+    void update_catalog_owner_visibility() {
+        if (!preset_bundle)
+            return;
+        auto &bundle = *preset_bundle;
+        std::array<PresetCollection *, 3> collections{&bundle.prints, &bundle.filaments, &bundle.printers};
+        for (size_t i = 0; i < collections.size(); ++i) {
+            auto &collection = *collections[i];
+            auto &hidden = owner_hidden[i];
+            if (!catalog_owner && hidden.empty())
+                continue;
+            for (Preset &preset : collection) {
+                if (!allows_catalog_preset(collection, &preset)) {
+                    if (preset.is_visible)
+                        hidden.insert(preset.name);
+                    preset.is_visible = false;
+                } else if (hidden.erase(preset.name)) {
+                    preset.is_visible = true;
+                }
+            }
+            if (!catalog_owner)
+                continue;
+
+            // Keep the project's effective config. Only detach catalog
+            // selections that would otherwise reselect a foreign profile.
+            bool *legacy = i == 0 ? &active_process_from_user : i == 1 ? &active_filament_from_user : nullptr;
+            if (legacy && *legacy && !allows_catalog_name(collection,
+                i == 0 ? selected_process_cache : selected_filament_cache)) {
+                *legacy = false;
+                detached_preset[i] = true;
+            }
+            if (!allows_catalog_preset(collection, &collection.get_selected_preset())) {
+                if (!legacy || !*legacy)
+                    detached_preset[i] = true;
+                const size_t fallback = collection.first_visible_idx();
+                // The desktop fallback can return a hidden first non-default
+                // preset when the library has no visible entry.
+                const bool allowed = fallback < collection.size() &&
+                    allows_catalog_preset(collection, &collection.preset(fallback));
+                collection.select_preset(allowed ? fallback : 0);
+            }
+        }
+        if (catalog_owner) {
+            // PresetBundle resolves per-slot names even when they are hidden.
+            // Replace denied catalog references, retaining the project's
+            // material values until a permitted preset is explicitly applied.
+            for (std::string &name : bundle.filament_presets)
+                if (!allows_catalog_name(bundle.filaments, name))
+                    name = bundle.filaments.get_selected_preset_name();
+        } else {
+            detached_preset.fill(false);
+        }
+    }
+
     // Assembly explode: per-object per-instance baseline offsets (world mm)
     bool has_explode_baseline{false};
     std::vector<std::vector<Vec3d>> explode_baseline_offsets;
@@ -220,8 +297,11 @@ struct orca_session {
         printer_vendors.clear();
         if (!preset_bundle)
             return;
+        update_catalog_owner_visibility();
+        scoped_user_process_names.clear();
+        scoped_user_filament_names.clear();
         for (const Preset &p : preset_bundle->printers) {
-            if (p.is_default)
+            if (p.is_default || !allows_catalog_preset(preset_bundle->printers, &p))
                 continue;
             printer_names.push_back(p.name);
             if (p.vendor)
@@ -232,14 +312,14 @@ struct orca_session {
         // Process / filament: after printer select, only list compatible presets
         // (official is_compatible flag set by PresetBundle::update_compatible).
         for (const Preset &p : preset_bundle->prints) {
-            if (p.is_default)
+            if (p.is_default || !allows_catalog_preset(preset_bundle->prints, &p))
                 continue;
             if (filter_compatible_only && !p.is_compatible)
                 continue;
             process_names.push_back(p.name);
         }
         for (const Preset &p : preset_bundle->filaments) {
-            if (p.is_default)
+            if (p.is_default || !allows_catalog_preset(preset_bundle->filaments, &p))
                 continue;
             if (filter_compatible_only && !p.is_compatible)
                 continue;
@@ -247,10 +327,14 @@ struct orca_session {
         }
         // Append user-saved process / filament presets (always listed)
         for (const std::string &u : user_process_names) {
+            if (!allows_catalog_name(preset_bundle->prints, u)) continue;
+            scoped_user_process_names.push_back(u);
             if (std::find(process_names.begin(), process_names.end(), u) == process_names.end())
                 process_names.push_back(u);
         }
         for (const std::string &u : user_filament_names) {
+            if (!allows_catalog_name(preset_bundle->filaments, u)) continue;
+            scoped_user_filament_names.push_back(u);
             if (std::find(filament_names.begin(), filament_names.end(), u) == filament_names.end())
                 filament_names.push_back(u);
         }
@@ -325,9 +409,9 @@ struct orca_session {
         if (!preset_bundle)
             return;
         try {
-            selected_printer_cache = preset_bundle->printers.get_selected_preset().name;
-            if (!active_process_from_user) selected_process_cache = preset_bundle->prints.get_selected_preset().name;
-            if (!active_filament_from_user) selected_filament_cache = preset_bundle->filaments.get_selected_preset().name;
+            if (!detached_preset[2]) selected_printer_cache = preset_bundle->printers.get_selected_preset().name;
+            if (!detached_preset[0] && !active_process_from_user) selected_process_cache = preset_bundle->prints.get_selected_preset().name;
+            if (!detached_preset[1] && !active_filament_from_user) selected_filament_cache = preset_bundle->filaments.get_selected_preset().name;
         } catch (...) {
         }
     }
@@ -3166,6 +3250,8 @@ const char *orca_session_filament_slot_name(orca_session_t *s, int slot)
     if (!s || !s->preset_bundle || slot < 0)
         return empty.c_str();
     try {
+        if (slot == 0 && s->detached_preset[1])
+            return empty.c_str();
         if (slot == 0 && s->active_filament_from_user) {
             empty = s->selected_filament_cache;
             return empty.c_str();
@@ -3173,7 +3259,8 @@ const char *orca_session_filament_slot_name(orca_session_t *s, int slot)
         const auto &fps = s->preset_bundle->filament_presets;
         if (size_t(slot) >= fps.size())
             return empty.c_str();
-        empty = fps[size_t(slot)];
+        if (s->allows_catalog_name(s->preset_bundle->filaments, fps[size_t(slot)]))
+            empty = fps[size_t(slot)];
         return empty.c_str();
     } catch (...) {
         return empty.c_str();
@@ -3654,6 +3741,8 @@ static void normalize_first_filament(DynamicPrintConfig &config, const DynamicPr
 static Preset slot_filament_preset(orca_session_t *s, const std::string &name)
 {
     auto &collection = s->preset_bundle->filaments;
+    if (!s->allows_catalog_name(collection, name))
+        throw std::runtime_error("Filament preset is unavailable in this account.");
     if (std::find(s->user_filament_names.begin(), s->user_filament_names.end(), name) == s->user_filament_names.end()) {
         const Preset *preset = collection.find_preset(name, false);
         if (!preset) throw std::runtime_error("Filament preset not found: " + name);
@@ -3790,6 +3879,7 @@ static int assign_project_filament_material(orca_session_t *s, int slot, const c
         for (size_t i = 0; i < count; ++i) bundle.set_filament_preset(i, materials[i].name);
         if (slot == 0) {
             bundle.filaments.select_preset_by_name(filament_name, true);
+            s->detached_preset[1] = false;
             s->selected_filament_cache = filament_name;
             s->active_filament_from_user = std::find(s->user_filament_names.begin(), s->user_filament_names.end(), filament_name) != s->user_filament_names.end();
         }
@@ -4595,6 +4685,7 @@ static DynamicPrintConfig mobile_publish_config(orca_session &session, DynamicPr
     strip_mobile_connections(output);
     const auto *colors = cfg.option<ConfigOptionStrings>("filament_colour");
     if (!session.presets_loaded || !session.preset_bundle || !colors ||
+        session.detached_preset[1] || session.detached_preset[2] ||
         colors->size() != session.preset_bundle->filament_presets.size())
         return output;
     baseline = session.preset_bundle->full_config_secure();
@@ -5294,6 +5385,43 @@ int orca_session_set_data_dir(orca_session_t *s, const char *data_path)
     }
 }
 
+int orca_session_set_catalog_owner(orca_session_t *s, const char *owner)
+{
+    if (!s) return -1;
+    s->clear_error();
+    std::lock_guard<std::mutex> lock(s->active_print_mutex);
+    if (s->active_print) {
+        s->set_error("Finish slicing before changing the preset account.");
+        return -2;
+    }
+    try {
+        std::optional<std::string> next;
+        if (owner) next.emplace(owner);
+        if (s->catalog_owner == next)
+            return 0;
+        s->catalog_owner = std::move(next);
+        s->filament_migration_preview.clear();
+        if (s->preset_bundle) {
+            s->update_catalog_owner_visibility();
+            s->preset_bundle->update_compatible(PresetSelectCompatibleType::Never);
+            s->refresh_name_caches();
+        }
+        return 0;
+    } catch (const std::exception &error) {
+        s->printer_names.clear();
+        s->printer_vendors.clear();
+        s->process_names.clear();
+        s->filament_names.clear();
+        s->selected_printer_cache.clear();
+        s->selected_process_cache.clear();
+        s->selected_filament_cache.clear();
+        s->scoped_user_process_names.clear();
+        s->scoped_user_filament_names.clear();
+        s->set_error(std::string("Set preset account: ") + error.what());
+        return -3;
+    }
+}
+
 int orca_session_load_all_presets(orca_session_t *s)
 {
     if (!s)
@@ -5335,6 +5463,8 @@ int orca_session_load_all_presets(orca_session_t *s)
         }
 
         s->filament_migration_preview.clear();
+        s->owner_hidden = {};
+        s->detached_preset.fill(false);
         s->preset_bundle = std::make_unique<PresetBundle>();
         s->preset_bundle->setup_directories();
 
@@ -5394,6 +5524,7 @@ int orca_session_load_all_presets(orca_session_t *s)
         for (Preset &p : s->preset_bundle->filaments)
             p.is_visible = true;
 
+        s->update_catalog_owner_visibility();
         s->preset_bundle->update_compatible(PresetSelectCompatibleType::Never);
         s->scan_user_process_presets();
         s->scan_user_filament_presets();
@@ -5485,11 +5616,13 @@ int orca_session_select_printer(orca_session_t *s, const char *name)
     try {
         auto &printers = s->preset_bundle->printers;
         const Preset *requested = printers.find_preset(name, false, true);
-        if (!requested || !requested->is_visible || requested->name != name) {
+        if (!requested || !requested->is_visible || requested->name != name ||
+            !s->allows_catalog_preset(printers, requested)) {
             s->set_error(std::string("printer not found: ") + name);
             return -2;
         }
         printers.select_preset_by_name(name, true);
+        s->detached_preset.fill(false);
         s->preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
         // Prefer printer's default process/filament when present
         {
@@ -5510,7 +5643,8 @@ int orca_session_select_printer(orca_session_t *s, const char *name)
             s->preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
             if (!def_fil.empty()) {
                 s->preset_bundle->filaments.select_preset_by_name(def_fil, true);
-                s->preset_bundle->set_filament_preset(0, def_fil);
+                s->preset_bundle->set_filament_preset(0, s->catalog_owner ?
+                    s->preset_bundle->filaments.get_selected_preset_name() : def_fil);
             } else {
                 s->preset_bundle->filaments.select_preset(s->preset_bundle->filaments.first_compatible_idx());
                 s->preset_bundle->set_filament_preset(
@@ -5531,9 +5665,17 @@ int orca_session_select_process(orca_session_t *s, const char *name)
     if (!s || !name || !s->preset_bundle)
         return -1;
     try {
+        auto &collection = s->preset_bundle->prints;
+        if (!s->allows_catalog_name(collection, name)) {
+            s->set_error("This preset is unavailable in this account.");
+            return -2;
+        }
+        s->active_process_from_user = false;
+        s->detached_preset[0] = false;
         // User-saved process JSON (not in system PresetBundle)
         fs::path user_json = s->user_process_dir() / (std::string(name) + ".json");
-        if (fs::exists(user_json)) {
+        if ((!s->catalog_owner || std::binary_search(s->user_process_names.begin(), s->user_process_names.end(), name)) &&
+            fs::exists(user_json)) {
             ensure_default_config(s);
             std::map<std::string, std::string> key_values;
             std::string reason;
@@ -5549,10 +5691,12 @@ int orca_session_select_process(orca_session_t *s, const char *name)
             s->has_config = true;
             s->selected_process_cache = name;
             s->active_process_from_user = true;
+            s->detached_preset[0] = false;
             return 0;
         }
-        s->active_process_from_user = false;
-        if (!s->preset_bundle->prints.select_preset_by_name(name, true)) {
+        const Preset *requested = s->catalog_owner ? collection.find_preset(name, false, true) : nullptr;
+        if ((s->catalog_owner && (!requested || requested->name != name || !requested->is_visible)) ||
+            !collection.select_preset_by_name(name, true)) {
             s->set_error(std::string("process not found: ") + name);
             return -2;
         }
@@ -5571,9 +5715,15 @@ int orca_session_select_filament(orca_session_t *s, const char *name)
     if (!s || !name || !s->preset_bundle)
         return -1;
     try {
+        auto &collection = s->preset_bundle->filaments;
+        if (!s->allows_catalog_name(collection, name)) {
+            s->set_error("This preset is unavailable in this account.");
+            return -2;
+        }
         // User-saved filament JSON
         fs::path user_json = s->user_filament_dir() / (std::string(name) + ".json");
-        if (fs::exists(user_json)) {
+        if ((!s->catalog_owner || std::binary_search(s->user_filament_names.begin(), s->user_filament_names.end(), name)) &&
+            fs::exists(user_json)) {
             ensure_default_config(s);
             std::map<std::string, std::string> key_values;
             std::string reason;
@@ -5589,13 +5739,17 @@ int orca_session_select_filament(orca_session_t *s, const char *name)
             s->has_config = true;
             s->selected_filament_cache = name;
             s->active_filament_from_user = true;
+            s->detached_preset[1] = false;
             return 0;
         }
-        s->active_filament_from_user = false;
-        if (!s->preset_bundle->filaments.select_preset_by_name(name, true)) {
+        const Preset *requested = s->catalog_owner ? collection.find_preset(name, false, true) : nullptr;
+        if ((s->catalog_owner && (!requested || requested->name != name || !requested->is_visible)) ||
+            !collection.select_preset_by_name(name, true)) {
             s->set_error(std::string("filament not found: ") + name);
             return -2;
         }
+        s->active_filament_from_user = false;
+        s->detached_preset[1] = false;
         s->preset_bundle->set_filament_preset(0, name);
         s->sync_selected_caches();
         return 0;
@@ -5610,27 +5764,35 @@ int orca_session_apply_presets(orca_session_t *s)
     if (!s || !s->preset_bundle)
         return -1;
     try {
-        // Keep user process / filament JSON overlays if currently active
+        // Preserve custom options and detached project settings when applying
+        // unrelated permitted catalog selections.
         DynamicPrintConfig user_process_overlay;
         DynamicPrintConfig user_filament_overlay;
+        DynamicPrintConfig detached_printer_overlay;
         const bool had_user_proc = s->active_process_from_user;
         const bool had_user_fil = s->active_filament_from_user;
+        const bool preserve_process = had_user_proc || s->detached_preset[0];
+        const bool preserve_filament = had_user_fil || s->detached_preset[1];
         const std::string user_proc_name = s->selected_process_cache;
         const std::string user_fil_name = s->selected_filament_cache;
-        if (had_user_proc || had_user_fil) {
-            // Snapshot full session config; overlays re-applied after full_config
-            if (had_user_proc)
-                user_process_overlay.apply_only(s->config, Preset::print_options(), true);
-            if (had_user_fil)
-                user_filament_overlay.apply_only(s->config, Preset::filament_options(), true);
+        if (preserve_process)
+            user_process_overlay.apply_only(s->config, Preset::print_options(), true);
+        if (preserve_filament)
+            user_filament_overlay.apply_only(s->config, Preset::filament_options(), true);
+        if (s->detached_preset[2]) {
+            const auto &options = Preset::printer_technology(s->config) == ptSLA ?
+                Preset::sla_printer_options() : Preset::printer_options();
+            detached_printer_overlay.apply_only(s->config, options, true);
         }
 
         s->config = s->preset_bundle->full_config(true);
         s->sliced_plate.reset();
-        if (had_user_proc)
+        if (preserve_process)
             s->config.apply(user_process_overlay);
-        if (had_user_fil)
+        if (preserve_filament)
             s->config.apply(user_filament_overlay);
+        if (s->detached_preset[2])
+            s->config.apply(detached_printer_overlay);
         s->has_config = true;
         s->sync_selected_caches();
         if (had_user_proc && !user_proc_name.empty())
@@ -5693,7 +5855,8 @@ int orca_session_save_user_printer(orca_session_t *s, const char *name)
         const Preset *existing = printers.find_preset(saved_name, false, true);
         if (existing) {
             const fs::path parent = fs::path(existing->file).parent_path();
-            if (!existing->is_user() || existing->name != saved_name || current.name != saved_name ||
+            if (!s->allows_catalog_preset(printers, existing) || !existing->is_user() ||
+                existing->name != saved_name || current.name != saved_name ||
                 (parent != machine_dir && parent != machine_dir / "base")) {
                 s->set_error("A printer preset already uses this name.");
                 return -2;
@@ -5747,6 +5910,7 @@ int orca_session_save_user_printer(orca_session_t *s, const char *name)
         registered.sync_info = saved.sync_info;
         registered.is_visible = true;
         printers.select_preset_by_name(saved_name, true);
+        s->detached_preset[2] = false;
         bundle.update_compatible(PresetSelectCompatibleType::Never);
         s->config.option<ConfigOptionString>("printer_settings_id", true)->value = saved_name;
         s->sliced_plate.reset();
@@ -5774,14 +5938,18 @@ int orca_session_save_user_process(orca_session_t *s, const char *name)
         return -1;
     s->clear_error();
     try {
-        ensure_default_config(s);
-        fs::path dir = s->user_process_dir();
-        fs::create_directories(dir);
         std::string safe = orca_session::sanitize_preset_name(name);
         if (safe.empty()) {
             s->set_error("invalid preset name");
             return -2;
         }
+        if (s->preset_bundle && !s->allows_catalog_name(s->preset_bundle->prints, safe)) {
+            s->set_error("This preset name is unavailable in this account.");
+            return -2;
+        }
+        ensure_default_config(s);
+        fs::path dir = s->user_process_dir();
+        fs::create_directories(dir);
         fs::path path = dir / (safe + ".json");
         DynamicPrintConfig scoped;
         scoped.apply_only(s->config, Preset::print_options(), true);
@@ -5790,6 +5958,7 @@ int orca_session_save_user_process(orca_session_t *s, const char *name)
         s->refresh_name_caches();
         s->selected_process_cache = safe;
         s->active_process_from_user = true;
+        s->detached_preset[0] = false;
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("save_user_process: ") + ex.what());
@@ -5804,14 +5973,15 @@ int orca_session_user_process_count(orca_session_t *s)
 {
     if (!s)
         return 0;
-    return (int)s->user_process_names.size();
+    return int((s->catalog_owner && s->preset_bundle ? s->scoped_user_process_names : s->user_process_names).size());
 }
 
 const char *orca_session_user_process_name(orca_session_t *s, int index)
 {
-    if (!s || index < 0 || index >= (int)s->user_process_names.size())
+    if (!s || index < 0)
         return nullptr;
-    return s->user_process_names[(size_t)index].c_str();
+    const auto &names = s->catalog_owner && s->preset_bundle ? s->scoped_user_process_names : s->user_process_names;
+    return size_t(index) < names.size() ? names[size_t(index)].c_str() : nullptr;
 }
 
 int orca_session_save_user_filament(orca_session_t *s, const char *name)
@@ -5820,14 +5990,18 @@ int orca_session_save_user_filament(orca_session_t *s, const char *name)
         return -1;
     s->clear_error();
     try {
-        ensure_default_config(s);
-        fs::path dir = s->user_filament_dir();
-        fs::create_directories(dir);
         std::string safe = orca_session::sanitize_preset_name(name);
         if (safe.empty()) {
             s->set_error("invalid filament name");
             return -2;
         }
+        if (s->preset_bundle && !s->allows_catalog_name(s->preset_bundle->filaments, safe)) {
+            s->set_error("This preset name is unavailable in this account.");
+            return -2;
+        }
+        ensure_default_config(s);
+        fs::path dir = s->user_filament_dir();
+        fs::create_directories(dir);
         fs::path path = dir / (safe + ".json");
         DynamicPrintConfig scoped;
         scoped.apply_only(s->config, Preset::filament_options(), true);
@@ -5837,6 +6011,7 @@ int orca_session_save_user_filament(orca_session_t *s, const char *name)
         s->refresh_name_caches();
         s->selected_filament_cache = safe;
         s->active_filament_from_user = true;
+        s->detached_preset[1] = false;
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("save_user_filament: ") + ex.what());
@@ -5851,14 +6026,15 @@ int orca_session_user_filament_count(orca_session_t *s)
 {
     if (!s)
         return 0;
-    return (int)s->user_filament_names.size();
+    return int((s->catalog_owner && s->preset_bundle ? s->scoped_user_filament_names : s->user_filament_names).size());
 }
 
 const char *orca_session_user_filament_name(orca_session_t *s, int index)
 {
-    if (!s || index < 0 || index >= (int)s->user_filament_names.size())
+    if (!s || index < 0)
         return nullptr;
-    return s->user_filament_names[(size_t)index].c_str();
+    const auto &names = s->catalog_owner && s->preset_bundle ? s->scoped_user_filament_names : s->user_filament_names;
+    return size_t(index) < names.size() ? names[size_t(index)].c_str() : nullptr;
 }
 
 int orca_session_export_config(orca_session_t *s, const char *path)
@@ -5928,6 +6104,11 @@ int orca_session_import_user_preset(orca_session_t *s, const char *path, int kin
         std::string safe = orca_session::sanitize_preset_name(stem.c_str());
         if (safe.empty())
             safe = kind == 0 ? "Imported Process" : "Imported Filament";
+        if (s->preset_bundle && !s->allows_catalog_name(
+            kind == 0 ? static_cast<const PresetCollection &>(s->preset_bundle->prints) : s->preset_bundle->filaments, safe)) {
+            s->set_error("This preset name is unavailable in this account.");
+            return -2;
+        }
         fs::path dest_dir = kind == 0 ? s->user_process_dir() : s->user_filament_dir();
         fs::create_directories(dest_dir);
         fs::path dest = dest_dir / (safe + ".json");
@@ -5943,6 +6124,7 @@ int orca_session_import_user_preset(orca_session_t *s, const char *path, int kin
         }
         s->has_config = true;
         s->config.save_to_json(dest.string(), safe, "User", SoftFever_VERSION);
+        s->detached_preset[size_t(kind)] = false;
         if (kind == 0) {
             s->scan_user_process_presets();
             s->refresh_name_caches();
@@ -5965,6 +6147,113 @@ int orca_session_import_user_preset(orca_session_t *s, const char *path, int kin
     }
 }
 
+// The desktop importer checks name conflicts in memory. A different spelling
+// can reach the same file on a case-insensitive or Unicode-normalizing volume.
+static void check_catalog_import_destinations(const orca_session &session, const std::string &path)
+{
+    if (!session.catalog_owner)
+        return;
+    auto &bundle = *session.preset_bundle;
+    const PresetCollection *collections[] = {&bundle.printers, &bundle.prints, &bundle.filaments};
+    const char *keys[] = {"printer_settings_id", "print_settings_id", "filament_settings_id"};
+    const char *folders[] = {PRESET_PRINTER_NAME, PRESET_PRINT_NAME, PRESET_FILAMENT_NAME};
+    std::array<std::vector<fs::path>, 3> protected_files;
+    for (size_t i = 0; i < protected_files.size(); ++i)
+        for (const Preset &preset : *collections[i])
+            if (!session.allows_catalog_preset(*collections[i], &preset) &&
+                !preset.file.empty() && fs::exists(preset.file))
+                protected_files[i].emplace_back(preset.file);
+    if (std::all_of(protected_files.begin(), protected_files.end(), [](const auto &files) { return files.empty(); }))
+        return;
+
+    auto check_record = [&](const nlohmann::json &record, const fs::path &bundle_dir = {}) {
+        if (!record.is_object())
+            return;
+        const auto name = record.find("name");
+        if (name == record.end() || !name->is_string())
+            return;
+        const auto &value = name->get_ref<const std::string &>();
+        for (size_t i = 0; i < protected_files.size(); ++i) {
+            if (!record.contains(keys[i]))
+                continue;
+            const auto inherits = record.find("inherits");
+            if (inherits != record.end() && inherits->is_string()) {
+                const auto &base = inherits->get_ref<const std::string &>();
+                if (!base.empty() && !session.allows_catalog_preset(*collections[i], collections[i]->find_preset2(base, true)))
+                    throw std::runtime_error("The inherited preset is unavailable in this account.");
+            }
+            const fs::path root = collections[i]->path_from_name(value, false);
+            const fs::path detached = collections[i]->path_from_name(value, true);
+            auto is_protected = [&](const fs::path &target) {
+                return fs::exists(target) && std::any_of(protected_files[i].begin(), protected_files[i].end(),
+                    [&](const fs::path &existing) { return fs::equivalent(target, existing); });
+            };
+            // Check both locations when the inherited base is unresolved.
+            if (bundle_dir.empty() ? is_protected(root) || is_protected(detached) :
+                is_protected(bundle_dir / folders[i] / root.filename()))
+                throw std::runtime_error("This preset name is used by another account.");
+            return;
+        }
+    };
+
+    if (is_json_file(path)) {
+        std::ifstream input(path, std::ios::binary);
+        check_record(nlohmann::json::parse(input, nullptr, false));
+        return;
+    }
+    if (!boost::iends_with(path, ".zip") && !boost::iends_with(path, ".orca_printer") &&
+        !boost::iends_with(path, ".orca_filament") && !boost::iends_with(path, ".orca_bundle"))
+        return;
+
+    struct ZipReader {
+        mz_zip_archive archive{};
+        bool open{false};
+        ~ZipReader() { if (open) close_zip_reader(&archive); }
+    } zip;
+    zip.open = open_zip_reader(&zip.archive, path);
+    if (!zip.open)
+        throw std::runtime_error("Could not read the preset archive.");
+
+    // Read ZIP members incrementally so bed assets are not copied into memory.
+    struct ZipEntryStream : std::streambuf {
+        std::unique_ptr<mz_zip_reader_extract_iter_state, decltype(&mz_zip_reader_extract_iter_free)> reader;
+        std::array<char, 4096> buffer{};
+        ZipEntryStream(mz_zip_archive &archive, mz_uint index)
+            : reader(mz_zip_reader_extract_iter_new(&archive, index, 0), mz_zip_reader_extract_iter_free) {}
+        int_type underflow() override {
+            const size_t count = reader ? mz_zip_reader_extract_iter_read(reader.get(), buffer.data(), buffer.size()) : 0;
+            setg(buffer.data(), buffer.data(), buffer.data() + count);
+            return count ? traits_type::to_int_type(buffer.front()) : traits_type::eof();
+        }
+    };
+    auto read_record = [&](mz_uint index) {
+        ZipEntryStream buffer(zip.archive, index);
+        if (!buffer.reader)
+            throw std::runtime_error("Could not read a preset archive entry.");
+        std::istream input(&buffer);
+        return nlohmann::json::parse(input, nullptr, false);
+    };
+    fs::path bundle_dir;
+    const int metadata_index = mz_zip_reader_locate_file(&zip.archive, BUNDLE_STRUCTURE_JSON_NAME, nullptr,
+                                                        MZ_ZIP_FLAG_CASE_SENSITIVE | MZ_ZIP_FLAG_IGNORE_PATH);
+    if (metadata_index >= 0) {
+        const auto metadata = read_record(mz_uint(metadata_index));
+        const auto id = metadata.is_object() ? metadata.find("id") : metadata.end();
+        if (id != metadata.end() && id->is_string() && !id->get_ref<const std::string &>().empty())
+            bundle_dir = fs::path(session.data_dir_path) / PRESET_USER_DIR / DEFAULT_USER_FOLDER_NAME /
+                PRESET_LOCAL_DIR / id->get_ref<const std::string &>();
+    }
+    const mz_uint count = mz_zip_reader_get_num_files(&zip.archive);
+    for (mz_uint i = 0; i < count; ++i)
+        if (int(i) != metadata_index && !mz_zip_reader_is_file_a_directory(&zip.archive, i)) {
+            const auto record = read_record(i);
+            // A malformed manifest can send a preset through the default route.
+            check_record(record);
+            if (!bundle_dir.empty())
+                check_record(record, bundle_dir);
+        }
+}
+
 // Keep document imports in the official preset catalog. Session overlays are
 // intentionally separate: importing a filament must not replace printer settings.
 int orca_session_import_preset_catalog(orca_session_t *s, const char *path)
@@ -5973,6 +6262,7 @@ int orca_session_import_preset_catalog(orca_session_t *s, const char *path)
         return -1;
     s->clear_error();
     try {
+        check_catalog_import_destinations(*s, path);
         // The upstream importer can return early with bundle reads paused.
         struct ResumeReads {
             PresetBundleMetadata &metadata;
@@ -5980,8 +6270,16 @@ int orca_session_import_preset_catalog(orca_session_t *s, const char *path)
         } resume{s->preset_bundle->bundles};
         std::vector<std::string> files{path};
         AppConfig config;
-        s->preset_bundle->import_presets(files, [](const std::string &) { return 3; },
-            ForwardCompatibilitySubstitutionRule::EnableSilent, config);
+        auto &bundle = *s->preset_bundle;
+        bundle.import_presets(files, [&](const std::string &name) {
+            if (!s->catalog_owner)
+                return 3;
+            // The desktop callback only provides the canonical name. Keep
+            // checking every conflict instead of enabling "overwrite all".
+            return s->allows_catalog_name(bundle.prints, name) &&
+                   s->allows_catalog_name(bundle.filaments, name) &&
+                   s->allows_catalog_name(bundle.printers, name) ? 1 : 0;
+        }, ForwardCompatibilitySubstitutionRule::EnableSilent, config);
         s->preset_bundle->update_compatible(PresetSelectCompatibleType::Never);
         s->refresh_name_caches();
         if (files.empty()) {
@@ -6092,6 +6390,10 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
     if (!s || !path || !user_id || !*user_id || !s->preset_bundle || !s->presets_loaded)
         return -1;
     s->clear_error();
+    if (s->catalog_owner && *s->catalog_owner != user_id) {
+        s->set_error("This preset import is for a different account.");
+        return -1;
+    }
     try {
         std::ifstream input(path);
         nlohmann::json payload;
@@ -6125,8 +6427,13 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
             if (!collection || name.empty() || name.find_first_of("/\\") != std::string::npos || name == "." || name == "..")
                 throw std::runtime_error("Invalid cloud preset name or type");
             const std::string inherits = content.value("inherits", std::string());
-            if (!inherits.empty() && !collection->find_preset2(inherits, true))
-                return false;
+            if (!inherits.empty()) {
+                const Preset *parent = collection->find_preset2(inherits, true);
+                if (!parent)
+                    return false;
+                if (!s->allows_catalog_preset(*collection, parent))
+                    throw std::runtime_error("The inherited preset is unavailable in this account.");
+            }
             const Preset *existing = collection->find_preset(name, false, true);
             const bool adopts_local = record.value("adopt_local", false);
             const bool adopting = existing && adopts_local && existing->is_user() && existing->user_id.empty();
@@ -6141,6 +6448,9 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
             if (existing && (!existing->is_user() || existing->name != name ||
                              (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
                 throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
+            if (s->catalog_owner && !existing &&
+                (fs::exists(collection->path_from_name(name, false)) || fs::exists(collection->path_from_name(name, true))))
+                throw std::runtime_error("This preset name is unavailable in this account.");
             std::map<std::string, std::string> values;
             for (auto item = content.begin(); item != content.end(); ++item) {
                 if (!is_printer_connection_option(item.key()))
@@ -6212,7 +6522,8 @@ static nlohmann::json user_profiles_for_export(orca_session_t *s)
     nlohmann::json records = nlohmann::json::array();
     auto add_collection = [&](PresetCollection &collection, const char *type) {
         for (const Preset &preset : collection) {
-            if (!preset.is_user() || preset.is_default || preset.is_system || preset.is_project_embedded)
+            if (!preset.is_user() || preset.is_default || preset.is_system || preset.is_project_embedded ||
+                !s->allows_catalog_preset(collection, &preset))
                 continue;
             std::ostringstream encoded;
             preset.config.save_to_json(encoded, get_preset_bare_name(preset.name), "User", preset.version.to_string());
@@ -6235,6 +6546,8 @@ static nlohmann::json user_profiles_for_export(orca_session_t *s)
         if (!fs::is_directory(directory)) return;
         for (fs::directory_iterator it(directory), end; it != end; ++it) {
             if (!fs::is_regular_file(it->path()) || it->path().extension() != ".json") continue;
+            const std::string name = it->path().stem().string();
+            if (!s->allows_catalog_name(collection, name)) continue;
             DynamicPrintConfig config;
             ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
             std::map<std::string, std::string> values;
@@ -6243,7 +6556,6 @@ static nlohmann::json user_profiles_for_export(orca_session_t *s)
                 throw std::runtime_error("Could not export local preset: " + it->path().stem().string());
             Preset::remove_invalid_keys(config, collection.default_preset_for(config).config);
             config.set_key_value("inherits", new ConfigOptionString(""));
-            const std::string name = it->path().stem().string();
             std::ostringstream encoded;
             config.save_to_json(encoded, name, "User", SoftFever_VERSION);
             auto content = nlohmann::json::parse(encoded.str());
@@ -6747,6 +7059,8 @@ int orca_session_preset_origin(orca_session_t *s, int scope, const char *name)
     if (!s || !s->preset_bundle || !name || scope < 0 || scope > 2) return -1;
     const PresetCollection &collection = scope == 2 ? s->preset_bundle->printers :
         scope == 1 ? s->preset_bundle->filaments : s->preset_bundle->prints;
+    if (!s->allows_catalog_name(collection, name))
+        return -1;
     const Preset *preset = collection.find_preset(name);
     if (preset && preset->is_user() && !preset->is_system && !preset->is_default)
         return preset->user_id.empty() ? 1 : 2;
@@ -6919,9 +7233,9 @@ int orca_session_printer_cover_path(orca_session_t *s, char *buf, size_t buf_len
     buf[0] = '\0';
     try {
         const Preset &pr = s->preset_bundle->printers.get_selected_preset();
-        std::string model = pr.config.opt_string("printer_model");
+        std::string model = (s->detached_preset[2] ? s->config : pr.config).opt_string("printer_model");
         std::string vendor;
-        if (pr.vendor)
+        if (!s->detached_preset[2] && pr.vendor)
             vendor = pr.vendor->id.empty() ? pr.vendor->name : pr.vendor->id;
         if (model.empty())
             return -2;
@@ -6930,7 +7244,7 @@ int orca_session_printer_cover_path(orca_session_t *s, char *buf, size_t buf_len
         if (!vendor.empty() && s->resolve_profile_image(vendor, model, "_cover.png", s->cover_path_cache))
             return copy_path_to_buf(s, s->cover_path_cache, buf, buf_len);
         // Vendor folder may use name instead of id
-        if (pr.vendor && !pr.vendor->name.empty() && pr.vendor->name != vendor) {
+        if (!s->detached_preset[2] && pr.vendor && !pr.vendor->name.empty() && pr.vendor->name != vendor) {
             if (s->resolve_profile_image(pr.vendor->name, model, "_cover.png", s->cover_path_cache))
                 return copy_path_to_buf(s, s->cover_path_cache, buf, buf_len);
         }
@@ -6953,7 +7267,7 @@ int orca_session_printer_bed_texture_path(orca_session_t *s, char *buf, size_t b
     buf[0] = '\0';
     try {
         const Preset &pr = s->preset_bundle->printers.get_selected_preset();
-        std::string model = pr.config.opt_string("printer_model");
+        std::string model = (s->detached_preset[2] ? s->config : pr.config).opt_string("printer_model");
         if (model.empty())
             return -2;
         std::string tex = s->preset_bundle->get_texture_for_printer_model(model);
@@ -7113,7 +7427,8 @@ static void resolve_vfa_tower(const orca_session_t &session, const DynamicPrintC
     double smallest = std::numeric_limits<double>::infinity();
     double chosen = 0.0;
     for (const Preset &preset : session.preset_bundle->prints.get_presets()) {
-        if (!preset.is_compatible || preset.is_default)
+        if (!preset.is_compatible || preset.is_default ||
+            !session.allows_catalog_preset(session.preset_bundle->prints, &preset))
             continue;
         const auto *option = preset.config.option<ConfigOptionFloat>("layer_height");
         if (!option || option->value <= 0.0 || !std::isfinite(option->value))

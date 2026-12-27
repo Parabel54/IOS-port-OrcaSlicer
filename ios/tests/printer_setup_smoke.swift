@@ -53,6 +53,23 @@ struct PrinterSetupSmoke {
         defaults.set("Cloud Printer", forKey: "orca.lastPrinter")
         defaults.set("Existing Process", forKey: "orca.lastProcess")
         defaults.set("Existing Material", forKey: "orca.lastFilament")
+        try expect(!PresetSelection.prefersPersonal(origins: ["System": 0]) &&
+                   PresetSelection.prefersPersonal(origins: ["System": 0, "Local": 1]) &&
+                   PresetSelection.prefersPersonal(origins: ["System": 0, "Synced": 2]),
+                   "A system selection must not hide local or synced presets")
+        let legacy = PresetSelection(printer: "Cloud Printer", process: "Existing Process", filament: "Existing Material")
+        try expect(PresetSelection.read(owner: "one", from: defaults) == legacy, "One-time legacy selection lookup")
+        let local = PresetSelection(printer: "AD5X", process: "Fine", filament: "PLA")
+        local.write(owner: "", to: defaults)
+        let account = PresetSelection(printer: "5M", process: "Draft", filament: "PETG")
+        account.write(owner: "one", to: defaults)
+        let other = PresetSelection(printer: "AD5X", process: "0.16", filament: "ABS")
+        other.write(owner: "two", to: defaults)
+        let reopened = UserDefaults(suiteName: suite)!
+        try expect(PresetSelection.read(owner: "", from: reopened) == local &&
+                   PresetSelection.read(owner: "one", from: reopened) == account &&
+                   PresetSelection.read(owner: "two", from: reopened) == other,
+                   "Signed-out and signed-in selections must survive reopening independently")
         try expect(InstalledPrinterVariants.read(from: defaults) == nil, "Vendor preferences must not implicitly install variants")
         InstalledPrinterVariants.write(selected, to: defaults)
         try expect(InstalledPrinterVariants.read(from: defaults) == selected, "Saved variant failed to round-trip")
