@@ -453,6 +453,7 @@ final class OrcaEngine: ObservableObject {
             ("calibration", { _ = self.setCalib(mode: 6, start: 200, end: 220, step: 5) }),
             ("painting", { _ = self.paintFill(kind: .support, state: 1) }),
             ("plate", { _ = await self.addPlate() }),
+            ("duplicate plate", { _ = await self.duplicateCurrentPlate() }),
             ("snapshot", { self.pushUndoSnapshot(label: "blocked-test-edit") }),
             ("undo", { self.undo() }),
             ("redo", { self.redo() })
@@ -3191,27 +3192,40 @@ final class OrcaEngine: ObservableObject {
 
     /// Use a fresh path for each write. Reusing numbered files after deleting
     /// a middle plate used to overwrite the next plate when another was added.
+    private enum PlateChange { case select, add, duplicate, remove }
+
     @MainActor
-    private func changePlate(to index: Int, adding: Bool = false, removing: Bool = false) async -> Bool {
+    private func changePlate(to index: Int, action: PlateChange = .select) async -> Bool {
+        let adding = action == .add || action == .duplicate
+        let removing = action == .remove
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let session, plates.indices.contains(currentPlateIndex),
               adding ? index == plates.count : plates.indices.contains(index) else { return false }
         let old = currentPlateIndex
         if index == old { return !removing }
-        let target = adding ? PlateSlot() : plates[index]
+        let target: PlateSlot
+        switch action {
+        case .add: target = PlateSlot()
+        case .duplicate:
+            target = PlateSlot(calibration: calibration, name: modelName, selection: selectedObjectIndex)
+        case .select, .remove: target = plates[index]
+        }
         let dest = platesDir.appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(hasModel ? "3mf" : "json")
         let model = hasModel
         let bits = UInt(bitPattern: session)
         let restore = target.snapshot
         sessionBusy = true
-        sessionBusyMessage = adding ? "Adding plate…" : "Switching plates…"
+        sessionBusyMessage = action == .duplicate ? "Duplicating plate…" : (adding ? "Adding plate…" : "Switching plates…")
         let error = await Task.detached(priority: .userInitiated) { () -> String? in
             guard let s = OpaquePointer(bitPattern: bits) else { return "No session" }
             if !removing {
                 let rc = dest.path.withCString { model ? orca_session_snapshot(s, $0) : orca_session_export_config(s, $0) }
                 guard rc == 0 else { return "Could not save the current plate. Check available storage." }
+                // The snapshot now owns the source. Keep the current in-memory session
+                // as the copy so large models need no second import or mesh allocation.
+                if action == .duplicate { return nil }
             }
             if let restore {
                 guard FileManager.default.fileExists(atPath: restore.path) else { return "The plate snapshot is unavailable." }
@@ -3277,7 +3291,13 @@ final class OrcaEngine: ObservableObject {
     @MainActor
     @discardableResult
     func addPlate() async -> Bool {
-        await changePlate(to: plates.count, adding: true)
+        await changePlate(to: plates.count, action: .add)
+    }
+
+    @MainActor
+    @discardableResult
+    func duplicateCurrentPlate() async -> Bool {
+        await changePlate(to: plates.count, action: .duplicate)
     }
 
     @MainActor
@@ -3288,7 +3308,7 @@ final class OrcaEngine: ObservableObject {
             return false
         }
         let neighbor = currentPlateIndex + 1 < plates.count ? currentPlateIndex + 1 : currentPlateIndex - 1
-        return await changePlate(to: neighbor, removing: true)
+        return await changePlate(to: neighbor, action: .remove)
     }
 
     // MARK: - wx-parity: undo stack (3MF snapshots) + per-object settings
@@ -3602,6 +3622,12 @@ final class OrcaEngine: ObservableObject {
         // snapshots and Undo stacks cannot collide even after renumbering.
         guard await addPlate(), !hasModel, !canUndo, addPrimitive(kind: 0, x: 5, y: 5, z: 5),
               setCalib(mode: 6, start: 200, end: 220, step: 5),
+              await duplicateCurrentPlate(), currentPlateIndex == 2, calibMode == 6, !canUndo,
+              objectCount == 1, abs(modelVolumeMm3 - 125) < 0.5,
+              addPrimitive(kind: 0, x: 3, y: 3, z: 3), objectCount == 2, canUndo,
+              await selectPlate(1), objectCount == 1, canUndo, calibMode == 6,
+              await selectPlate(2), objectCount == 2, canUndo,
+              await removeCurrentPlate(), currentPlateIndex == 1, objectCount == 1, calibMode == 6,
               await addPlate(), calibMode == 0, !hasModel, !canUndo, addPrimitive(kind: 0, x: 8, y: 8, z: 8),
               await selectPlate(1), calibMode == 6, canUndo, abs(modelVolumeMm3 - 125) < 0.5,
               await removeCurrentPlate(), calibMode == 0, currentPlateIndex == 1, abs(modelVolumeMm3 - 512) < 0.5,
@@ -3616,7 +3642,7 @@ final class OrcaEngine: ObservableObject {
               objectInstanceCounts == [originalCopies] else {
             return "FAIL: plate switch lost the original or crossed Undo histories"
         }
-        return "PASS: distinct plate histories and slots, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        return "PASS: distinct plate histories and slots, Duplicate plate, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif

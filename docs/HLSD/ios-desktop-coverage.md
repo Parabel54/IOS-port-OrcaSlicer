@@ -11,7 +11,7 @@ Desktop registers these actions in `GLCanvas3D::_init_main_toolbar`. The iOS act
 | Desktop ID | iOS entry point and limits |
 | --- | --- |
 | `add` | `fileProjectMenu` opens or adds documents. `modelLibrary` adds primitives, handy models, and 3D text. `NativeDocumentPicker` and `DocumentInbox` handle Files providers. CAD import produces model geometry for slicing. |
-| `addplate` | `plateTabsRow` calls `OrcaEngine.addPlate`, `selectPlate`, and `removeCurrentPlate`. The active plate uses a native snapshot. The desktop thumbnail strip, simultaneous plate canvas, all-plates stats item and batch controls are separate workflows. |
+| `addplate` | `plateTabsRow` calls `OrcaEngine.addPlate`, `selectPlate`, `duplicateCurrentPlate` and `removeCurrentPlate`. Duplicate plate appends a copy including settings and calibration, preserving the original Undo history separately. The desktop thumbnail strip, simultaneous plate canvas, all-plates stats item and batch controls are separate workflows. |
 | `orient` | `plateToolsRow` → Orient → `OrcaEngine.autoOrient` → `orca_session_orient_object`. The iOS command targets selected or current-plate objects. Desktop exposes additional scope and keyboard behavior. |
 | `arrange` | `plateToolsRow` → Arrange → `OrcaEngine.arrange` → `orca_session_arrange_plate`. The active plate supports automatic or manual spacing, rotation and Y alignment. Cross-plate redistribution and calibration-region options remain open. |
 | `more` | `copiesMenu` and `MeshToolsPanel` add native object instances or set a total count through `OrcaEngine.editMesh(.copies)`. Copies retain one shared object and its configuration. Desktop per-instance tree and selection affordances are missing. |

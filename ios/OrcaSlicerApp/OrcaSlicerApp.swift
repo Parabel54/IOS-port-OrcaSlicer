@@ -3102,6 +3102,14 @@ struct OrcaRootView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add plate")
+                Button {
+                    performPlateChange { await engine.duplicateCurrentPlate() }
+                } label: {
+                    Label("Duplicate plate", systemImage: "plus.square.on.square")
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("duplicate-plate")
                 if engine.plateCount > 1 {
                     Button("Slice all") {
                         showPlateInspector = false
