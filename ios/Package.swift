@@ -14,7 +14,7 @@ let package = Package(
             name: "OrcaSlicerAppCore",
             path: "OrcaSlicerApp",
             exclude: ["Info.plist", "Bridging-Header.h", "OrcaSlicerApp.swift"],
-            sources: ["OrcaEngine.swift"]
+            sources: ["OrcaEngine.swift", "GCodePreviewData.swift"]
         ),
     ]
 )

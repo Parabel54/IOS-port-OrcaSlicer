@@ -1,0 +1,74 @@
+import Foundation
+
+@main
+struct PreviewSourceSmoke {
+    static func main() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        // Supply the original simulator cube for an exact desktop comparison.
+        // The deterministic excerpt preserves its line IDs on a clean host.
+        let reference: URL
+        if let path = CommandLine.arguments.dropFirst().first {
+            reference = URL(fileURLWithPath: path)
+        } else {
+            let excerpt = String(repeating: ";\n", count: 9837) + "G1 X.773 Y1.497 E.0305\nG1 X2\nG1 X3\nG1 X4\n"
+            try Data(excerpt.utf8).write(to: temp, options: .atomic)
+            reference = temp
+        }
+        let cube = GCodePreviewSource(url: reference)!
+        let selected = cube.lines(around: 9838)
+        precondition(selected.map(\.id) == Array(9835...9841))
+        precondition(selected.first { $0.id == 9838 }?.text == "G1 X.773 Y1.497 E.0305")
+        let moveIDs: [UInt32] = [9835, 9838, 9840]
+        let job = GCodePreviewJobSource(file: cube, moveLineIDs: moveIDs, lastExtrusionByZ: [20: 9838])
+        precondition(job.lineID(at: nil, upperZ: 20) == 9838)
+        precondition(job.lineID(at: 0.5, upperZ: 20) == 9838)
+        precondition(job.lineID(at: 2, upperZ: 20) == 9840)
+        precondition(job.lineID(at: -1, upperZ: 20) == nil)
+        precondition(job.lineID(at: .infinity, upperZ: 20) == nil)
+        print("PASS: desktop cube cursor resolves line 9838 and adjacent G-code")
+        let expected = (1...520).map { "G1 X\($0) ; rôle" }
+        let mixed = expected.enumerated().reduce(into: "") { source, item in
+            source += item.element
+            if item.offset + 1 < expected.count { source += ["\r\n", "\n", "\r"][item.offset % 3] }
+        }
+        try Data(mixed.utf8).write(to: temp, options: .atomic)
+        let read = GCodePreviewSource(url: temp)!
+        precondition(read.lineCount == expected.count)
+        for lineID in [1, 128, 129, 255, 260, 519, 520] {
+            let context = read.lines(around: UInt32(lineID))
+            precondition(context.count == 7)
+            for line in context { precondition(expected[line.id - 1] == line.text) }
+        }
+        precondition(read.lines(around: 0).isEmpty)
+        precondition(read.lines(around: 521).isEmpty)
+        try Data(("G1 ;" + String(repeating: "x", count: 10000) + "\n").utf8).write(to: temp, options: .atomic)
+        let longRow = GCodePreviewSource(url: temp)!
+        precondition(longRow.lineCount == 1 && longRow.lines(around: 1).first!.text.count == 513)
+        print("PASS: LF, CRLF, CR, nonterminated last line, checkpoints, Unicode and long comments")
+        let largeRow = String(repeating: "G1 X10.0 Y20.0 E0.18 F1200 ; comment\n", count: 10_000)
+        let largeData = Data(largeRow.utf8)
+        try largeData.write(to: temp, options: .atomic)
+        let handle = try FileHandle(forWritingTo: temp)
+        try handle.seekToEnd()
+        for _ in 1..<200 { try handle.write(contentsOf: largeData) }
+        try handle.close()
+        let large = GCodePreviewSource(url: temp)!
+        precondition(large.lineCount == 2_000_000)
+        precondition(large.lines(around: 1_999_999).last?.id == 2_000_000)
+        print("PASS: source index maps 2,000,000 lines")
+        let metrics = """
+        {"total_seconds":1619.9,"prepare_seconds":1.1,"total_filament":{"meters":1.21532,"grams":0},"model_filament":{"meters":1.21532,"grams":0},"cost":0,"roles":[{"name":"Inner wall","seconds":308.4,"filament":{"meters":0.246,"grams":0}}],"moves":[{"id":8,"seconds":80.5,"distance_mm":3370.1,"count":746}],"filaments":[{"id":0,"model":{"meters":1.21532,"grams":0},"support":{"meters":0,"grams":0},"flushed":{"meters":0,"grams":0},"tower":{"meters":0,"grams":0},"total":{"meters":1.21532,"grams":0}}],"filament_changes":1,"tool_changes":0}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let stats = try decoder.decode(GCodePreviewStatistics.self, from: Data(metrics.utf8))
+        precondition(GCodePreviewStatistics.duration(stats.totalSeconds) == "26m59s")
+        precondition(GCodePreviewStatistics.duration(stats.prepareSeconds) == "1s")
+        precondition(GCodePreviewStatistics.duration(stats.totalSeconds - stats.prepareSeconds) == "26m58s")
+        precondition(stats.roles.first?.filament.meters == 0.246 && stats.percent(308.4) == String.localizedStringWithFormat("%.1f", 19.0))
+        precondition(stats.moves.first?.count == 746 && stats.moves.first?.distanceMm == 3370.1)
+        precondition(stats.totalFilament.meters == 1.21532 && stats.totalFilament.grams == 0)
+        print("PASS: desktop-reference estimates decode and format without invented material mass")
+    }
+}

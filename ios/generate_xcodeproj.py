@@ -45,7 +45,7 @@ def uid(key):
 
 IDs = {k: uid(k) for k in [
     "project", "target", "sources", "resources", "frameworks", "product",
-    "swift_app", "swift_engine", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
+    "swift_app", "swift_engine", "swift_preview_data", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
     "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
     "config_list_proj", "config_list_tgt",
     "debug_proj", "release_proj", "debug_tgt", "release_tgt",
@@ -247,6 +247,7 @@ pbx = f'''// !$*UTF8*$!
 /* Begin PBXBuildFile section */
 		{IDs["swift_app"]} /* OrcaSlicerApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000001 /* OrcaSlicerApp.swift */; }};
 		{IDs["swift_engine"]} /* OrcaEngine.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000002 /* OrcaEngine.swift */; }};
+		{IDs["swift_preview_data"]} /* GCodePreviewData.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000003A /* GCodePreviewData.swift */; }};
 		{IDs["swift_plate"]} /* PlateSceneView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000008 /* PlateSceneView.swift */; }};
 		{IDs["swift_process"]} /* ProcessOptions.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000000C /* ProcessOptions.swift */; }};
 		{IDs["swift_postprocessing"]} /* NativePostProcessing.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000001A /* NativePostProcessing.swift */; }};
@@ -274,6 +275,7 @@ pbx = f'''// !$*UTF8*$!
 /* Begin PBXFileReference section */
 		A10000000000000000000001 /* OrcaSlicerApp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaSlicerApp.swift; sourceTree = "<group>"; }};
 		A10000000000000000000002 /* OrcaEngine.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaEngine.swift; sourceTree = "<group>"; }};
+		A1000000000000000000003A /* GCodePreviewData.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GCodePreviewData.swift; sourceTree = "<group>"; }};
 		A10000000000000000000003 /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }};
 		A10000000000000000000004 /* Bridging-Header.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; }};
 		A10000000000000000000006 /* OrcaSlicerLogo.png */ = {{isa = PBXFileReference; lastKnownFileType = image.png; path = OrcaSlicerLogo.png; sourceTree = "<group>"; }};
@@ -315,6 +317,7 @@ pbx = f'''// !$*UTF8*$!
 			children = (
 				A10000000000000000000001 /* OrcaSlicerApp.swift */,
 				A10000000000000000000002 /* OrcaEngine.swift */,
+				A1000000000000000000003A /* GCodePreviewData.swift */,
 				A10000000000000000000008 /* PlateSceneView.swift */,
 				A1000000000000000000000C /* ProcessOptions.swift */,
 				A1000000000000000000001A /* NativePostProcessing.swift */,
@@ -432,6 +435,7 @@ pbx = f'''// !$*UTF8*$!
 			files = (
 				{IDs["swift_app"]} /* OrcaSlicerApp.swift in Sources */,
 				{IDs["swift_engine"]} /* OrcaEngine.swift in Sources */,
+				{IDs["swift_preview_data"]} /* GCodePreviewData.swift in Sources */,
 				{IDs["swift_plate"]} /* PlateSceneView.swift in Sources */,
 				{IDs["swift_process"]} /* ProcessOptions.swift in Sources */,
 				{IDs["swift_postprocessing"]} /* NativePostProcessing.swift in Sources */,

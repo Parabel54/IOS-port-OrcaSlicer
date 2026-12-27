@@ -8,6 +8,7 @@
 /* Begin PBXBuildFile section */
 		C0FCE0BBD9255147A7418448 /* OrcaSlicerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* OrcaSlicerApp.swift */; };
 		C614496105455D56BCAB2958 /* OrcaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* OrcaEngine.swift */; };
+		1D3B9FA211BC580193D24363 /* GCodePreviewData.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003A /* GCodePreviewData.swift */; };
 		6E422DAB00D055799ADFD6F0 /* PlateSceneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* PlateSceneView.swift */; };
 		2210C3F04C685B07AF251E09 /* ProcessOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000C /* ProcessOptions.swift */; };
 		403EFC569BBC5DAC8FFA488E /* NativePostProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001A /* NativePostProcessing.swift */; };
@@ -42,6 +43,7 @@
 /* Begin PBXFileReference section */
 		A10000000000000000000001 /* OrcaSlicerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaSlicerApp.swift; sourceTree = "<group>"; };
 		A10000000000000000000002 /* OrcaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaEngine.swift; sourceTree = "<group>"; };
+		A1000000000000000000003A /* GCodePreviewData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GCodePreviewData.swift; sourceTree = "<group>"; };
 		A10000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000004 /* Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; };
 		A10000000000000000000006 /* OrcaSlicerLogo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = OrcaSlicerLogo.png; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 			children = (
 				A10000000000000000000001 /* OrcaSlicerApp.swift */,
 				A10000000000000000000002 /* OrcaEngine.swift */,
+				A1000000000000000000003A /* GCodePreviewData.swift */,
 				A10000000000000000000008 /* PlateSceneView.swift */,
 				A1000000000000000000000C /* ProcessOptions.swift */,
 				2DF800010BC6557EB8CE905A /* licenses */,
@@ -238,6 +241,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 			files = (
 				C0FCE0BBD9255147A7418448 /* OrcaSlicerApp.swift in Sources */,
 				C614496105455D56BCAB2958 /* OrcaEngine.swift in Sources */,
+				1D3B9FA211BC580193D24363 /* GCodePreviewData.swift in Sources */,
 				6E422DAB00D055799ADFD6F0 /* PlateSceneView.swift in Sources */,
 				2210C3F04C685B07AF251E09 /* ProcessOptions.swift in Sources */,
 				403EFC569BBC5DAC8FFA488E /* NativePostProcessing.swift in Sources */,

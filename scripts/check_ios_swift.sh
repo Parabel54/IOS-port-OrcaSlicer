@@ -14,6 +14,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   -I "$ROOT/src/ios" -import-objc-header "$ROOT/ios/OrcaSlicerApp/Bridging-Header.h" \
   "$ROOT/ios/OrcaSlicerApp/OrcaSlicerApp.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaEngine.swift" \
+  "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
@@ -98,3 +99,8 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NativePostProcessing.swift" \
   "$ROOT/ios/tests/postprocessing_smoke.swift" -o "$TEST_DIR/post-processing"
 "$TEST_DIR/post-processing" "$TEST_DIR/zmod"
+
+xcrun --sdk macosx swiftc -O -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" \
+  "$ROOT/ios/tests/preview_source_smoke.swift" -o "$TEST_DIR/preview-source"
+"$TEST_DIR/preview-source"
