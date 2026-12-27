@@ -53,6 +53,17 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             if completed, let bytes = try? Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent("layered-beads.png")) {
                 receipt["frameSHA256"] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             }
+            if completed {
+                let names = ["prepare-xray.png", "outline-clear.png", "outline-left.png", "outline-right.png", "painted-filaments.png", "cursor-half.png", "cursor-full.png"]
+                var frames: [String: String] = [:]
+                for name in names {
+                    let url = file.deletingLastPathComponent().appendingPathComponent(name)
+                    if let data = try? Data(contentsOf: url) {
+                        frames[name] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    }
+                }
+                receipt["fixtures"] = frames
+            }
             try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: .atomic)
         } catch { NSLog("Cannot write graphics test receipt: %@", error.localizedDescription) }
     }

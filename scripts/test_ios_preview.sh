@@ -12,7 +12,8 @@ TEST_DIR="$ROOT/build_logs/preview-renderer"
 APP="$TEST_DIR/PreviewSmoke.app"
 mkdir -p "$APP"
 # A rerun must never publish a previous run's frame or receipt.
-for result in preview-renderer.json layered-beads.png failure.png; do
+frames=(prepare-xray.png outline-clear.png outline-left.png outline-right.png painted-filaments.png cursor-half.png cursor-full.png)
+for result in preview-renderer.json layered-beads.png failure.png "${frames[@]}"; do
   if [[ -f "$TEST_DIR/$result" ]]; then unlink "$TEST_DIR/$result"; fi
 done
 python3 - "$APP/Info.plist" <<'PYINFO'
@@ -54,7 +55,7 @@ cleanup() {
     --predicate 'process == "PreviewSmoke"' > "$TEST_DIR/app.log" 2>&1 || true
   if [[ "$test_exit" != 0 ]]; then
     if [[ -n "${APP_DATA:-}" ]]; then
-      for file in preview-renderer.json layered-beads.png; do
+      for file in preview-renderer.json layered-beads.png "${frames[@]}"; do
         if [[ -f "$APP_DATA/tmp/$file" ]]; then cp "$APP_DATA/tmp/$file" "$TEST_DIR/" || true; fi
       done
     fi
@@ -94,6 +95,10 @@ while True:
 shutil.copy2(source, Path(sys.argv[2]) / source.name)
 beads = source.with_name('layered-beads.png')
 shutil.copy2(beads, Path(sys.argv[2]) / beads.name)
+for name in ['prepare-xray.png', 'outline-clear.png', 'outline-left.png', 'outline-right.png', 'painted-filaments.png', 'cursor-half.png', 'cursor-full.png']:
+    frame = source.with_name(name)
+    if frame.is_file():
+        shutil.copy2(frame, Path(sys.argv[2]) / name)
 PYRESULT
 ios_test_run 20 python3 "$ROOT/scripts/check_ios_preview_receipt.py" \
   "$TEST_DIR/preview-renderer.json" "$SOURCE_COMMIT"

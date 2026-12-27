@@ -11,6 +11,17 @@ import ObjectiveC
 import Metal
 import UIKit
 
+/// Retain the exact images sampled by the standalone simulator assertions.
+private func recordGraphicsFixture(_ image: CGImage, named name: String) {
+    #if targetEnvironment(simulator)
+    guard ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] != nil,
+          let data = UIImage(cgImage: image).pngData() else { return }
+    do {
+        try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent(name + ".png"), options: .atomic)
+    } catch { NSLog("Cannot write graphics fixture %@: %@", name, error.localizedDescription) }
+    #endif
+}
+
 enum FilamentColor {
     static func uiColor(_ hex: String) -> UIColor {
         let text = String(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#\" ")).prefix(6))
@@ -715,6 +726,7 @@ struct PlateSceneView: UIViewRepresentable {
         guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .none).cgImage else {
             return fail("X-Ray renderer produced no image", #line)
         }
+        recordGraphicsFixture(image, named: "prepare-xray")
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
         return pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
@@ -762,10 +774,11 @@ struct PlateSceneView: UIViewRepresentable {
         renderer.scene = scene
         renderer.pointOfView = camera
         let size = 64
-        func brightPixels() -> (left: Int, right: Int)? {
+        func brightPixels(_ frame: String) -> (left: Int, right: Int)? {
             SCNTransaction.flush()
             let rect = CGRect(x: 0, y: 0, width: size, height: size)
             guard let image = renderer.snapshot(atTime: 0, with: rect.size, antialiasingMode: .none).cgImage else { return nil }
+            recordGraphicsFixture(image, named: frame)
             var pixels = [UInt8](repeating: 0, count: size * size * 4)
             return pixels.withUnsafeMutableBytes { bytes in
                 guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
@@ -790,20 +803,20 @@ struct PlateSceneView: UIViewRepresentable {
         var prefs = PlateSceneView()
         prefs.selectedObjectIndex = 0
         guard viewport.updateSelectionOutline(model, view: prefs) == nil,
-              let baseline = brightPixels(), baseline.left == 0, baseline.right == 0 else { return false }
+              let baseline = brightPixels("outline-clear"), baseline.left == 0, baseline.right == 0 else { return false }
         prefs.showOutline = true
         guard let first = viewport.updateSelectionOutline(model, view: prefs),
               first.parent === model.childNodes[0],
               first.geometry?.elements.first?.primitiveCount == first.parent?.geometry?.elements.first?.primitiveCount,
               viewport.updateSelectionOutline(model, view: prefs) === first else { return false }
         first.geometry?.firstMaterial?.setValue(Float(6) / Float(size), forKey: "orcaOutlineClipWidth")
-        guard let selectedLeft = brightPixels(), selectedLeft.left > 10, selectedLeft.right == 0 else { return false }
+        guard let selectedLeft = brightPixels("outline-left"), selectedLeft.left > 10, selectedLeft.right == 0 else { return false }
 
         prefs.selectedObjectIndex = 1
         guard let second = viewport.updateSelectionOutline(model, view: prefs),
               first.parent == nil, second.parent === model.childNodes[1] else { return false }
         second.geometry?.firstMaterial?.setValue(Float(6) / Float(size), forKey: "orcaOutlineClipWidth")
-        guard let selectedRight = brightPixels(), selectedRight.left == 0, selectedRight.right > 10 else { return false }
+        guard let selectedRight = brightPixels("outline-right"), selectedRight.left == 0, selectedRight.right > 10 else { return false }
 
         prefs.showXRay = true
         guard viewport.updateSelectionOutline(model, view: prefs) == nil, second.parent == nil else { return false }
@@ -1090,6 +1103,7 @@ struct PlateSceneView: UIViewRepresentable {
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene; renderer.pointOfView = camera
         guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: 64, height: 64), antialiasingMode: .none).cgImage else { return false }
+        recordGraphicsFixture(image, named: "painted-filaments")
         var pixels = [UInt8](repeating: 0, count: 64 * 64 * 4)
         return pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: 64, height: 64, bitsPerComponent: 8,
@@ -2721,9 +2735,10 @@ struct GCodePathGeometry {
         scene.rootNode.addChildNode(camera)
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene; renderer.pointOfView = camera
-        func intensity(_ x: Int) -> Int {
+        func intensity(_ x: Int, frame: String? = nil) -> Int {
             SCNTransaction.flush()
             guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: 32, height: 32), antialiasingMode: .none).cgImage else { return -1 }
+            if let frame { recordGraphicsFixture(image, named: frame) }
             var bytes = [UInt8](repeating: 0, count: 32 * 32 * 4)
             return bytes.withUnsafeMutableBytes { buffer in
                 guard let context = CGContext(data: buffer.baseAddress, width: 32, height: 32, bitsPerComponent: 8,
@@ -2738,11 +2753,11 @@ struct GCodePathGeometry {
         NSLog("Progressive GPU before: %ld", before)
         guard (0..<30).contains(before) else { return false }
         updateCursor(on: node, through: -0.5)
-        let left = intensity(8), right = intensity(24)
+        let left = intensity(8, frame: "cursor-half"), right = intensity(24)
         NSLog("Progressive GPU half edge: left %ld right %ld", left, right)
         guard left > 150, (0..<30).contains(right) else { return false }
         updateCursor(on: node, through: nil)
-        guard intensity(24) > 150 else { return false }
+        guard intensity(24, frame: "cursor-full") > 150 else { return false }
         node.removeFromParentNode()
         let two = Segment(points: [SCNVector3(-1,0,0), SCNVector3Zero, SCNVector3(1,0,0)],
             feature: "Outer wall", width: 1, feedrate: 1200, firstMove: 0, lastMove: 1)

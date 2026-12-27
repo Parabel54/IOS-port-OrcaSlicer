@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+EXPECTED_FRAMES = {'outline-right.png', 'prepare-xray.png', 'outline-left.png', 'cursor-full.png', 'outline-clear.png', 'painted-filaments.png', 'cursor-half.png'}
 EXPECTED_TESTS = {"bundled_plugin", "camera", "painted_filaments_gpu", "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry"}
 
 
@@ -27,6 +28,17 @@ def validate_archive(path, source):
     frame = path.with_name("layered-beads.png").read_bytes()
     if not frame.startswith(b"\x89PNG\r\n\x1a\n") or result.get("frameSHA256") != hashlib.sha256(frame).hexdigest():
         raise ValueError("Layered bead PNG is missing or does not match the simulator receipt")
+    fixtures = result.get('fixtures')
+    if not isinstance(fixtures, dict) or set(fixtures) != EXPECTED_FRAMES:
+        raise ValueError("Missing simulator fixture images")
+    for name in sorted(EXPECTED_FRAMES):
+        image = path.with_name(name).read_bytes()
+        if not image.startswith(b"\x89PNG\r\n\x1a\n") or fixtures[name] != hashlib.sha256(image).hexdigest():
+            raise ValueError(f"Wrong image for {name}")
+    for pair in [('cursor-half.png', 'cursor-full.png'), ('outline-clear.png', 'outline-left.png'),
+                 ('outline-clear.png', 'outline-right.png'), ('outline-left.png', 'outline-right.png')]:
+        if fixtures[pair[0]] == fixtures[pair[1]]:
+            raise ValueError(f"Unchanged image for {pair}")
     return tests
 
 

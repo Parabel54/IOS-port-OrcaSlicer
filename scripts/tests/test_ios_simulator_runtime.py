@@ -81,7 +81,13 @@ class RendererReceiptTests(unittest.TestCase):
             receipt = Path(directory) / 'preview-renderer.json'
             frame = receipt.with_name('layered-beads.png')
             payload = b'\x89PNG\r\n\x1a\n' + b'frame digest test'
-            receipt.write_text(json.dumps(dict(self.receipt(), frameSHA256=hashlib.sha256(payload).hexdigest())))
+            fixtures = {}
+            for name in self.module.EXPECTED_FRAMES:
+                image = payload + name.encode()
+                receipt.with_name(name).write_bytes(image)
+                fixtures[name] = hashlib.sha256(image).hexdigest()
+            data = dict(self.receipt(), frameSHA256=hashlib.sha256(payload).hexdigest(), fixtures=fixtures)
+            receipt.write_text(json.dumps(data))
             with self.assertRaises(FileNotFoundError):
                 self.module.validate_archive(receipt, 'current-checkout')
             frame.write_bytes(payload + b'changed')
@@ -89,6 +95,16 @@ class RendererReceiptTests(unittest.TestCase):
                 self.module.validate_archive(receipt, 'current-checkout')
             frame.write_bytes(payload)
             self.assertEqual(set(self.module.validate_archive(receipt, 'current-checkout')), self.module.EXPECTED_TESTS)
+
+            half = receipt.with_name('cursor-half.png')
+            full = receipt.with_name('cursor-full.png')
+            full.write_bytes(half.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'Wrong image'):
+                self.module.validate_archive(receipt, 'current-checkout')
+            fixtures[full.name] = fixtures[half.name]
+            receipt.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, 'Unchanged image'):
+                self.module.validate_archive(receipt, 'current-checkout')
 
     def test_rejects_stale_missing_and_inconsistent_green_receipts(self):
         cases = []
