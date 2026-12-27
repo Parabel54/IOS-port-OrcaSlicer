@@ -239,7 +239,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             EMoveType type{ EMoveType::Noop };
             ExtrusionRole extrusion_role{ erNone };
             unsigned char extruder_id{ 0 };
-            unsigned char cp_color_id{ 0 };
+            unsigned int cp_color_id{ 0 };
             Vec3f position{ Vec3f::Zero() }; // mm
             float delta_extruder{ 0.0f }; // mm
             float feedrate{ 0.0f }; // mm/s
@@ -383,6 +383,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         size_t filaments_count;
         bool backtrace_enabled;
         std::vector<std::string> extruder_colors;
+        // When a color change is present, indexes here match the moves' cp_color_id.
+        std::vector<std::string> color_print_colors;
         std::vector<float> filament_diameters;
         std::vector<int>   required_nozzle_HRC;
         std::vector<float> filament_densities;
@@ -463,6 +465,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             settings_ids = std::forward<Other>(other).settings_ids;
             filaments_count = std::forward<Other>(other).filaments_count;
             extruder_colors = std::forward<Other>(other).extruder_colors;
+            color_print_colors = std::forward<Other>(other).color_print_colors;
             filament_diameters = std::forward<Other>(other).filament_diameters;
             filament_densities = std::forward<Other>(other).filament_densities;
             filament_costs = std::forward<Other>(other).filament_costs;
@@ -672,7 +675,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
 
     private:
         using AxisCoords = std::array<double, 4>;
-        using ExtruderColors = std::vector<unsigned char>;
+        using ExtruderColors = std::vector<unsigned int>;
         using ExtruderTemps = std::vector<float>;
 
         enum class EUnits : unsigned char
@@ -706,14 +709,6 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             EPositioningType global_positioning_type;
             EPositioningType e_local_positioning_type;
             float feedrate;                        // mm/s
-        };
-
-        struct CpColor
-        {
-            unsigned char counter;
-            unsigned char current;
-
-            void reset();
         };
 
     public:
@@ -1401,7 +1396,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         bool m_in_config_block;
         unsigned int m_g1_line_id;
         unsigned int m_layer_id;
-        CpColor m_cp_color;
+        unsigned int m_current_color_id = 0;
         SeamsDetector m_seams_detector;
         OptionsZCorrector m_options_z_corrector;
         size_t m_last_default_color_id;

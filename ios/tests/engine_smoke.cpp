@@ -1563,7 +1563,16 @@ int main(int argc, char **argv)
         fixture << prefix << ';' << std::string(chunk_size - prefix.size() - 2, ' ') << "\r\n"
                    "G1 X20 E1 F1200\n"
                    ";TYPE:Support interface\nG1 Y20 E1 F1200\n"
-                   "T0\n;TYPE:Outer wall\nG1 X10 E1 F1200\n";
+                   "T0\n;TYPE:Outer wall\nG1 X10 E1 F1200\n"
+                   ";LAYER_CHANGE\n;Z:0.4\nG1 Z0.4 F1200\n"
+                   ";COLOR_CHANGE,T1,#264BBC\nG1 X20 E1 F1200\n"
+                   ";COLOR_CHANGE,T0,#CC3344\nG1 X30 E1 F1200\n"
+                   "T1\n;TYPE:Support\nG1 Y30 E1 F1200\n"
+                   "T0\n;TYPE:Outer wall\nG1 X40 E1 F1200\n";
+        // Dense layer changes must not overwrite older colors or base filament slots.
+        for (int i = 0; i < 256; ++i)
+            fixture << ";COLOR_CHANGE,T1,#AABBCC\n";
+        fixture << "T1\n;TYPE:Support\nG1 Y40 E1 F1200\n";
         // An Orca-produced file requires its embedded configuration block.
         const auto config_start = gcode.find("; CONFIG_BLOCK_START");
         if (!require(config_start != std::string::npos, "real export contains embedded configuration")) return 16;
@@ -1577,7 +1586,8 @@ int main(int argc, char **argv)
         size_t count = 0, total = 0;
         if (!require(orca_session_export_preview(supported.get(), &paths, &count, &total) == 0, "export support paths")) return 16;
         bool support = false, interface = false, support_source_matches = false;
-        bool support_color_matches = false, interface_color_matches = false, wall_color_matches = false;
+        bool interface_color_matches = false;
+        std::vector<unsigned int> support_colors, wall_colors;
         for (size_t i = 0; i < count; ++i) {
             const auto &path = paths[i];
             const std::string role = orca_preview_role_name(path.role);
@@ -1585,17 +1595,20 @@ int main(int argc, char **argv)
                 support |= role == "Support";
                 interface |= role == "Support interface";
                 support_source_matches |= role == "Support" && path.gcode_id == support_source_line;
-                support_color_matches |= role == "Support" && path.extruder_id == 1 && path.color_rgba == 0x00ff00ff;
+                if (role == "Support" && path.extruder_id == 1) support_colors.push_back(path.color_rgba);
                 interface_color_matches |= role == "Support interface" && path.extruder_id == 1 && path.color_rgba == 0x00ff00ff;
-                wall_color_matches |= role == "Outer wall" && path.extruder_id == 0 && path.color_rgba == 0xff0000ff;
+                if (role == "Outer wall" && path.extruder_id == 0) wall_colors.push_back(path.color_rgba);
             }
         }
         orca_free(paths);
         if (!require(support && interface, "support and interface remain physical extrusion paths")) return 16;
         if (!require(support_source_matches, "support extrusion keeps its source line after a split CRLF")) return 16;
-        if (!require(support_color_matches && interface_color_matches && wall_color_matches,
-                     "opened G-code uses the embedded green support and red model filament colors")) return 16;
-        std::puts("PASS: support and support-interface paths retained by native preview");
+        if (!require(interface_color_matches, "support interface retains the embedded green color") ||
+            !require(support_colors == std::vector<unsigned int>{0x00ff00ff, 0x264bbcff, 0xaabbccff},
+                     "support takes its pending layer color when selected and retains earlier colors") ||
+            !require(wall_colors == std::vector<unsigned int>{0xff0000ff, 0xff0000ff, 0xcc3344ff, 0xcc3344ff},
+                     "an inactive slot's color change leaves the model slot alone")) return 16;
+        std::puts("PASS: support paths and layer color changes retained by native preview");
     }
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>

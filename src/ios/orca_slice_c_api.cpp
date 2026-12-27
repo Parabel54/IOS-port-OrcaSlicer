@@ -352,11 +352,12 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     std::array<bool, erCount> role_present{};
     float vertex_time = 0.f;
     constexpr uint32_t fallback_color = 0x009688ff;
-    std::vector<uint32_t> colors(result.extruder_colors.size(), fallback_color);
+    const auto &palette = result.color_print_colors.empty() ? result.extruder_colors : result.color_print_colors;
+    std::vector<uint32_t> colors(palette.size(), fallback_color);
     const auto color_byte = [](float channel) { return uint32_t(std::lround(channel * 255.f)); };
     for (size_t i = 0; i < colors.size(); ++i) {
         ColorRGBA color;
-        if (decode_color(result.extruder_colors[i], color))
+        if (decode_color(palette[i], color))
             colors[i] = (color_byte(color.r()) << 24) | (color_byte(color.g()) << 16) |
                         (color_byte(color.b()) << 8) | color_byte(color.a());
     }

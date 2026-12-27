@@ -45,7 +45,6 @@
 #include <cstring>
 #include <cctype>
 #include <cstdlib>
-#include <climits>
 #include <fast_float/fast_float.h>
 
 #include <float.h>
@@ -314,12 +313,6 @@ void GCodeProcessor::CachedPosition::reset()
 {
     std::fill(position.begin(), position.end(), FLT_MAX);
     feedrate = FLT_MAX;
-}
-
-void GCodeProcessor::CpColor::reset()
-{
-    counter = 0;
-    current = 0;
 }
 
 float GCodeProcessor::Trapezoid::acceleration_time(float entry_feedrate, float acceleration) const
@@ -2740,6 +2733,7 @@ void GCodeProcessorResult::reset() {
     filaments_count = 0;
     backtrace_enabled = false;
     extruder_colors = std::vector<std::string>();
+    color_print_colors.clear();
     filament_diameters = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_DIAMETER);
     required_nozzle_HRC = std::vector<int>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_HRC);
     filament_densities = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_DENSITY);
@@ -3238,7 +3232,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
 
     for (size_t i = 0; i < filament_count; ++ i) {
         m_extruder_offsets[i] = to_3d(config.extruder_offset.get_at(filament_map[i] - 1).cast<float>().eval(), 0.f);
-        m_extruder_colors[i]            = static_cast<unsigned char>(i);
+        m_extruder_colors[i]            = static_cast<unsigned int>(i);
         // Orca: pre-heat bookkeeping reads the filament's first per-variant column by design;
         // it feeds estimation-side heat-up modelling only, never the emitted commands.
         m_filament_nozzle_temp_first_layer[i] = static_cast<int>(config.nozzle_temperature_initial_layer.get_at(i));
@@ -3614,7 +3608,7 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 
     m_extruder_colors.resize(m_result.extruder_colors.size());
     for (size_t i = 0; i < m_result.extruder_colors.size(); ++i) {
-        m_extruder_colors[i] = static_cast<unsigned char>(i);
+        m_extruder_colors[i] = static_cast<unsigned int>(i);
     }
 
     m_extruder_temps.resize(m_result.filaments_count);
@@ -3826,7 +3820,7 @@ void GCodeProcessor::reset()
     m_machine_config_idx = 0;
     m_extruder_colors.resize(MIN_EXTRUDERS_COUNT);
     for (size_t i = 0; i < MIN_EXTRUDERS_COUNT; ++i) {
-        m_extruder_colors[i] = static_cast<unsigned char>(i);
+        m_extruder_colors[i] = static_cast<unsigned int>(i);
     }
     m_extruder_temps.resize(MIN_EXTRUDERS_COUNT);
     for (size_t i = 0; i < MIN_EXTRUDERS_COUNT; ++i) {
@@ -3856,7 +3850,7 @@ void GCodeProcessor::reset()
     m_in_config_block = false;
     m_g1_line_id = 0;
     m_layer_id = 0;
-    m_cp_color.reset();
+    m_current_color_id = 0;
     m_mass_locator = nullptr;
 
     m_producer = EProducer::Unknown;
@@ -4713,14 +4707,18 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
                 m_last_default_color_id = 0;
         }
 
-        if (filament_id < m_extruder_colors.size())
-            m_extruder_colors[filament_id] = static_cast<unsigned char>(m_extruder_offsets.size()) + m_cp_color.counter; // color_change position in list of color for preview
-        ++m_cp_color.counter;
-        if (m_cp_color.counter == UCHAR_MAX)
-            m_cp_color.counter = 0;
+        if (filament_id >= m_extruder_colors.size())
+            return;
+        auto &palette = m_result.color_print_colors;
+        if (palette.empty()) {
+            palette = m_result.extruder_colors;
+            palette.resize(std::max({palette.size(), m_extruder_offsets.size(), m_extruder_colors.size()}));
+        }
+        m_extruder_colors[filament_id] = static_cast<unsigned int>(palette.size());
+        palette.push_back(color);
 
         if (get_filament_id() == filament_id) {
-            m_cp_color.current = m_extruder_colors[filament_id];
+            m_current_color_id = m_extruder_colors[filament_id];
             store_move_vertex(EMoveType::Color_change);
             CustomGCode::Item item = { static_cast<double>(m_end_position[2]), CustomGCode::ColorChange, filament_id + 1, color, "" };
             m_result.custom_gcode_per_print_z.emplace_back(item);
@@ -7539,7 +7537,7 @@ void GCodeProcessor::process_filament_change(int id, int nozzle_id)
     // Record the resulting nozzle/extruder occupancy so the next change can classify itself.
     m_nozzle_status_recorder.set_nozzle_status(new_nozzle_id_in_extruder, new_filament_id, new_extruder_id);
 
-    m_cp_color.current = m_extruder_colors[new_filament_id];
+    m_current_color_id = m_extruder_colors[new_filament_id];
 
     // Same tool-change move + zero-distance time block plumbing as the single-arg model, so the flush
     // delay lands on a Tool_change block (kept out of the per-role feature-time distribution).
@@ -7653,7 +7651,7 @@ void GCodeProcessor::process_filament_change(int id)
         m_result.unlock();
     }
 
-    m_cp_color.current = m_extruder_colors[next_filament_id];
+    m_current_color_id = m_extruder_colors[next_filament_id];
 
     // Store the tool-change move first, then attribute the filament-change delay to
     // it rather than to whichever motion block happens to be pending. This keeps the
@@ -7755,7 +7753,7 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, 
         type,
         m_extrusion_role,
         static_cast<unsigned char>(filament_id),
-        m_cp_color.current,
+        m_current_color_id,
         //BBS: add plate's offset to the rendering vertices
         Vec3f(m_end_position[X] + m_x_offset, m_end_position[Y] + m_y_offset, store_z) + m_extruder_offsets[filament_id],
         static_cast<float>(m_end_position[E] - m_start_position[E]),
