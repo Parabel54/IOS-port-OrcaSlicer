@@ -369,6 +369,40 @@ int main(int argc, char **argv)
     }
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            fixture(orca_session_create(argv[2]), orca_session_destroy);
+        diagnostic_session = fixture.get();
+        auto *s = fixture.get();
+        std::array<float,3> a{}, b{}, current{};
+        orca_selection_info info{};
+        if (!require(s && orca_session_set_printable_area(s, 200, 200, 200) == 0 &&
+                     orca_session_add_primitive(s, 0, 12, 8, 6) == 0 &&
+                     orca_session_set_object_instances(s, 0, 2) == 0 &&
+                     orca_session_object_instance_center(s, 0, 0, a.data()) == 0 &&
+                     orca_session_object_instance_center(s, 0, 1, b.data()) == 0,
+                     "two linked copies") ||
+            !require(orca_session_transform_selection(s, 0, 1, -1, ORCA_TRANSFORM_MOVE, 0, 5, -3, 0) == 0 &&
+                     orca_session_transform_selection(s, 0, 1, -1, ORCA_TRANSFORM_ROTATE, 2, 90, 0, 0) == 0 &&
+                     orca_session_object_instance_center(s, 0, 1, current.data()) == 0 &&
+                     std::abs(current[0] - b[0] - 5) < 0.001 && std::abs(current[1] - b[1] + 3) < 0.001 &&
+                     std::abs(current[2] - b[2]) < 0.001 &&
+                     orca_session_selection_info(s, 0, 1, -1, &info) == 0 &&
+                     std::abs(info.width_mm - 8.) < 0.001 && std::abs(info.depth_mm - 12.) < 0.001,
+                     "a single copy turns at the translated center") ||
+            !require(orca_session_transform_selection(s, 0, 0, -1, ORCA_TRANSFORM_SCALE, 0, 2, 2, 2) != 0 &&
+                     orca_session_transform_selection(s, 0, 0, -1, ORCA_TRANSFORM_MOVE, 0, 1, 1, 1) != 0 &&
+                     orca_session_transform_selection(s, 0, 0, -1, ORCA_TRANSFORM_ROTATE, 1, 90, 0, 0) != 0 &&
+                     orca_session_transform_selection(s, 0, 0, 0, ORCA_TRANSFORM_MOVE, 0, 1, 0, 0) != 0 &&
+                     orca_session_transform_selection(s, 0, -1, 0, ORCA_TRANSFORM_ROTATE, 3, 1, 0, 0) != 0 &&
+                     orca_session_transform_selection(s, 0, -1, 0, ORCA_TRANSFORM_SCALE, 0, 1, 0, 1) != 0 &&
+                     orca_session_transform_selection(s, 0, -1, 0, ORCA_TRANSFORM_MOVE, 0,
+                                                      std::numeric_limits<double>::infinity(), 0, 0) != 0 &&
+                     orca_session_object_instance_center(s, 0, 0, current.data()) == 0 && current == a &&
+                     orca_session_selection_info(s, 0, 0, -1, &info) == 0 && std::abs(info.width_mm - 12.) < 0.001,
+                     "invalid edits and sibling motion leave the first copy untouched")) return 4;
+        std::printf("PASS: single-copy bed move and yaw, unrelated copy and shared tilt, height and scale preserved\n");
+    }
+    {
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
             copies(orca_session_create(argv[2]), orca_session_destroy);
         diagnostic_session = copies.get();
         if (!require(orca_session_set_printable_area(copies.get(), 200, 200, 200) == 0 &&
@@ -975,6 +1009,24 @@ int main(int argc, char **argv)
         if (!require(orca_session_restore_snapshot(split.get(), snapshot.c_str()) == 0 &&
                      orca_session_object_count(split.get()) == 1 && orca_session_model_part_count(split.get(), 0) == 2,
                      "split snapshot restores multipart object") ||
+            !require(orca_session_transform_selection(split.get(), 0, -1, 2, ORCA_TRANSFORM_MOVE, 0, 2, 0, 0) != 0,
+                     "missing part rejected")) return 4;
+        orca_selection_info first{}, second{}, changed{}, sibling{};
+        if (!require(orca_session_selection_info(split.get(), 0, 0, 0, &first) == 0 &&
+                     orca_session_selection_info(split.get(), 0, 0, 1, &second) == 0 && second.volume_mm3 > 0. &&
+                     orca_session_transform_selection(split.get(), 0, -1, 1, ORCA_TRANSFORM_SCALE, 0, 2, 3, 1) == 0 &&
+                     orca_session_transform_selection(split.get(), 0, -1, 1, ORCA_TRANSFORM_ROTATE, 1, 90, 0, 0) == 0 &&
+                     orca_session_transform_selection(split.get(), 0, -1, 1, ORCA_TRANSFORM_MOVE, 0, 10, 0, 2) == 0 &&
+                     orca_session_selection_info(split.get(), 0, 0, 1, &changed) == 0 &&
+                     orca_session_selection_info(split.get(), 0, 0, 0, &sibling) == 0 &&
+                     std::abs(changed.volume_mm3 / second.volume_mm3 - 6.) < 0.001 &&
+                     sibling.volume_mm3 == first.volume_mm3 && sibling.width_mm == first.width_mm &&
+                     orca_session_get_override(split.get(), 0, 1, 1, "wall_loops", regional, sizeof(regional)) == 0 &&
+                     std::string(regional) == "8", "local part transforms preserve sibling mesh and per-part overrides") ||
+            !require(orca_session_restore_snapshot(split.get(), snapshot.c_str()) == 0 &&
+                     orca_session_selection_info(split.get(), 0, 0, 1, &changed) == 0 &&
+                     std::abs(second.volume_mm3 - changed.volume_mm3) < 0.001,
+                     "snapshot restores the original part volume") ||
             !require(orca_session_split_model(split.get(), 0, 0, 1, 1) == 2 &&
                      orca_session_model_bounds(split.get(), after, after+1, after+2, after+3, after+4, after+5) == 0 &&
                      std::fabs(after[2]) < 0.001f, "optional split auto-drop places results on bed")) return 4;

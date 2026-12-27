@@ -663,6 +663,21 @@ ORCA_API int orca_session_mesh_stats(
  */
 ORCA_API int orca_session_repair_mesh(orca_session_t *s, int index);
 
+typedef enum orca_transform_operation {
+    ORCA_TRANSFORM_MOVE,
+    ORCA_TRANSFORM_ROTATE,
+    ORCA_TRANSFORM_SCALE
+} orca_transform_operation_t;
+
+/** Supply either a zero-based copy or solid part index, with -1 for the other.
+ * Move uses millimeters, rotation uses x degrees about axis 0/1/2, scale uses
+ * local XYZ multipliers. Copies support XY move and bed-Z rotation. Changes
+ * to a part are relative to its object and apply to every linked copy.
+ */
+ORCA_API int orca_session_transform_selection(orca_session_t *s, int object_index, int copy_index,
+                                             int part_index, orca_transform_operation_t operation,
+                                             int axis, double x, double y, double z);
+
 /* Desktop selection measurements for one instance. Use -1 for the entire
  * object, otherwise the same solid part indices as model_part_name. */
 typedef struct orca_selection_info {

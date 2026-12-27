@@ -95,6 +95,7 @@ struct OrcaRootView: View {
     @State private var scaleY = "100"
     @State private var scaleZ = "100"
     @State private var uniformScale = true
+    @State private var transformTarget = OrcaEngine.TransformTarget.object
     @State private var moveX = "0"
     @State private var moveY = "0"
     @State private var moveZ = "0"
@@ -2950,6 +2951,47 @@ struct OrcaRootView: View {
         }
     }
 
+    @ViewBuilder
+    private var transformTargetPicker: some View {
+        let index = engine.selectedObjectIndex
+        if engine.objectInstanceCounts.indices.contains(index) {
+            let copies = engine.objectInstanceCounts[index]
+            let parts = engine.modelPartNames(object: index)
+            if copies > 1 || parts.count > 1 {
+                Picker("Apply to", selection: $transformTarget) {
+                    Text(copies > 1 ? "All copies" : "Whole object").tag(OrcaEngine.TransformTarget.object)
+                    if copies > 1 && gizmoMode != .scale {
+                        ForEach(0..<copies, id: \.self) { copy in
+                            Text("Copy \(copy + 1)").tag(OrcaEngine.TransformTarget.copy(copy))
+                        }
+                    }
+                    if parts.count > 1 {
+                        ForEach(Array(parts.enumerated()), id: \.offset) { item in
+                            Text("Part \(item.offset + 1) · \(item.element)").tag(OrcaEngine.TransformTarget.part(item.offset))
+                        }
+                    }
+                }
+                .accessibilityIdentifier("transform-target")
+                if case .part = transformTarget {
+                    Text("Edit this part in object coordinates. All copies share the change.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if copies > 1 {
+                    Text("Copies can move on the bed or turn around Z separately. They share height, tilt and size.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func applyNumericTransform(_ operation: OrcaEngine.NumericTransform) {
+        if engine.applyTransform(operation, target: transformTarget) {
+            status = engine.lastMessage
+            showPlateInspector = false
+        } else {
+            operationError = engine.lastMessage
+        }
+    }
+
     private var transformEditor: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 12) {
             Text("Transform selection").font(.headline)
@@ -2963,8 +3005,12 @@ struct OrcaRootView: View {
                 .onChange(of: gizmoMode) { mode in
                     if mode == .move { plateTouchMode = .move }
                     if mode == .rotate { plateTouchMode = .rotate }
-                    if mode == .scale { plateTouchMode = .scale }
+                    if mode == .scale {
+                        plateTouchMode = .scale
+                        if transformTarget.isCopy { transformTarget = .object }
+                    }
                 }
+            transformTargetPicker
             if gizmoMode == .scale {
                 Toggle("Uniform scale", isOn: $uniformScale)
                 numericField(uniformScale ? "Scale (%)" : "X scale (%)", text: $scaleX)
@@ -2979,30 +3025,35 @@ struct OrcaRootView: View {
                     guard factors.count == 3, factors.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 10000 }) else {
                         documents.errorMessage = "Enter scale percentages between 0 and 10000."; return
                     }
-                    engine.scale(x: factors[0] / 100, y: factors[1] / 100, z: factors[2] / 100)
-                    status = engine.lastMessage; showPlateInspector = false
+                    applyNumericTransform(.scale(factors[0] / 100, factors[1] / 100, factors[2] / 100))
                 }.accessibilityIdentifier("apply-scale")
             } else if gizmoMode == .rotate {
-                Picker("Axis", selection: $rotationAxis) { Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2) }
-                    .pickerStyle(.segmented)
+                if transformTarget.isCopy {
+                    Text("Rotation axis · Z")
+                } else {
+                    Picker("Axis", selection: $rotationAxis) { Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2) }
+                        .pickerStyle(.segmented)
+                }
                 numericField("Rotation (degrees)", text: $rotateAmount)
                 Button("Apply rotation") {
                     guard let angle = Float(rotateAmount), angle.isFinite else { documents.errorMessage = "Enter a valid angle."; return }
-                    engine.rotate(axis: rotationAxis, degrees: angle)
-                    status = engine.lastMessage; showPlateInspector = false
+                    applyNumericTransform(.rotate(transformTarget.isCopy ? 2 : rotationAxis, angle))
                 }
             } else {
                 numericField("Move X (mm)", text: $moveX)
                 numericField("Move Y (mm)", text: $moveY)
-                numericField("Move Z (mm)", text: $moveZ)
+                if !transformTarget.isCopy { numericField("Move Z (mm)", text: $moveZ) }
                 Button("Apply move") {
-                    let values = [moveX, moveY, moveZ].compactMap { Float($0) }
+                    let values = [moveX, moveY, transformTarget.isCopy ? "0" : moveZ].compactMap { Float($0) }
                     guard values.count == 3, values.allSatisfy({ $0.isFinite }) else { documents.errorMessage = "Enter valid distances."; return }
-                    engine.translate(dx: values[0], dy: values[1], dz: values[2])
-                    status = engine.lastMessage; showPlateInspector = false
+                    applyNumericTransform(.move(values[0], values[1], values[2]))
                 }
             }
-        }.disabled(!engine.hasModel))
+        }
+        .disabled(!engine.hasModel || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+        .onChange(of: engine.meshRevision) { _ in transformTarget = .object }
+        .onChange(of: engine.selectedObjectIndex) { _ in transformTarget = .object }
+        .onDisappear { transformTarget = .object })
     }
 
     private var objectPickerRow: some View {

@@ -89,9 +89,9 @@ The rows follow active constructors in `GLGizmosManager::init`. Selection, orbit
 
 | Desktop class | iOS mode | iOS entry point and limits |
 | --- | --- | --- |
-| `GLGizmoMove3D` | `move` | `PlateSceneView` drags on the bed plane. The transform inspector accepts numeric translation. Desktop 3D handles and per-instance/part transforms are missing. |
-| `GLGizmoRotate3D` | `rotate` | Viewport rotation uses a chosen axis. The inspector accepts angle and axis values. Desktop rings, free multi-axis interaction and fine alignment aids are missing. |
-| `GLGizmoScale3D` | `scale` | Touch scaling, uniform and local-axis percentages in the transform inspector, and Fit bed through `OrcaEngine.scaleToFit`. Desktop individual handles and selection-box interaction are missing. |
+| `GLGizmoMove3D` | `move` | `PlateSceneView` drags on the bed plane. The transform inspector accepts numeric translation. Apply to selects individual copies for bed-plane moves or individual parts for object-relative XYZ moves. Desktop 3D handles remain open. |
+| `GLGizmoRotate3D` | `rotate` | Viewport rotation uses a chosen axis. The inspector accepts angle and axis values for objects and parts. One linked copy can turn around bed Z. As in desktop Selection, copies share tilt, height and scale. Desktop rings, free multi-axis interaction and fine alignment aids are missing. |
+| `GLGizmoScale3D` | `scale` | Touch scaling, uniform and local-axis percentages for objects and individual solid parts in the transform inspector, and Fit bed through `OrcaEngine.scaleToFit`. Desktop individual handles and selection-box interaction are missing. |
 | `GLGizmoFlatten` | `layOnFace` | A face tap calls `OrcaEngine.editMesh(.layOnFace)` and the native hull-plane operation. Desktop candidate-face highlighting is missing. |
 | `GLGizmoCut3D` | — | `MeshToolsPanel` → Cut → `orca_session_cut_object_plane`. Axis-aligned cuts retain chosen halves. Desktop interactive plane manipulation, connector creation and dovetail workflow are missing. |
 | `GLGizmoMeshBoolean` | — | `MeshToolsPanel` → Boolean offers two-object union, difference or intersection through `OrcaEngine.editMesh`. Desktop volume-level operand picking and interactive editing are missing. |

@@ -5115,6 +5115,78 @@ static ModelVolume *model_part_at(ModelObject *object, int index)
     return nullptr;
 }
 
+// Desktop copies share height, tilt and scale (Selection::synchronize_unselected_instances).
+// XY placement and rotation around bed Z belong to an individual copy. A solid
+// part belongs to the shared ModelObject and uses its parent's coordinate system.
+int orca_session_transform_selection(orca_session_t *s, int object_index, int copy_index, int part_index,
+                                     orca_transform_operation_t operation, int axis, double x, double y, double z)
+{
+    if (!s || !s->has_model) return -1;
+    s->clear_error();
+    const auto fail = [&](const char *detail) { s->set_error(detail); return -1; };
+    if (object_index < 0 || size_t(object_index) >= s->model.objects.size() ||
+        copy_index < -1 || part_index < -1 || (copy_index == -1) == (part_index == -1))
+        return fail("Choose one copy or one model part");
+    ModelObject *object = s->model.objects[size_t(object_index)];
+    if (!object) return fail("The selected object is unavailable");
+    const Vec3d values(x, y, z);
+    if (!values.allFinite()) return fail("Enter finite values");
+    if (operation != ORCA_TRANSFORM_MOVE && operation != ORCA_TRANSFORM_ROTATE && operation != ORCA_TRANSFORM_SCALE)
+        return fail("Unknown transform");
+    if (operation == ORCA_TRANSFORM_ROTATE && (axis < 0 || axis > 2))
+        return fail("Choose a valid rotation axis");
+    if (operation == ORCA_TRANSFORM_SCALE && (values.minCoeff() <= 0. || values.maxCoeff() > 100.))
+        return fail("Scale must be greater than zero and at most 10000 percent");
+    try {
+        if (copy_index != -1) {
+            if (size_t(copy_index) >= object->instances.size() || !object->instances[size_t(copy_index)])
+                return fail("The selected copy is unavailable");
+            if (operation == ORCA_TRANSFORM_SCALE || (operation == ORCA_TRANSFORM_ROTATE && axis != 2) ||
+                (operation == ORCA_TRANSFORM_MOVE && z != 0.))
+                return fail("Copies share scale, height and tilt. Apply this change to all copies.");
+            ModelInstance *instance = object->instances[size_t(copy_index)];
+            Transform3d next = instance->get_matrix();
+            if (operation == ORCA_TRANSFORM_MOVE)
+                next.translation() += values;
+            else {
+                const Vec3d pivot = object->instance_bounding_box(*instance).center();
+                next = Eigen::Translation3d(pivot) * Eigen::AngleAxisd(x * (M_PI / 180.), Vec3d::UnitZ()) *
+                       Eigen::Translation3d(-pivot) * next;
+            }
+            if (!next.matrix().allFinite() || next.translation().cwiseAbs().maxCoeff() > 1.e6)
+                return fail("The copy would be outside the supported coordinate range");
+            instance->set_transformation(Geometry::Transformation(next));
+        } else {
+            ModelVolume *part = model_part_at(object, part_index);
+            if (!part || part->mesh().empty()) return fail("The selected model part is unavailable");
+            Transform3d next = part->get_matrix();
+            const auto &hull = part->get_convex_hull();
+            if (operation == ORCA_TRANSFORM_MOVE)
+                next.translation() += values;
+            else {
+                const Vec3d pivot = hull.transformed_bounding_box(next).center();
+                if (operation == ORCA_TRANSFORM_ROTATE)
+                    next.linear() = Eigen::AngleAxisd(x * (M_PI / 180.), Vec3d::Unit(axis)) * next.linear();
+                else
+                    next.linear() = next.linear() * values.asDiagonal();
+                next.translation() += pivot - hull.transformed_bounding_box(next).center();
+            }
+            if (!next.matrix().allFinite() || next.translation().cwiseAbs().maxCoeff() > 1.e6 ||
+                next.linear().colwise().norm().minCoeff() < 1.e-6 || next.linear().colwise().norm().maxCoeff() > 1.e6)
+                return fail("The part would be outside the supported coordinate range");
+            part->set_transformation(next);
+        }
+        object->invalidate_bounding_box();
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        return fail("Could not transform the selection");
+    }
+}
+
 int orca_session_selection_info(orca_session_t *s, int object_index, int instance_index,
                                 int part_index, orca_selection_info *result)
 {

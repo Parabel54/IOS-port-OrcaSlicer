@@ -1776,6 +1776,75 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    enum TransformTarget: Hashable {
+        case object, copy(Int), part(Int)
+
+        var isCopy: Bool {
+            if case .copy = self { return true }
+            return false
+        }
+    }
+
+    enum NumericTransform {
+        case move(Float, Float, Float), rotate(Int, Float), scale(Float, Float, Float)
+    }
+
+    /// One Undo step for one numeric edit. Linked copies share solid volumes.
+    @MainActor
+    func applyTransform(_ operation: NumericTransform, target: TransformTarget) -> Bool {
+        guard requireIdleSession(), hasModel else { return false }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        let object = selectedObjectIndex
+        if target == .object {
+            let revision = meshRevision
+            switch operation {
+            case let .move(x, y, z): translate(dx: x, dy: y, dz: z)
+            case let .rotate(axis, angle): rotate(axis: axis, degrees: angle)
+            case let .scale(x, y, z): scale(x: x, y: y, z: z)
+            }
+            return meshRevision != revision
+        }
+        guard objectNames.indices.contains(object) else {
+            lastMessage = String(localized: "Select an object first.")
+            return false
+        }
+        let copy: Int, part: Int
+        switch target {
+        case .object: return false
+        case .copy(let i): (copy, part) = (i, -1)
+        case .part(let i): (copy, part) = (-1, i)
+        }
+        let kind: orca_transform_operation_t, axis: Int, values: (Float, Float, Float)
+        switch operation {
+        case let .move(x, y, z): (kind, axis, values) = (ORCA_TRANSFORM_MOVE, 0, (x, y, z))
+        case let .rotate(a, angle): (kind, axis, values) = (ORCA_TRANSFORM_ROTATE, a, (angle, 0, 0))
+        case let .scale(x, y, z): (kind, axis, values) = (ORCA_TRANSFORM_SCALE, 0, (x, y, z))
+        }
+        guard let snapshot = writeSnapshotFile(session: session, prefix: "undo") else {
+            lastMessage = String(localized: "Could not save the Undo step. Check available storage.")
+            return false
+        }
+        let status = orca_session_transform_selection(session, Int32(object), Int32(copy), Int32(part), kind,
+                                                       Int32(axis), Double(values.0), Double(values.1), Double(values.2))
+        guard status == 0 else {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) } ?? String(localized: "Transform failed.")
+            return false
+        }
+        let label = copy >= 0 ? String(localized: "Copy \(copy + 1)") : String(localized: "Part \(part + 1)")
+        recordUndoSnapshot(snapshot, label: label)
+        clearPaintOverlay()
+        refreshMesh()
+        refreshBounds()
+        refreshModelInfo()
+        lastMessage = String(localized: "Transformed \(label)")
+        return true
+        #else
+        return false
+        #endif
+    }
+
     func rotateZ(degrees: Float, index: Int? = nil) {
         rotate(axis: 2, degrees: degrees, index: index)
     }
