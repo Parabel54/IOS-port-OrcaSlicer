@@ -760,8 +760,9 @@ struct PrinterConnectionsSmoke {
             preconditionFailure("A multiline API key was accepted")
         } catch PrusaConnectError.credentials {}
 
-        try await testPrusaConnectLoopback(fixture: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("prusa_connect_fixture.py"))
+        let fixture = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("prusa_connect_fixture.py")
+        try await testPrusaConnectLoopback(fixture: fixture)
     }
 
     static func testPrusaConnectLoopback(fixture: URL) async throws {
@@ -769,24 +770,28 @@ struct PrinterConnectionsSmoke {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let ready = directory.appendingPathComponent("port")
+        // Let Python report its bound port over a pipe. A cold interpreter on
+        // an Apple runner can outlast a five-second marker-file polling loop.
+        enum StartupError: Error { case missingFixture, invalidPort, exited(Int32) }
+        guard FileManager.default.isReadableFile(atPath: fixture.path) else { throw StartupError.missingFixture }
+        let output = Pipe()
         let server = Process()
         server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        server.arguments = ["python3", fixture.path, ready.path]
+        server.arguments = ["python3", fixture.path, directory.appendingPathComponent("stop").path]
+        server.standardOutput = output
         try server.run()
         defer {
             _ = FileManager.default.createFile(atPath: directory.appendingPathComponent("stop").path, contents: nil)
             server.waitUntilExit()
         }
-        var port: UInt16?
-        for _ in 0..<100 {
-            if let bytes = try? Data(contentsOf: ready), let value = UInt16(String(decoding: bytes, as: UTF8.self)) {
-                port = value
-                break
-            }
-            try await Task.sleep(nanoseconds: 50_000_000)
+        var bytes = Data()
+        while let next = try output.fileHandleForReading.read(upToCount: 1), let byte = next.first, byte != 10 {
+            bytes.append(byte)
+            guard bytes.count <= 5 else { throw StartupError.invalidPort }
         }
-        guard let port else { throw URLError(.cannotConnectToHost) }
+        guard server.isRunning else { throw StartupError.exited(server.terminationStatus) }
+        guard let port = UInt16(String(decoding: bytes, as: UTF8.self)), port > 0 else { throw StartupError.invalidPort }
+        FileHandle.standardError.write(Data("Prusa Connect loopback ready.\n".utf8))
 
         let key = "fixture-prusa-connect-key"
         let source = directory.appendingPathComponent("Prusa + % #.gcode")

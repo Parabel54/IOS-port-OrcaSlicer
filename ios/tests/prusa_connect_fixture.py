@@ -104,12 +104,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-    marker = Path(sys.argv[1])
-    ready = marker.with_suffix(".tmp")
-    ready.write_text(str(server.server_address[1]))
-    ready.replace(marker)
+    stop = Path(sys.argv[1])
+    print(server.server_address[1], flush=True)
     parent = os.getppid()
     deadline = time.monotonic() + 120
     server.timeout = 0.25
-    while os.getppid() == parent and time.monotonic() < deadline and not marker.with_name("stop").exists():
+    while os.getppid() == parent and time.monotonic() < deadline and not stop.exists():
         server.handle_request()
