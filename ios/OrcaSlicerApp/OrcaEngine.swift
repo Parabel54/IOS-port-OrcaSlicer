@@ -102,6 +102,13 @@ final class OrcaEngine: ObservableObject {
     @Published var previewThroughMove = Int.max
     @Published private(set) var previewBuilding = false
     @Published private(set) var previewLightweight = false
+    var previewGlossyToolpaths = false {
+        didSet {
+            guard oldValue != previewGlossyToolpaths, gcodeGeometry != nil else { return }
+            previewRefreshTask?.cancel()
+            applyPreviewLayer()
+        }
+    }
 
     // MARK: System presets (all vendors / printers / process / filament)
     @Published private(set) var startupFinished = false
@@ -1492,11 +1499,14 @@ final class OrcaEngine: ObservableObject {
         let mode = previewColorMode
         let toolMarker = previewShowToolMarker, cog = previewShowCenterOfGravity
         let lightweight = previewLightweight || geo.moveCount > 250_000
+        let glossy = previewGlossyToolpaths
         previewBuilding = true
         let work = Task.detached(priority: .userInitiated) {
             let filtered = geo.filtered(minZ: lo, maxZ: hi, hiddenFeatures: hidden,
                 enabledMoves: moves, hiddenTools: tools, hiddenFilaments: filaments, throughMove: through, cancelled: { Task.isCancelled })
-            return filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker, showCenterOfGravity: cog, lightweight: lightweight, trackCursor: true, cursorSource: geo, cancelled: { Task.isCancelled })
+            return filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker,
+                showCenterOfGravity: cog, lightweight: lightweight, glossy: glossy, trackCursor: true,
+                cursorSource: geo, cancelled: { Task.isCancelled })
         }
         previewBuildTask = work
         Task { @MainActor [weak self] in

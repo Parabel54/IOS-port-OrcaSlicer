@@ -534,6 +534,8 @@ struct PlateSceneView: UIViewRepresentable {
     var showOutline = false
     var showWireframe = false
     var showXRay = false
+    var realisticView = false
+    var realisticShadows = false
     var overhangSettings: PrepareOverhangSettings?
     /// Optional machine bed texture / cover PNG path (from system profiles)
     var bedTexturePath: String? = nil
@@ -890,7 +892,7 @@ struct PlateSceneView: UIViewRepresentable {
             let plane = SCNPlane(width: 1.5, height: 1.5)
             let material = SCNMaterial()
             material.diffuse.contents = color
-            Coordinator.setXRay(true, on: material)
+            Coordinator.setPrepareMaterial(material, xRay: true, realistic: false)
             plane.materials = [material]
             let node = SCNNode(geometry: plane)
             node.position.z = z
@@ -925,6 +927,51 @@ struct PlateSceneView: UIViewRepresentable {
             }
             return true
         }
+    }
+
+    static func realisticViewSmokeTest() -> Bool {
+        var prefs = PlateSceneView()
+        let scene = prefs.makeScene()
+        guard let key = scene.rootNode.childNode(withName: "key-light", recursively: false)?.light,
+              key.castsShadow else { return false }
+        prefs.realisticView = true
+        prefs.updateShadows(in: scene)
+        guard !key.castsShadow else { return false }
+        prefs.realisticShadows = true
+        prefs.updateShadows(in: scene)
+        guard key.castsShadow else { return false }
+
+        let mesh = MeshGeometry(positions: [0,0,0, 1,0,0, 0,1,0], indices: [0,1,2],
+            min: .zero, max: SIMD3(1, 1, 0))
+        let model = SCNNode()
+        let object = mesh.makeNode(color: .systemTeal)
+        model.addChildNode(object)
+        let paint = makeFilamentPaintNode(
+            regions: [PaintedFilamentRegion(objectIndex: 0, filamentIndex: 0, mesh: mesh)],
+            colors: [.red], fallback: .white)
+        object.addChildNode(paint)
+        guard let base = object.geometry?.firstMaterial,
+              let coat = paint.childNodes.first?.geometry?.firstMaterial else { return false }
+        let viewport = Coordinator()
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard base.lightingModel == .phong, coat.lightingModel == .phong,
+              base.diffuse.contents as? UIColor == .systemTeal,
+              coat.diffuse.contents as? UIColor == .red else { return false }
+        prefs.showXRay = true
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard base.lightingModel == .constant, coat.lightingModel == .constant,
+              !base.writesToDepthBuffer, !coat.writesToDepthBuffer else { return false }
+        prefs.paintMode = true
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard base.lightingModel == .blinn, base.writesToDepthBuffer else { return false }
+        prefs.paintMode = false
+        prefs.showXRay = false
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard base.lightingModel == .phong, base.writesToDepthBuffer,
+              base.shaderModifiers == nil else { return false }
+        prefs.realisticView = false
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        return base.lightingModel == .blinn && coat.lightingModel == .blinn
     }
 
     private static func prepareOutlineSmokeTest() -> Bool {
@@ -1061,6 +1108,7 @@ struct PlateSceneView: UIViewRepresentable {
         guard let scene = view.scene,
               let content = scene.rootNode.childNode(withName: "content", recursively: false)
         else { return }
+        updateShadows(in: scene)
         context.coordinator.setProjection(projection, view: view)
         context.coordinator.setNavigationCubeVisible(show3DNavigator, on: view)
 
@@ -1316,11 +1364,11 @@ struct PlateSceneView: UIViewRepresentable {
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
+        key.name = "key-light"
         key.light = {
             let l = SCNLight()
             l.type = .directional
             l.intensity = 900
-            l.castsShadow = true
             l.shadowMode = .deferred
             l.shadowColor = UIColor.black.withAlphaComponent(0.35)
             return l
@@ -1328,6 +1376,7 @@ struct PlateSceneView: UIViewRepresentable {
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4.5, 0)
         key.position = SCNVector3(0, 400, 200)
         scene.rootNode.addChildNode(key)
+        updateShadows(in: scene)
 
         let fill = SCNNode()
         fill.light = {
@@ -1366,6 +1415,13 @@ struct PlateSceneView: UIViewRepresentable {
         scene.rootNode.addChildNode(cam)
 
         return scene
+    }
+
+    private func updateShadows(in scene: SCNScene) {
+        guard let light = scene.rootNode.childNode(withName: "key-light", recursively: false)?.light else { return }
+        // Retain the existing plate lighting in the standard view.
+        let castsShadow = !realisticView || (realisticShadows && !showXRay && !paintMode)
+        if light.castsShadow != castsShadow { light.castsShadow = castsShadow }
     }
 
     /// Bed in content/Z-up space: SCNPlane is already XY, no extra rotation.
@@ -1655,15 +1711,18 @@ struct PlateSceneView: UIViewRepresentable {
             let xRay = view.showXRay && !view.paintMode && !view.showGCode
             let showWireframe = view.showWireframe && !view.showGCode
             let hideAnalysis = xRay || view.paintMode || view.showGCode
-            let active = xRay || showWireframe || view.overhangSettings != nil
+            let realistic = view.realisticView && !view.showGCode && !view.paintMode
+            let active = xRay || realistic || showWireframe || view.overhangSettings != nil
             guard active || hadPrepareModes else { return }
             hadPrepareModes = active
             for object in model.childNodes {
                 guard let geometry = object.geometry, let material = geometry.firstMaterial else { continue }
-                Self.setXRay(xRay, on: material)
+                Self.setPrepareMaterial(material, xRay: xRay, realistic: realistic)
                 if let paint = object.childNode(withName: "filamentPaint", recursively: false) {
                     for region in paint.childNodes {
-                        if let material = region.geometry?.firstMaterial { Self.setXRay(xRay, on: material) }
+                        if let material = region.geometry?.firstMaterial {
+                            Self.setPrepareMaterial(material, xRay: xRay, realistic: realistic)
+                        }
                     }
                 }
                 let color = material.diffuse.contents as? UIColor ?? view.accent
@@ -1777,13 +1836,20 @@ struct PlateSceneView: UIViewRepresentable {
             return outline
         }
 
-        static func setXRay(_ enabled: Bool, on material: SCNMaterial) {
-            guard material.isDoubleSided != enabled else { return }
-            material.isDoubleSided = enabled
-            material.writesToDepthBuffer = !enabled
-            material.lightingModel = enabled ? .constant : .blinn
-            material.transparency = enabled ? 0.99 : 1
-            material.shaderModifiers = enabled ? [.fragment: """
+        private static let standardMaterial = SCNMaterial()
+
+        static func setPrepareMaterial(_ material: SCNMaterial, xRay: Bool, realistic: Bool) {
+            let lighting: SCNMaterial.LightingModel = xRay ? .constant : (realistic ? .phong : .blinn)
+            if material.lightingModel != lighting {
+                material.lightingModel = lighting
+                material.specular.contents = lighting == .phong ? UIColor(white: 0.32, alpha: 1) : standardMaterial.specular.contents
+                material.shininess = lighting == .phong ? 32 : standardMaterial.shininess
+            }
+            guard material.isDoubleSided != xRay else { return }
+            material.isDoubleSided = xRay
+            material.writesToDepthBuffer = !xRay
+            material.transparency = xRay ? 0.99 : 1
+            material.shaderModifiers = xRay ? [.fragment: """
                 #pragma transparent
                 #pragma body
                 float orcaXRayFacing = abs(dot(normalize(_surface.normal), normalize(_surface.view)));
@@ -2815,13 +2881,13 @@ struct GCodePathGeometry {
 
     /// Check actual GPU color conversion: raw byte attributes previously rendered
     /// a white model despite passing all topology and buffer-layout assertions.
-    private static func compactColorSmokeTest() -> Bool {
-        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+    private static func compactColorSample(glossy: Bool) -> SIMD4<Int32>? {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let scene = SCNScene()
         scene.background.contents = UIColor.black
         let path = Segment(points: [SCNVector3(-1, 0, 0), SCNVector3(1, 0, 0)],
             feature: "Outer wall", width: 1, feedrate: 1200)
-        scene.rootNode.addChildNode(GCodePathGeometry(segments: [path]).makeNode(color: .white, lightweight: true))
+        scene.rootNode.addChildNode(GCodePathGeometry(segments: [path]).makeNode(color: .white, lightweight: true, glossy: glossy))
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.usesOrthographicProjection = true
@@ -2831,19 +2897,48 @@ struct GCodePathGeometry {
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.pointOfView = camera
-        guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: 32, height: 32), antialiasingMode: .none).cgImage else { return false }
+        guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: 32, height: 32), antialiasingMode: .none).cgImage else { return nil }
         var pixels = [UInt8](repeating: 0, count: 32 * 32 * 4)
         return pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: 32, height: 32, bitsPerComponent: 8,
                 bytesPerRow: 128, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
             context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
             let offset = (16 * 32 + 16) * 4
-            let r = Int(bytes[offset]), g = Int(bytes[offset+1]), b = Int(bytes[offset+2]), a = Int(bytes[offset+3])
-            // Allow color-management differences, while rejecting white, black
-            // and swapped channels for the desktop orange outer-wall palette.
-            return r > 150 && r > g + 10 && g > b + 10 && a > 200
+            return SIMD4(Int32(bytes[offset]), Int32(bytes[offset + 1]), Int32(bytes[offset + 2]), Int32(bytes[offset + 3]))
         }
+    }
+
+    private static func compactColorSmokeTest() -> Bool {
+        guard let color = compactColorSample(glossy: false) else { return false }
+        // Allow color-management differences, while rejecting white, black
+        // and swapped channels for the desktop orange outer-wall palette.
+        return color.x > 150 && color.x > color.y + 10 && color.y > color.z + 10 && color.w > 200
+    }
+
+    static func realisticToolpathsSmokeTest() -> Bool {
+        let wall = Segment(points: [SCNVector3Zero, SCNVector3(10, 0, 0)], feature: "Outer wall",
+            width: 0.4, feedrate: 600, firstMove: 0, lastMove: 0)
+        let travel = Segment(points: [SCNVector3(10, 0, 0), SCNVector3(20, 0, 0)], feature: "Travel",
+            width: 0, feedrate: 1200, kind: .travel, firstMove: 1, lastMove: 1)
+        let paths = GCodePathGeometry(segments: [wall, travel])
+        for lightweight in [false, true] {
+            let root = paths.makeNode(color: .white, lightweight: lightweight, glossy: true, trackCursor: true)
+            guard let renderer = cursorRenderer(for: root), renderer.batches.count == 2,
+                  let bead = root.childNodes.first?.geometry,
+                  bead.sources(for: .normal).isEmpty == lightweight,
+                  bead.firstMaterial?.lightingModel == (lightweight ? .constant : .phong),
+                  root.childNodes[1].geometry?.firstMaterial?.lightingModel == .constant else { return false }
+            updateCursor(on: root, through: -0.5)
+            let partial = root.childNode(withName: "partial-toolpath", recursively: false)?.geometry
+            guard let partial, partial.firstMaterial === bead.firstMaterial,
+                  partial.sources(for: .normal).isEmpty == lightweight,
+                  abs(partial.boundingBox.max.x - 5) < 0.001,
+                  renderer.batches.allSatisfy({ $0.element.primitiveRange.length == 0 }) else { return false }
+        }
+        guard let standard = compactColorSample(glossy: false),
+              let glossy = compactColorSample(glossy: true) else { return false }
+        return glossy.z > standard.z && glossy.x > glossy.y && glossy.y > glossy.z && glossy.w == standard.w
     }
 
     static func layeredBeadGPUSmokeTest(snapshotURL: URL? = nil) -> Bool {
@@ -3350,20 +3445,24 @@ struct GCodePathGeometry {
     /// A bounded number of geometry buffers share TWO materials for the entire job.
     /// Per-path materials caused quadratic SceneKit resource-manager cleanup on
     /// device (exit watchdog in SCNMTLResourceManager::_materialWillDie).
-    func makeNode(color: UIColor, colorMode: ColorMode = .feature, showToolMarker: Bool = false, showCenterOfGravity: Bool = false, lightweight: Bool = false, trackCursor: Bool = false, cursorSource: GCodePathGeometry? = nil, cancelled: () -> Bool = { false }) -> SCNNode {
+    func makeNode(color: UIColor, colorMode: ColorMode = .feature, showToolMarker: Bool = false, showCenterOfGravity: Bool = false, lightweight: Bool = false, glossy: Bool = false, trackCursor: Bool = false, cursorSource: GCodePathGeometry? = nil, cancelled: () -> Bool = { false }) -> SCNNode {
         let root = SCNNode()
         root.name = "gcode"
         let solid = SCNMaterial()
         solid.diffuse.contents = UIColor.white
-        solid.lightingModel = lightweight ? .constant : .lambert
+        solid.lightingModel = lightweight ? .constant : (glossy ? .phong : .lambert)
+        if glossy && !lightweight {
+            solid.specular.contents = UIColor(white: 0.45, alpha: 1)
+            solid.shininess = 32
+        }
         solid.isDoubleSided = true
         let lines = SCNMaterial()
         lines.diffuse.contents = UIColor.white
         lines.lightingModel = .constant
-        var beads = Batch(material: solid, primitive: .triangles, includeNormals: !lightweight)
+        var beads = Batch(material: solid, primitive: .triangles, includeNormals: !lightweight, bakedGloss: lightweight && glossy)
         var travels = Batch(material: lines, primitive: .line, includeNormals: false)
         let cursorRenderer = trackCursor ? CursorRenderer(geometry: cursorSource ?? self, visible: segments,
-            mode: colorMode, solid: solid, lines: lines, lightweight: lightweight) : nil
+            mode: colorMode, solid: solid, lines: lines, lightweight: lightweight, glossy: glossy) : nil
         for seg in segments {
             if cancelled() { return SCNNode() }
             guard seg.points.count > 1 else { continue }
@@ -3458,12 +3557,14 @@ struct GCodePathGeometry {
         let solid: SCNMaterial
         let lines: SCNMaterial
         let lightweight: Bool
+        let glossy: Bool
         private var lastRoot: ObjectIdentifier?
         private var lastPosition: Double?
 
-        init(geometry: GCodePathGeometry, visible: [Segment], mode: ColorMode, solid: SCNMaterial, lines: SCNMaterial, lightweight: Bool) {
+        init(geometry: GCodePathGeometry, visible: [Segment], mode: ColorMode, solid: SCNMaterial, lines: SCNMaterial, lightweight: Bool, glossy: Bool) {
             self.geometry = geometry; self.mode = mode
             self.solid = solid; self.lines = lines; self.lightweight = lightweight
+            self.glossy = glossy
             endPoint = visible.last?.points.last.map { geometry.displayPoint($0) }
             // Retain the original job's COW arrays, not a second filtered path
             // tree. Adjacent visible runs need only one cursor interval.
@@ -3532,7 +3633,7 @@ struct GCodePathGeometry {
             let color = geometry.color(for: segment, mode: mode)
             let bead = segment.kind == .extrude && segment.width > 0.01
             var batch = Batch(material: bead ? solid : lines, primitive: bead ? .triangles : .line,
-                              includeNormals: bead && !lightweight)
+                              includeNormals: bead && !lightweight, bakedGloss: bead && lightweight && glossy)
             if bead { batch.appendBead([a, tip], width: segment.width, height: segment.height, color: color) }
             else { batch.appendLines([a, tip], color: color.withAlphaComponent(segment.kind == .extrude ? 1 : 0.65)) }
             let holder = SCNNode()
@@ -3545,6 +3646,7 @@ struct GCodePathGeometry {
         let material: SCNMaterial
         let primitive: SCNGeometryPrimitiveType
         let includeNormals: Bool
+        var bakedGloss = false
         var positions: [Float] = []
         var normals: [Float] = []
         var colors: [UInt8] = []
@@ -3553,6 +3655,7 @@ struct GCodePathGeometry {
         var vertexCount: Int { positions.count / 3 }
 
         private static let keyLight = simd_normalize(SIMD3<Float>(0.40, -0.48, 0.78))
+        private static let glossHalfVector = simd_normalize(keyLight + SIMD3<Float>(0.15, -0.60, 0.78))
         private static let fillLight = simd_normalize(SIMD3<Float>(-0.65, -0.30, 0.70))
 
         private static func components(_ color: UIColor) -> SIMD4<Float> {
@@ -3565,8 +3668,16 @@ struct GCodePathGeometry {
             positions.append(contentsOf: [p.x, p.y, p.z])
             if includeNormals { normals.append(contentsOf: [normal.x, normal.y, normal.z]) }
             func byte(_ value: Float) -> UInt8 { UInt8((min(max(value, 0), 1) * 255).rounded()) }
-            colors.append(byte(color.x * shade)); colors.append(byte(color.y * shade))
-            colors.append(byte(color.z * shade)); colors.append(byte(color.w))
+            // Compact mode keeps the highlight in the existing color buffer.
+            var highlight: Float = 0
+            if bakedGloss {
+                let facing = max(0, simd_dot(normal, Self.glossHalfVector))
+                let squared = facing * facing
+                let fourth = squared * squared
+                highlight = 0.36 * fourth * fourth
+            }
+            colors.append(byte(color.x * shade + highlight)); colors.append(byte(color.y * shade + highlight))
+            colors.append(byte(color.z * shade + highlight)); colors.append(byte(color.w))
         }
 
         mutating func appendMarker(_ p: SCNVector3, radius r: Float, color: UIColor) {

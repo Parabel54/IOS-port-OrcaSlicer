@@ -31,6 +31,8 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             ("camera", { PlateSceneView.cameraSmokeTest(includePreview: false, includePaint: false,
                 onFailure: { diagnostics["camera"] = $0 }) }),
             ("painted_filaments_gpu", PlateSceneView.filamentPaintSmokeTest),
+            ("realistic_view", PlateSceneView.realisticViewSmokeTest),
+            ("realistic_toolpaths", GCodePathGeometry.realisticToolpathsSmokeTest),
             ("progressive_ranges", GCodePathGeometry.progressiveCursorSmokeTest),
             ("progressive_gpu", GCodePathGeometry.progressiveGPUSmokeTest),
             ("layered_beads_gpu", { GCodePathGeometry.layeredBeadGPUSmokeTest(snapshotURL: layeredSnapshot) }),

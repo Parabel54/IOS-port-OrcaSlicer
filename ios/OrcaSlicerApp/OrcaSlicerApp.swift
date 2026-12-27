@@ -147,6 +147,10 @@ struct OrcaRootView: View {
     @AppStorage("orca.showPrepareLabels") private var showPrepareLabels = false
     @AppStorage("orca.showPrepareOverhangs") private var showPrepareOverhangs = false
     @AppStorage("orca.showPrepareOutline") private var showPrepareOutline = false
+    @AppStorage("orca.realisticView") private var realisticView = false
+    @AppStorage("orca.realisticPreview") private var realisticPreview = false
+    @AppStorage("orca.realisticGloss") private var realisticGloss = true
+    @AppStorage("orca.realisticShadows") private var realisticShadows = false
     @State private var showPrepareWireframe = false
     @State private var showPrepareXRay = false
     @State private var cameraViewPolicy = CameraViewPolicy()
@@ -493,6 +497,7 @@ struct OrcaRootView: View {
             })
         }
         .onAppear {
+            engine.previewGlossyToolpaths = glossyPreview
             importPendingDocuments()
             testDocumentPickerWhenReady()
             if ProcessInfo.processInfo.arguments.contains("--test-view-metadata") {
@@ -500,6 +505,7 @@ struct OrcaRootView: View {
                 try? result.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-camera-smoke.txt"), atomically: true, encoding: .utf8)
             }
         }
+        .onChange(of: glossyPreview) { engine.previewGlossyToolpaths = $0 }
         .onChange(of: mainTab) { tab in
             if tab != .preview { engine.pauseToolheadPlayback() }
         }
@@ -3257,6 +3263,8 @@ struct OrcaRootView: View {
         mainTab == .prepare ? plateTouchMode : (plateTouchMode == .pan ? .pan : .orbit)
     }
 
+    private var glossyPreview: Bool { realisticView && realisticPreview && realisticGloss }
+
     private var plateStage: AnyView {
         AnyView(ZStack {
             PlateSceneView(
@@ -3286,6 +3294,8 @@ struct OrcaRootView: View {
                 showOutline: mainTab == .prepare && showPrepareOutline,
                 showWireframe: mainTab == .prepare && showPrepareWireframe,
                 showXRay: mainTab == .prepare && showPrepareXRay,
+                realisticView: realisticView && (mainTab == .prepare || realisticPreview),
+                realisticShadows: realisticShadows,
                 overhangSettings: mainTab == .prepare && showPrepareOverhangs
                     ? PrepareOverhangSettings(option: engine.getOption) : nil,
                 bedTexturePath: mainTab == .preview && engine.previewFromFile ? nil : engine.bedTexturePath,
@@ -3497,6 +3507,10 @@ struct OrcaRootView: View {
             Toggle("Zoom button", isOn: $showZoomButton)
             Toggle("Axes", isOn: $showPlateAxes)
             Toggle("Gridlines", isOn: $showPlateGridlines)
+            Toggle("Realistic View", isOn: $realisticView)
+            if mainTab == .preview {
+                Toggle("Enable in Preview", isOn: $realisticPreview)
+            }
             if mainTab == .preview && engine.gcodeGeometry?.beltFrame != nil {
                 Toggle("Show raw G-code (belt only)", isOn: $engine.previewShowsRawBelt)
                     .accessibilityIdentifier("preview-belt-raw-gcode")
@@ -3793,6 +3807,11 @@ struct OrcaRootView: View {
                         Text("Orthographic").tag(false)
                     }
                     Toggle("Auto Perspective", isOn: automaticPerspectiveSelection)
+                }
+                Section("Realistic View") {
+                    Toggle("Enable in Preview", isOn: $realisticPreview)
+                    Toggle("Glossy toolpaths", isOn: $realisticGloss)
+                    Toggle("Cast shadows", isOn: $realisticShadows)
                 }
                 Section("Setup") {
                     Button("Show setup wizard again") {
