@@ -3,9 +3,14 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <catch2/matchers/catch_matchers.hpp>
+#include <cstddef>
+#include <fstream>
+#include <string>
+#include <vector>
 #include "libslic3r/Config.hpp"
 #include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "test_utils.hpp"
 
 using namespace Slic3r;
 
@@ -52,4 +57,36 @@ TEST_CASE("A G-code reader without a config uses the default one", "[GCodeReader
     GCodeReader reader;
     CHECK(reader.config().use_relative_e_distances.value == relative);
     CHECK_THAT(second_move_extrusion(reader), Catch::Matchers::WithinAbs(relative ? 1.f : 0.f, 1e-6));
+}
+
+TEST_CASE("G-code reader preserves source line numbers across file chunks", "[GCodeReader]")
+{
+    const bool crlf = GENERATE(false, true);
+    constexpr size_t chunk_size = 65536 * 10;
+    std::string gcode(chunk_size - 1, ' ');
+    gcode.front() = ';';
+    gcode += crlf ? "\r\n" : "\r";
+    const size_t first_line_end = gcode.size();
+    gcode += "G90\r\n\r\nM83\n";
+
+    const ScopedTemporaryFile file(".gcode");
+    std::ofstream stream(file.string(), std::ios::binary);
+    stream << gcode;
+    stream.close();
+    REQUIRE(stream.good());
+
+    std::vector<std::string> commands;
+    std::vector<size_t> line_ends;
+    GCodeReader reader;
+    REQUIRE(reader.parse_file(file.string(), [&commands](GCodeReader &, const GCodeReader::GCodeLine &line) {
+        commands.emplace_back(line.cmd());
+    }, line_ends));
+    const std::vector<std::string> expected_commands{"", "G90", "", "M83"};
+    CHECK(commands == expected_commands);
+
+    std::vector<size_t> expected_line_ends;
+    if (crlf)
+        expected_line_ends.push_back(first_line_end);
+    expected_line_ends.insert(expected_line_ends.end(), {first_line_end + 5, first_line_end + 7, gcode.size()});
+    CHECK(line_ends == expected_line_ends);
 }

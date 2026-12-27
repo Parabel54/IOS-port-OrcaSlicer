@@ -151,11 +151,12 @@ bool GCodeReader::parse_file_raw_internal(const std::string &filename, ParseLine
 {
     FilePtr in{ boost::nowide::fopen(filename.c_str(), "rb") };
 
-    // Read the input stream 64kB at a time, extract lines and process them.
+    // Read the input stream in chunks, extract lines and process them.
     std::vector<char> buffer(65536 * 10, 0);
     // Line buffer.
     std::string gcode_line;
     size_t file_pos = 0;
+    bool pending_cr = false;
     m_parsing = true;
     for (;;) {
         size_t cnt_read = ::fread(buffer.data(), 1, buffer.size(), in.f);
@@ -164,6 +165,12 @@ bool GCodeReader::parse_file_raw_internal(const std::string &filename, ParseLine
         bool eof       = cnt_read == 0;
         auto it        = buffer.begin();
         auto it_bufend = buffer.begin() + cnt_read;
+        // The preceding chunk may have ended between the two bytes of CRLF.
+        if (pending_cr && it != it_bufend && *it == '\n') {
+            line_end_callback(file_pos + 1);
+            ++ it;
+        }
+        pending_cr = false;
         while (it != it_bufend || (eof && ! gcode_line.empty())) {
             // Find end of line.
             bool eol    = false;
@@ -187,9 +194,11 @@ bool GCodeReader::parse_file_raw_internal(const std::string &filename, ParseLine
             } else
                 gcode_line.insert(gcode_line.end(), it, it_end);
             // Skip EOL.
-            it = it_end; 
-            if (it != it_bufend && *it == '\r')
+            it = it_end;
+            if (it != it_bufend && *it == '\r') {
                 ++ it;
+                pending_cr = it == it_bufend;
+            }
             if (it != it_bufend && *it == '\n') {
                 line_end_callback(file_pos + (it - buffer.begin()) + 1);
                 ++ it;
