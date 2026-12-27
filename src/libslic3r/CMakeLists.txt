@@ -219,6 +219,8 @@ set(lisbslic3r_sources
     Format/AMF.hpp
     Format/AssembleList.cpp
     Format/AssembleList.hpp
+    Format/CustomGCode3mf.cpp
+    Format/CustomGCode3mf.hpp
     Format/DRC.cpp
     Format/DRC.hpp
     Format/ModelExport.cpp

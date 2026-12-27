@@ -4218,6 +4218,7 @@ struct OrcaRootView: View {
         .buttonStyle(.plain)
     }
 
+    @State private var layerEditor: OrcaEngine.LayerEditorContext?
     @State private var showLayerJump = false
     @State private var layerJumpText = ""
     private var upperPreviewLayer: Int { engine.previewLayers.upper }
@@ -4254,11 +4255,29 @@ struct OrcaRootView: View {
                 Spacer()
                 if let height = engine.previewUpperLayerHeight {
                     Text(String.localizedStringWithFormat("Z %.2f mm", height))
+                    if !engine.previewFromFile && engine.hasModel && height > 0 {
+                        let marked = engine.layerEvents.contains { abs($0.z - Double(height)) < 0.0001 }
+                        Button {
+                            engine.pauseToolheadPlayback()
+                            layerEditor = engine.layerEditor()
+                        } label: {
+                            Image(systemName: marked ? "pencil.circle.fill" : "plus.circle")
+                                .font(.title3).frame(width: 44, height: 36)
+                        }
+                        .accessibilityLabel(marked ? "Edit layer action" : "Add layer action")
+                        .accessibilityIdentifier("preview-layer-action")
+                    }
                 }
             }.font(.caption.monospacedDigit())
             Slider(value: upperLayerBinding, in: 0...Double(max(1, engine.previewLayerHeights.count - 1)), step: 1)
                 .disabled(engine.previewLayerHeights.count < 2).tint(OrcaTheme.accent)
                 .accessibilityLabel("Upper preview layer")
+        }
+        .sheet(item: $layerEditor) { context in
+            LayerActionSheet(engine: engine, context: context) { height in
+                showPreviewControls = false
+                startSlice(allPlates: false, returnToHeight: height)
+            }
         }
     }
 
@@ -4574,6 +4593,19 @@ struct OrcaRootView: View {
                     Text("Toolpaths are reduced to fit available memory.").font(.caption).foregroundStyle(.secondary)
                 }
                 toolpathScrubber
+                if !engine.layerEvents.isEmpty {
+                    DisclosureGroup("Layer actions (\(engine.layerEvents.count))") {
+                        ForEach(engine.layerEvents) { event in
+                            Button {
+                                engine.pauseToolheadPlayback()
+                                layerEditor = engine.layerEditor(at: event)
+                            } label: {
+                                LabeledContent(event.title, value: String.localizedStringWithFormat("Z %.3f mm", event.z))
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
                 Toggle("Single layer", isOn: Binding(get: { engine.previewLayers.isolated }, set: { enabled in
                     engine.changePreviewLayers { $0.showOne(enabled) }
                 })).accessibilityIdentifier("preview-single-layer")
@@ -5112,7 +5144,7 @@ struct OrcaRootView: View {
     private func sliceNow() { startSlice(allPlates: false) }
     private func sliceAll() { startSlice(allPlates: true) }
 
-    private func startSlice(allPlates: Bool) {
+    private func startSlice(allPlates: Bool, returnToHeight: Double? = nil) {
         guard !isSlicing, !engine.sessionBusy, !engine.presetsLoading, !engine.sliceRunning else { return }
         status = ""
         isSlicing = true
@@ -5124,6 +5156,14 @@ struct OrcaRootView: View {
                 if engine.gcodeURL != nil {
                     mainTab = .preview
                     if allPlates { showPreviewControls = true }
+                    if let height = returnToHeight {
+                        let belt = engine.gcodeGeometry?.beltFrame
+                        if let index = engine.previewLayerHeights.firstIndex(where: { value in
+                            abs(Double(belt?.layerHeight(at: value) ?? value) - height) < 0.0001
+                        }) {
+                            engine.changePreviewLayers { $0.selectUpper(index) }
+                        }
+                    }
                 } else if engine.slicePhase != "Cancelled" {
                     operationError = msg
                 }
@@ -5194,7 +5234,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        layerEditor != nil || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {
@@ -5285,6 +5325,117 @@ struct OrcaRootView: View {
         }
     }
 
+}
+
+@MainActor
+private struct LayerActionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var engine: OrcaEngine
+    let context: OrcaEngine.LayerEditorContext
+    let onSaved: (Double) -> Void
+    @State private var kind: Int
+    @State private var filament: Int
+    @State private var custom: String
+    @State private var issue: String?
+    @State private var saving = false
+
+    init(engine: OrcaEngine, context: OrcaEngine.LayerEditorContext, onSaved: @escaping (Double) -> Void) {
+        self.engine = engine
+        self.context = context
+        self.onSaved = onSaved
+        let event = context.existing
+        let selected = event?.kind ?? (context.pause ? 1 : 4)
+        _kind = State(initialValue: (1...4).contains(selected) ? selected : 4)
+        _filament = State(initialValue: event?.filament ?? ((context.filaments.first ?? 0) + 1))
+        _custom = State(initialValue: event?.kind == 4 ? event?.text ?? "" : "")
+    }
+
+    private var valid: Bool {
+        guard !context.sequential, !saving else { return false }
+        switch kind {
+        case 1: return context.pause
+        case 2: return context.filaments.count > 1 && context.filaments.contains(filament - 1)
+        case 3: return context.template
+        case 4: return !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                         custom.utf8.count <= 65536 && !custom.utf8.contains(0)
+        default: return false
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if context.layer > 0 { LabeledContent("Layer", value: String(context.layer)) }
+                    LabeledContent("Height", value: String.localizedStringWithFormat("%.3f mm", context.height))
+                    if let existing = context.existing { LabeledContent("Current action", value: existing.title) }
+                } footer: {
+                    Text("This runs at the start of the layer. Saving re-slices the active plate and replaces any previous action at this height.")
+                }
+                if context.sequential {
+                    Text("Change Print sequence to By layer before inserting a layer action.")
+                } else {
+                    Section {
+                        Picker("Action", selection: $kind) {
+                            Text("Add pause").tag(1)
+                            if context.filaments.count > 1 || kind == 2 { Text("Change filament").tag(2) }
+                            if context.template || kind == 3 { Text("Custom template").tag(3) }
+                            Text("Custom G-code").tag(4)
+                        }
+                        if kind == 2 {
+                            Picker("Filament", selection: $filament) {
+                                ForEach(context.filaments, id: \.self) { slot in
+                                    Text("\(slot + 1) · \(engine.filamentSlotName(slot))").tag(slot + 1)
+                                }
+                            }
+                        } else if kind == 4 {
+                            TextField("Enter custom G-code", text: $custom, axis: .vertical)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .font(.body.monospaced()).lineLimit(4...12)
+                                .accessibilityIdentifier("layer-custom-gcode")
+                        } else {
+                            let code = engine.getOption(kind == 1 ? "machine_pause_gcode" : "template_custom_gcode") ?? ""
+                            if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("Set this command in Printer → Machine G-code first.")
+                            } else {
+                                Text(code).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    Button("Save and slice plate") { save(kind) }
+                        .disabled(!valid).accessibilityIdentifier("save-layer-action")
+                }
+                if context.existing != nil {
+                    Button("Delete action and slice plate", role: .destructive) { save(-1) }
+                }
+                if saving { ProgressView("Saving layer action…") }
+                if let issue { Text(issue).foregroundStyle(.red) }
+            }
+            .disabled(saving)
+            .navigationTitle("Layer action")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save(_ action: Int) {
+        guard !saving else { return }
+        saving = true
+        Task { @MainActor in
+            if await engine.updateLayerAction(context, kind: action, filament: filament, text: action == 4 ? custom : "") {
+                dismiss()
+                onSaved(context.height)
+            } else {
+                issue = engine.lastMessage
+                saving = false
+            }
+        }
+    }
 }
 
 @MainActor

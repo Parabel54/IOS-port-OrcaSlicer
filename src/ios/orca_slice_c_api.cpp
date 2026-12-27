@@ -1366,6 +1366,102 @@ int orca_session_load_gcode(orca_session_t *s, const char *path)
     }
 }
 
+const char *orca_session_layer_actions_json(orca_session_t *s)
+{
+    static thread_local std::string result;
+    if (!s || !s->has_model) return nullptr;
+    try {
+        nlohmann::json entries = nlohmann::json::array();
+        const auto &events = s->model.plates_custom_gcodes;
+        const auto it = events.find(s->model.curr_plate_index);
+        if (it != events.end()) {
+            for (const auto &code : it->second.gcodes)
+                entries.push_back({{"z", code.print_z}, {"kind", int(code.type)}, {"filament", code.extruder},
+                                   {"text", code.extra}});
+        }
+        result = entries.dump();
+        return result.c_str();
+    } catch (...) {
+        s->set_error("Unable to read custom layer actions");
+        return nullptr;
+    }
+}
+
+int orca_session_set_layer_action(orca_session_t *s, double z, orca_layer_action_t action, int filament, const char *text)
+{
+    if (!s || !s->has_model) return -1;
+    s->clear_error();
+    const auto reject = [&](const char *why) { s->set_error(why); return -1; };
+    if (!std::isfinite(z) || z <= 0.) return reject("Choose a printed layer");
+    try {
+        ensure_default_config(s);
+        const auto &config = s->config;
+        if (action != ORCA_LAYER_DELETE && config.has("print_sequence") && config.opt_serialize("print_sequence") == "by object")
+            return reject("Choose By layer as the print sequence to insert a layer action");
+
+        auto info = s->model.get_curr_plate_custom_gcodes();
+        auto &items = info.gcodes;
+        // The viewport stores Float, whereas desktop 3MF heights use double.
+        const auto match = [z](const CustomGCode::Item &code) { return std::abs(code.print_z - z) < 0.0001; };
+        const auto old = std::find_if(items.begin(), items.end(), match);
+        if (action == ORCA_LAYER_DELETE) {
+            if (old == items.end()) return reject("No action at this layer");
+            items.erase(old);
+        } else {
+            CustomGCode::Item item{z, CustomGCode::Unknown, 1, "", ""};
+            switch (action) {
+            case ORCA_LAYER_PAUSE:
+            case ORCA_LAYER_TEMPLATE: {
+                const bool pause = action == ORCA_LAYER_PAUSE;
+                const char *key = pause ? "machine_pause_gcode" : "template_custom_gcode";
+                if (!config.has(key) || config.opt_string(key).find_first_not_of(" \r\n\t") == std::string::npos)
+                    return reject(pause ? "Configure pause G-code in the printer preset first" :
+                                          "Configure template custom G-code in the printer preset first");
+                item.type = pause ? CustomGCode::PausePrint : CustomGCode::Template;
+                break;
+            }
+            case ORCA_LAYER_FILAMENT: {
+                const auto *colors = config.option<ConfigOptionStrings>("filament_colour");
+                const auto *mixed = config.option<ConfigOptionBools>("filament_is_mixed");
+                if (!colors || colors->size() < 2 || filament < 1 || size_t(filament) > colors->size() ||
+                    (mixed && mixed->size() >= size_t(filament) && mixed->values[size_t(filament - 1)]))
+                    return reject("Choose an available physical filament");
+                item.type = CustomGCode::ToolChange;
+                item.extruder = filament;
+                item.color = colors->values[size_t(filament - 1)];
+                break;
+            }
+            case ORCA_LAYER_CUSTOM:
+                if (!text || std::strlen(text) > 65536 || std::strspn(text, " \t\r\n") == std::strlen(text))
+                    return reject("Enter custom G-code up to 64 KiB");
+                item.type = CustomGCode::Custom;
+                item.extra = text;
+                if (std::any_of(item.extra.begin(), item.extra.end(), [](unsigned char c) {
+                    return c < 32 && c != '\r' && c != '\n' && c != '\t';
+                })) return reject("Remove control characters from custom G-code");
+                break;
+            default:
+                return reject("Unknown layer action");
+            }
+            if (old != items.end()) *old = std::move(item);
+            else items.push_back(std::move(item));
+        }
+        std::stable_sort(items.begin(), items.end());
+        info.mode = CustomGCode::Undef;
+        CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
+        auto &events = s->model.plates_custom_gcodes;
+        if (items.empty()) events.erase(s->model.curr_plate_index);
+        else events.insert_or_assign(s->model.curr_plate_index, std::move(info));
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        return reject("Could not edit the layer action");
+    }
+}
+
 const char *orca_session_preview_metadata_json(orca_session_t *s)
 {
     return s && s->has_slice_stats ? s->preview_metadata.c_str() : nullptr;
@@ -3002,6 +3098,8 @@ int orca_session_delete_object(orca_session_t *s, int index)
     try {
         s->model.delete_object(size_t(index));
         if (s->model.objects.empty()) {
+            s->model.plates_custom_gcodes.clear();
+            s->model.curr_plate_index = 0;
             s->has_model = false;
         }
         invalidate_object_slice(s);
@@ -3021,6 +3119,8 @@ int orca_session_clear_model(orca_session_t *s)
         return -1;
     try {
         s->model.clear_objects();
+        s->model.plates_custom_gcodes.clear();
+        s->model.curr_plate_index = 0;
         s->has_model = false;
         invalidate_object_slice(s);
         return 0;
@@ -3202,6 +3302,10 @@ int orca_session_set_object_instances(orca_session_t *s, int index, int count)
         ModelObject *object = staged.objects[size_t(index)];
         if (count == 0) {
             staged.delete_object(size_t(index));
+            if (staged.objects.empty()) {
+                staged.plates_custom_gcodes.clear();
+                staged.curr_plate_index = 0;
+            }
         } else {
             float width = 0, depth = 0, height = 0;
             const double spacing = orca_session_bed_size(s, &width, &depth, &height) == 0 &&
@@ -3389,6 +3493,13 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
                     throw std::runtime_error(_u8L("Could not read a saved plate for model export"));
             }
             const Model &model = index == active_plate ? s->model : snapshot;
+            if (is_3mf) {
+                // Mobile plate snapshots use plate-local indices. The archive
+                // places each snapshot's layer events on its aggregate plate.
+                const auto events = model.plates_custom_gcodes.find(model.curr_plate_index);
+                if (events != model.plates_custom_gcodes.end())
+                    archive_model.plates_custom_gcodes.emplace(index, events->second);
+            }
             for (const ModelObject *object : model.objects) {
                 if (is_3mf) {
                     const int object_index = int(archive_model.objects.size());

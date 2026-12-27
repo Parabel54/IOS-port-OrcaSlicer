@@ -19,6 +19,7 @@
 #include "libslic3r/PrintConfig.hpp"
 
 #include "3mf.hpp"
+#include "CustomGCode3mf.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -107,7 +108,6 @@ const std::string LAYER_HEIGHTS_PROFILE_FILE = "Metadata/Slic3r_PE_layer_heights
 const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/Prusa_Slicer_layer_config_ranges.xml";
 const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";
-const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml";
 
 static constexpr const char* MODEL_TAG = "model";
 static constexpr const char* RESOURCES_TAG = "resources";
@@ -631,8 +631,6 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         void _extract_sla_support_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_sla_drain_holes_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
 
-        void _extract_custom_gcode_per_print_z_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
-
         void _extract_print_config_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, DynamicPrintConfig& config, ConfigSubstitutionContext& subs_context, const std::string& archive_filename);
         bool _extract_model_config_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, Model& model);
 
@@ -844,6 +842,10 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
                 else if (m_restore_project && boost::algorithm::iequals(name, SLA_DRAIN_HOLES_FILE)) {
                     // extract sla support points file
                     _extract_sla_drain_holes_from_archive(archive, stat);
+                }
+                else if (m_restore_project && boost::algorithm::iequals(name, CustomGCode::layer_events_archive_path)) {
+                    if (!CustomGCode::read_layer_events_3mf(archive, stat, model.plates_custom_gcodes))
+                        add_error("Unable to read custom G-code per layer");
                 }
                 else if (m_restore_project && boost::algorithm::iequals(name, PRINT_CONFIG_FILE)) {
                     // extract slic3r print config file
@@ -1446,65 +1448,6 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         }
 
         return true;
-    }
-
-    void _3MF_Importer::_extract_custom_gcode_per_print_z_from_archive(::mz_zip_archive &archive, const mz_zip_archive_file_stat &stat)
-    {
-        //if (stat.m_uncomp_size > 0) {
-        //    std::string buffer((size_t)stat.m_uncomp_size, 0);
-        //    mz_bool res = mz_zip_reader_extract_file_to_mem(&archive, stat.m_filename, (void*)buffer.data(), (size_t)stat.m_uncomp_size, 0);
-        //    if (res == 0) {
-        //        add_error("Error while reading custom Gcodes per height data to buffer");
-        //        return;
-        //    }
-
-        //    std::istringstream iss(buffer); // wrap returned xml to istringstream
-        //    pt::ptree main_tree;
-        //    pt::read_xml(iss, main_tree);
-
-        //    if (main_tree.front().first != "custom_gcodes_per_print_z")
-        //        return;
-        //    pt::ptree code_tree = main_tree.front().second;
-
-        //    m_model->custom_gcode_per_print_z.gcodes.clear();
-
-        //    for (const auto& code : code_tree) {
-        //        if (code.first == "mode") {
-        //            pt::ptree tree = code.second;
-        //            std::string mode = tree.get<std::string>("<xmlattr>.value");
-        //            m_model->custom_gcode_per_print_z.mode = mode == CustomGCode::SingleExtruderMode ? CustomGCode::Mode::SingleExtruder :
-        //                                                     mode == CustomGCode::MultiAsSingleMode  ? CustomGCode::Mode::MultiAsSingle  :
-        //                                                     CustomGCode::Mode::MultiExtruder;
-        //        }
-        //        if (code.first != "code")
-        //            continue;
-
-        //        pt::ptree tree = code.second;
-        //        double print_z          = tree.get<double>      ("<xmlattr>.print_z" );
-        //        int extruder            = tree.get<int>         ("<xmlattr>.extruder");
-        //        std::string color       = tree.get<std::string> ("<xmlattr>.color"   );
-
-        //        CustomGCode::Type   type;
-        //        std::string         extra;
-        //        pt::ptree attr_tree = tree.find("<xmlattr>")->second;
-        //        if (attr_tree.find("type") == attr_tree.not_found()) {
-        //            // It means that data was saved in old version (2.2.0 and older) of PrusaSlicer
-        //            // read old data ...
-        //            std::string gcode       = tree.get<std::string> ("<xmlattr>.gcode");
-        //            // ... and interpret them to the new data
-        //            type  = gcode == "M600"           ? CustomGCode::ColorChange :
-        //                    gcode == "M601"           ? CustomGCode::PausePrint  :
-        //                    gcode == "tool_change"    ? CustomGCode::ToolChange  :   CustomGCode::Custom;
-        //            extra = type == CustomGCode::PausePrint ? color :
-        //                    type == CustomGCode::Custom     ? gcode : "";
-        //        }
-        //        else {
-        //            type  = static_cast<CustomGCode::Type>(tree.get<int>("<xmlattr>.type"));
-        //            extra = tree.get<std::string>("<xmlattr>.extra");
-        //        }
-        //        m_model->custom_gcode_per_print_z.gcodes.push_back(CustomGCode::Item{print_z, type, extruder, color, extra}) ;
-        //    }
-        //}
     }
 
     void _3MF_Importer::_handle_start_model_xml_element(const char* name, const char** attributes)
@@ -2442,7 +2385,6 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         bool _add_sla_drain_holes_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_print_config_file_to_archive(mz_zip_archive& archive, const DynamicPrintConfig &config);
         bool _add_model_config_file_to_archive(mz_zip_archive& archive, const Model& model, const IdToObjectDataMap &objects_data);
-        bool _add_custom_gcode_per_print_z_file_to_archive(mz_zip_archive& archive, Model& model, const DynamicPrintConfig* config);
     };
 
     bool _3MF_Exporter::save_model_to_file(const std::string& filename, Model& model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64)
@@ -2532,9 +2474,8 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
         }
 
 
-        // Adds custom gcode per height file ("Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml").
-        // All custom gcode per height of whole Model are stored here
-        if (!_add_custom_gcode_per_print_z_file_to_archive(archive, model, config)) {
+        if (!CustomGCode::write_layer_events_3mf(archive, model.plates_custom_gcodes, config)) {
+            add_error("Unable to add custom G-code per layer");
             close_zip_writer(&archive);
             boost::filesystem::remove(filename);
             return false;
@@ -3327,59 +3268,6 @@ static const char *prusa_volume_type_name(ModelVolumeType type)
 
         return true;
     }
-
-bool _3MF_Exporter::_add_custom_gcode_per_print_z_file_to_archive( mz_zip_archive& archive, Model& model, const DynamicPrintConfig* config)
-{
-    return true;
-    //std::string out = "";
-
-    //if (!model.custom_gcode_per_print_z.gcodes.empty()) {
-    //    pt::ptree tree;
-    //    pt::ptree& main_tree = tree.add("custom_gcodes_per_print_z", "");
-
-    //    for (const CustomGCode::Item& code : model.custom_gcode_per_print_z.gcodes) {
-    //        pt::ptree& code_tree = main_tree.add("code", "");
-
-    //        // store data of custom_gcode_per_print_z
-    //        code_tree.put("<xmlattr>.print_z"   , code.print_z  );
-    //        code_tree.put("<xmlattr>.type"      , static_cast<int>(code.type));
-    //        code_tree.put("<xmlattr>.extruder"  , code.extruder );
-    //        code_tree.put("<xmlattr>.color"     , code.color    );
-    //        code_tree.put("<xmlattr>.extra"     , code.extra    );
-
-    //        //BBS
-    //        std::string gcode = //code.type == CustomGCode::ColorChange ? config->opt_string("color_change_gcode")    :
-    //                            code.type == CustomGCode::PausePrint  ? config->opt_string("machine_pause_gcode")     :
-    //                            code.type == CustomGCode::Template    ? config->opt_string("template_custom_gcode")   :
-    //                            code.type == CustomGCode::ToolChange  ? "tool_change"   : code.extra;
-    //        code_tree.put("<xmlattr>.gcode"     , gcode   );
-    //    }
-
-    //    pt::ptree& mode_tree = main_tree.add("mode", "");
-    //    // store mode of a custom_gcode_per_print_z
-    //    mode_tree.put("<xmlattr>.value", model.custom_gcode_per_print_z.mode == CustomGCode::Mode::SingleExtruder ? CustomGCode::SingleExtruderMode :
-    //                                     model.custom_gcode_per_print_z.mode == CustomGCode::Mode::MultiAsSingle ?  CustomGCode::MultiAsSingleMode :
-    //                                     CustomGCode::MultiExtruderMode);
-
-    //    if (!tree.empty()) {
-    //        std::ostringstream oss;
-    //        boost::property_tree::write_xml(oss, tree);
-    //        out = oss.str();
-
-    //        // Post processing("beautification") of the output string
-    //        boost::replace_all(out, "><", ">\n<");
-    //    }
-    //}
-
-    //if (!out.empty()) {
-    //    if (!mz_zip_writer_add_mem(&archive, CUSTOM_GCODE_PER_PRINT_Z_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
-    //        add_error("Unable to add custom Gcodes per print_z file to archive");
-    //        return false;
-    //    }
-    //}
-
-    //return true;
-}
 
 // Perform conversions based on the config values available.
 //FIXME provide a version of PrusaSlicer that stored the project file (3MF).

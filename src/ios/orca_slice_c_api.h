@@ -502,6 +502,22 @@ ORCA_API int orca_session_last_slice_stats(
     float *filament_mm3,
     int *layers);
 
+/** Native desktop Preview events for the active editing plate only. The JSON
+ * pointer is thread-local and remains valid until the next call on that thread.
+ * Tool numbers use Orca's one-based filament IDs. A delete requires a matching
+ * event. Successful edits invalidate the previous slice and require re-slicing.
+ */
+typedef enum orca_layer_action {
+    ORCA_LAYER_DELETE = -1,
+    ORCA_LAYER_PAUSE = 1,
+    ORCA_LAYER_FILAMENT = 2,
+    ORCA_LAYER_TEMPLATE = 3,
+    ORCA_LAYER_CUSTOM = 4
+} orca_layer_action_t;
+ORCA_API const char *orca_session_layer_actions_json(orca_session_t *s);
+ORCA_API int orca_session_set_layer_action(orca_session_t *s, double z, orca_layer_action_t action,
+                                            int filament, const char *text);
+
 /** All used material, including supports, flush and wipe tower, as in Preview.
  * Returns zero on success. The cost uses the current profiles' currency unit.
  */

@@ -84,6 +84,100 @@ final class OrcaEngine: ObservableObject {
     /// Layer scrubber bounds in Z for Cartesian jobs and native layer IDs for belt jobs.
     @Published var previewMaxZ: Float = 100
     @Published var previewMinZ: Float = 0
+    struct LayerEvent: Decodable, Identifiable, Sendable {
+        let z: Double
+        let kind: Int
+        let filament: Int
+        let text: String
+        var id: Double { z }
+
+        var title: String {
+            switch kind {
+            case 0: return String(localized: "Color change")
+            case 1: return String(localized: "Pause")
+            case 2: return String(localized: "Change to filament \(filament)")
+            case 3: return String(localized: "Custom template")
+            default: return String(localized: "Custom G-code")
+            }
+        }
+    }
+
+    @Published private(set) var layerEvents: [LayerEvent] = []
+
+    struct LayerEditorContext: Identifiable {
+        let id = UUID()
+        let source: URL
+        let plate: Int
+        let layer: Int
+        let height: Double
+        let existing: LayerEvent?
+        let pause: Bool
+        let template: Bool
+        let sequential: Bool
+        let filaments: [Int]
+    }
+
+    func layerEditor(at existing: LayerEvent? = nil) -> LayerEditorContext? {
+        guard let source = gcodeURL, !previewFromFile, hasModel, !sessionBusy, !sliceRunning, !presetsLoading,
+              let height = previewUpperLayerHeight, height > 0 else { return nil }
+        func configured(_ key: String) -> Bool {
+            !(getOption(key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let selected = existing ?? layerEvents.first { abs($0.z - Double(height)) < 0.0001 }
+        let z = selected?.z ?? Double(height)
+        let layer = existing == nil ? previewLayers.upper + 1 : 0
+        return LayerEditorContext(source: source, plate: currentPlateIndex, layer: layer, height: z, existing: selected,
+            pause: configured("machine_pause_gcode"), template: configured("template_custom_gcode"),
+            sequential: getOption("print_sequence") == "by object", filaments: physicalFilamentIndices)
+    }
+
+    @MainActor
+    func updateLayerAction(_ context: LayerEditorContext, kind: Int, filament: Int, text: String) async -> Bool {
+        #if ORCA_LINKED
+        guard requireIdleSession(), let session, hasModel, !previewFromFile,
+              gcodeURL == context.source, currentPlateIndex == context.plate, !text.utf8.contains(0) else {
+            lastMessage = String(localized: "Reopen the layer on the current plate.")
+            return false
+        }
+        let action: orca_layer_action_t
+        switch kind {
+        case -1: action = ORCA_LAYER_DELETE
+        case 1: action = ORCA_LAYER_PAUSE
+        case 2: action = ORCA_LAYER_FILAMENT
+        case 3: action = ORCA_LAYER_TEMPLATE
+        case 4: action = ORCA_LAYER_CUSTOM
+        default: return false
+        }
+        let snapshot = undoDir().appendingPathComponent("undo_\(UUID().uuidString).3mf")
+        let height = context.height
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Saving layer action…")
+        defer { sessionBusy = false }
+        let failure = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let s = OpaquePointer(bitPattern: bits),
+                  snapshot.path.withCString({ orca_session_snapshot(s, $0) }) == 0,
+                  let size = try? snapshot.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+                return String(localized: "Could not save the Undo step. Check available storage.")
+            }
+            guard text.withCString({ orca_session_set_layer_action(s, height, action, Int32(filament), $0) }) == 0 else {
+                return orca_session_last_error(s).map { String(cString: $0) } ?? String(localized: "Cannot edit this layer.")
+            }
+            return nil
+        }.value
+        if let failure {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = failure
+            return false
+        }
+        recordUndoSnapshot(snapshot, label: String(localized: "Layer action"))
+        invalidateSlice()
+        return true
+        #else
+        return false
+        #endif
+    }
+
     @Published var previewLayerHeights: [Float] = [] {
         didSet {
             previewLayers = PreviewLayerSelection(count: previewLayerHeights.count)
@@ -488,6 +582,7 @@ final class OrcaEngine: ObservableObject {
         previewBuilding = false
         gcodeURL = nil
         slicedPlates = []
+        layerEvents = []
         previewArchive = nil
         gcodeGeometry = nil
         previewLayerHeights = []
@@ -3086,6 +3181,9 @@ final class OrcaEngine: ObservableObject {
     private func publishPreview(_ preview: ProcessedPreview?, url: URL, reader: OpaquePointer? = nil) {
         guard let sess = reader ?? session else { return }
         gcodeURL = url
+        if !previewFromFile, let session, let json = orca_session_layer_actions_json(session) {
+            layerEvents = (try? JSONDecoder().decode([LayerEvent].self, from: Data(String(cString: json).utf8))) ?? []
+        }
         slicePercent = 100
         slicePhase = "Done"
         var t: Float = 0, fil: Float = 0

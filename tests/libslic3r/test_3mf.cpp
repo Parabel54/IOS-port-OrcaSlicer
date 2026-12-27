@@ -1,5 +1,6 @@
 
 #include <catch2/catch_test_macros.hpp>
+#include <array>
 #include <boost/filesystem/path.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_message.hpp>
@@ -170,6 +171,95 @@ TEST_CASE("Plate snapshots retain helper volume types and painted brim ears", "[
     REQUIRE(load_3mf(file.string().c_str(), restored_config, context, &geometry, true));
     for (const ModelObject *imported : geometry.objects)
         CHECK(imported->brim_points.empty());
+}
+
+TEST_CASE("Orca 3MF restores native layer events on their own plates", "[3MF][Regression]")
+{
+    const bool desktop_archive = GENERATE(false, true);
+    CAPTURE(desktop_archive);
+    ScopedTemporaryDir backup("orca_3mf_layer_events");
+    ScopedTemporaryFile file(".3mf");
+    const std::string path = file.string();
+    Model source;
+    source.set_backup_path(backup.string());
+    ModelObject *object = source.add_object();
+    object->add_volume(make_cube(8, 8, 8));
+    object->add_instance();
+
+    const std::string custom = "M117 \"<part & name>\"\r\n\tG4 P500\n";
+    source.plates_custom_gcodes[0] = {CustomGCode::SingleExtruder, {
+        {0.12345678912345678, CustomGCode::Custom, 1, "", custom},
+        {0.4, CustomGCode::PausePrint, 0, "Check part", "Resume after inspection"}}};
+    source.plates_custom_gcodes[2] = {CustomGCode::MultiAsSingle, {
+        {0.6, CustomGCode::Template, 0, "", ""},
+        {0.8, CustomGCode::ToolChange, 2, "#8A25BE", ""}}};
+
+    DynamicPrintConfig config;
+    config.set_key_value("machine_pause_gcode", new ConfigOptionString("M400\nM601"));
+    config.set_key_value("template_custom_gcode", new ConfigOptionString("M117 \"template\"\nG4 P10"));
+    if (desktop_archive) {
+        StoreParams params;
+        params.path = path;
+        params.model = &source;
+        params.config = &config;
+        params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence | SaveStrategy::SkipAuxiliary;
+        std::array<PlateData, 3> plates{};
+        for (int i = 0; i < 3; ++i) {
+            plates[i].plate_index = i;
+            params.plate_data_list.push_back(&plates[i]);
+        }
+        plates.front().objects_and_instances.emplace_back(0, 0);
+        REQUIRE(store_bbs_3mf(params));
+    } else {
+        REQUIRE(store_3mf(path.c_str(), &source, &config, false));
+    }
+
+    for (const bool restore_settings : {true, false}) {
+        CAPTURE(restore_settings);
+        Model restored;
+        DynamicPrintConfig restored_config;
+        ConfigSubstitutionContext substitutions{ForwardCompatibilitySubstitutionRule::EnableSilent};
+        if (desktop_archive) {
+            ScopedTemporaryDir restored_backup("orca_3mf_restored_layer_events");
+            restored.set_backup_path(restored_backup.string());
+            PlateDataPtrs plates;
+            std::vector<Preset*> presets;
+            bool is_bbl = false, is_orca = false;
+            Semver version;
+            const LoadStrategy strategy = restore_settings ? LoadStrategy::LoadModel | LoadStrategy::LoadConfig : LoadStrategy::LoadModel;
+            const bool loaded = load_bbs_3mf(path.c_str(), &restored_config, &substitutions, &restored, &plates,
+                &presets, &is_bbl, &is_orca, &version, nullptr, strategy);
+            release_PlateData_list(plates);
+            for (Preset* preset : presets)
+                delete preset;
+            REQUIRE(loaded);
+        } else if (restore_settings) {
+            REQUIRE(restore_3mf(path.c_str(), restored_config, substitutions, &restored));
+        } else {
+            REQUIRE(load_3mf(path.c_str(), restored_config, substitutions, &restored, true));
+        }
+        REQUIRE(restored.objects.size() == 1);
+        if (!restore_settings) {
+            CHECK(restored.plates_custom_gcodes.empty());
+            continue;
+        }
+        REQUIRE(restored.plates_custom_gcodes.size() == 2);
+        for (const auto& [index, expected] : source.plates_custom_gcodes) {
+            REQUIRE(restored.plates_custom_gcodes.count(index) == 1);
+            const auto& actual = restored.plates_custom_gcodes.at(index);
+            CHECK(actual.mode == expected.mode);
+            REQUIRE(actual.gcodes.size() == expected.gcodes.size());
+            for (size_t i = 0; i < expected.gcodes.size(); ++i) {
+                const auto& event = actual.gcodes[i];
+                const auto& reference = expected.gcodes[i];
+                CHECK_THAT(event.print_z, Catch::Matchers::WithinAbs(reference.print_z, 0));
+                CHECK(event.type == reference.type);
+                CHECK(event.extruder == reference.extruder);
+                CHECK(event.color == reference.color);
+                CHECK(event.extra == reference.extra);
+            }
+        }
+    }
 }
 
 TEST_CASE("Only explicit restoration of Orca 3MF projects retains settings and shared instances", "[3MF][Regression]")

@@ -59,6 +59,8 @@ On the current mobile branch, **Information → Object information** measures an
 
 **Layer navigation** follows desktop `IMSlider`. Tap the layer number to jump. Single layer keeps both ends of the range together and restores the last isolated layer when re-enabled from the full model. Manual scrubbing and playback use the selected layer range. The command index stays absolute within the job.
 
+**Layer actions** follow desktop `IMSlider::render_add_menu`. The plus beside the layer number edits the active sliced plate at that height. Pause and template use the printer preset. Custom commands and physical filament changes go to the shared print engine. Saving creates an Undo snapshot, invalidates the previous output, then slices again. Controls list existing events for edits and removal. Both project writers retain Orca’s per-layer XML. Standalone G-code remains read-only. As on desktop, by-object printing restricts insertions. The linked engine must verify actual output and project restoration.
+
 **Preview controls** include normal-mode estimates, per-role timing, usage, movement and event counts and a command window tied to the layer or move cursor. A native slice keeps a mapping of the pre-processing source to preserve the original movement line IDs. A separately imported file uses its own commands. For the reference cube, desktop standalone reports no total length despite the header recording 1215.32 mm. Mobile reports the processor's calculated length. Unknown material density must not be replaced with an assumed PLA weight. Simulator verification and additional time modes remain outstanding.
 
 ## File exports

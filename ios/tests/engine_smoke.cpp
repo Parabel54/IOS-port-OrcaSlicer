@@ -663,8 +663,40 @@ int main(int argc, char **argv)
                      std::equal(restored.second.begin(), restored.second.end(), smoothed.second.begin(),
                          [](const auto &a, const auto &b) { return std::fabs(a.z-b.z) < 1e-5 && std::fabs(a.height-b.height) < 1e-5; }),
                      "3MF preserves the native variable-layer curve") ||
+            !require(orca_session_set_layer_action(layers.get(), 0., ORCA_LAYER_CUSTOM, 1, "M117 invalid") != 0 &&
+                     orca_session_set_layer_action(layers.get(), 0.5, ORCA_LAYER_CUSTOM, 1, "  ") != 0 &&
+                     orca_session_set_layer_action(layers.get(), 0.5, ORCA_LAYER_FILAMENT, 99999, "") != 0 &&
+                     orca_session_set_layer_action(layers.get(), 0.5, ORCA_LAYER_DELETE, 0, "") != 0,
+                     "reject missing, blank and unavailable layer actions")) return 4;
+        // Use separated stops within a variable-height print. The native tool
+        // ordering code assigns each event to the nearest actual printed layer.
+        const std::string actions = directory + "/layer-actions.3mf";
+        auto events = [&] {
+            const char *json = orca_session_layer_actions_json(layers.get());
+            return json ? std::string(json) : std::string();
+        };
+        if (!require(orca_session_set_option(layers.get(), "machine_pause_gcode", "M117 ORCA_PAUSE_LOCAL") == 0 &&
+                     orca_session_set_option(layers.get(), "template_custom_gcode", "M117 ORCA_TEMPLATE_LOCAL") == 0 &&
+                     orca_session_set_layer_action(layers.get(), 2.4, ORCA_LAYER_TEMPLATE, 0, "") == 0 &&
+                     orca_session_set_layer_action(layers.get(), 1.6, ORCA_LAYER_PAUSE, 0, "") == 0 &&
+                     orca_session_set_layer_action(layers.get(), 0.8, ORCA_LAYER_CUSTOM, 0, "M117 REPLACED") == 0 &&
+                     orca_session_set_layer_action(layers.get(), double(0.8f), ORCA_LAYER_CUSTOM, 0, "M117 ORCA_CUSTOM_LOCAL") == 0 &&
+                     events().find("REPLACED") == std::string::npos &&
+                     orca_session_snapshot(layers.get(), actions.c_str()) == 0 &&
+                     orca_session_set_layer_action(layers.get(), 0.8, ORCA_LAYER_DELETE, 0, nullptr) == 0 &&
+                     events().find("ORCA_CUSTOM_LOCAL") == std::string::npos &&
+                     orca_session_restore_snapshot(layers.get(), actions.c_str()) == 0 &&
+                     events().find("ORCA_CUSTOM_LOCAL") != std::string::npos,
+                     "insert, replace, save, delete and restore layer actions") ||
             !require(orca_session_slice_to_gcode(layers.get(), (directory + "/variable-layers.gcode").c_str()) == 0,
                      "slice using the restored adaptive profile")) return 4;
+        std::ifstream event_file(directory + "/variable-layers.gcode");
+        const std::string emitted((std::istreambuf_iterator<char>(event_file)), std::istreambuf_iterator<char>());
+        const auto custom = emitted.find("\nM117 ORCA_CUSTOM_LOCAL\n");
+        const auto pause = emitted.find("\nM117 ORCA_PAUSE_LOCAL\n");
+        const auto templ = emitted.find("\nM117 ORCA_TEMPLATE_LOCAL\n");
+        if (!require(custom < pause && pause < templ && templ != std::string::npos,
+                     "custom, pause and template commands occur in native layer order")) return 4;
         orca_preview_segment_t *moves = nullptr;
         size_t count = 0, total = 0;
         const int exported = orca_session_export_preview(layers.get(), &moves, &count, &total);
@@ -703,7 +735,11 @@ int main(int argc, char **argv)
         if (!require(raft.first.is_custom && !raft.second.empty() && raft.second.front().z == 0 &&
                      height_at(raft.second, raft_z) > 0.2,
                      "raft stroke retains the base and increases layer heights near it")) return 4;
+        if (!require(orca_session_clear_model(layers.get()) == 0 &&
+                     orca_session_add_primitive(layers.get(), 0, 5, 5, 5) == 0 && events() == "[]",
+                     "an empty plate never inherits the previous plate's layer actions")) return 4;
         std::printf("PASS: native graphical layer brush actions, interpolation, undo, isolation, raft and preview invalidation\n");
+        std::printf("PASS: custom G-code, printer pause and template layer events, replacement and plate isolation\n");
     }
     // All desktop primitives must be real, bed-placed engine objects.
     for (int kind = 0; kind < 6; ++kind) {

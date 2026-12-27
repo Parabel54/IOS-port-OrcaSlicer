@@ -248,6 +248,13 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["Hide preview controls"].tap()
         waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         attachScreenshot("preview-navigation")
+        let action = app.buttons["preview-layer-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.tap()
+        XCTAssertTrue(app.navigationBars["Layer action"].waitForExistence(timeout: 8))
+        attachScreenshot("preview-layer-actions")
+        app.buttons["Cancel"].firstMatch.tap()
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         app.buttons["Device"].tap()
         captureDevice(app)
         XCTAssertTrue(app.buttons["Prepare"].isHittable)
@@ -310,6 +317,7 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["Hide preview controls"].tap()
         waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         attachScreenshot("standalone-gcode-preview")
+        XCTAssertFalse(app.buttons["preview-layer-action"].exists, "An external job is read-only")
         let jump = app.buttons["preview-jump-to-layer"]
         jump.tap()
         let prompt = app.alerts["Jump to layer"]

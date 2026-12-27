@@ -26,6 +26,7 @@
 #include "libslic3r_version.h"
 
 #include "bbs_3mf.hpp"
+#include "CustomGCode3mf.hpp"
 
 #include <boost/assert/source_location.hpp>
 #include <ios>
@@ -241,7 +242,6 @@ const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/layer_config_ranges.xml";
 const std::string BRIM_EAR_POINTS_FILE = "Metadata/brim_ear_points.txt";
 /*const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";*/
-const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/custom_gcode_per_layer.xml";
 const std::string AUXILIARY_DIR = "Auxiliaries/";
 const std::string PROJECT_EMBEDDED_PRINT_PRESETS_FILE = "Metadata/print_setting_";
 const std::string PROJECT_EMBEDDED_SLICE_PRESETS_FILE = "Metadata/process_settings_";
@@ -1301,7 +1301,6 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         void _extract_sla_drain_holes_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_brim_ear_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
 
-        void _extract_custom_gcode_per_print_z_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_filament_sequence_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
 
         void _extract_print_config_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, DynamicPrintConfig& config, ConfigSubstitutionContext& subs_context, const std::string& archive_filename);
@@ -2081,9 +2080,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     // extract slic3r layer config ranges file
                     _extract_project_embedded_presets_from_archive(archive, stat, project_presets, model, Preset::TYPE_PRINTER);
                 }
-                else if (!dont_load_config && boost::algorithm::iequals(name, CUSTOM_GCODE_PER_PRINT_Z_FILE)) {
-                    // extract slic3r layer config ranges file
-                    _extract_custom_gcode_per_print_z_from_archive(archive, stat);
+                else if (!dont_load_config && boost::algorithm::iequals(name, CustomGCode::layer_events_archive_path)) {
+                    if (!CustomGCode::read_layer_events_3mf(archive, stat, model.plates_custom_gcodes))
+                        add_error("Unable to read custom G-code per layer");
                 }
                 else if (boost::algorithm::iequals(name, BBS_MODEL_CONFIG_FILE)) {
                     // extract slic3r model config file
@@ -3409,92 +3408,6 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 continue;
             if (filename.compare(svg->path_in_3mf) == 0)
                 svg->file_data = m_path_to_emboss_shape_files[filename];
-        }
-    }
-
-    void _BBS_3MF_Importer::_extract_custom_gcode_per_print_z_from_archive(::mz_zip_archive &archive, const mz_zip_archive_file_stat &stat)
-    {
-        //BBS: add plate tree related logic
-        if (stat.m_uncomp_size > 0) {
-            std::string buffer((size_t)stat.m_uncomp_size, 0);
-            mz_bool res = mz_zip_reader_extract_file_to_mem(&archive, stat.m_filename, (void*)buffer.data(), (size_t)stat.m_uncomp_size, 0);
-            if (res == 0) {
-                add_error("Error while reading custom Gcodes per height data to buffer");
-                return;
-            }
-
-            std::istringstream iss(buffer); // wrap returned xml to istringstream
-            pt::ptree main_tree;
-            pt::read_xml(iss, main_tree);
-
-            if (main_tree.front().first != "custom_gcodes_per_layer")
-                return;
-
-            auto extract_code = [this](int plate_id, pt::ptree code_tree) {
-                for (const auto& code : code_tree) {
-                    if (code.first == "mode") {
-                        pt::ptree tree = code.second;
-                        std::string mode = tree.get<std::string>("<xmlattr>.value");
-                        m_model->plates_custom_gcodes[plate_id - 1].mode = mode == CustomGCode::SingleExtruderMode ? CustomGCode::Mode::SingleExtruder :
-                            mode == CustomGCode::MultiAsSingleMode ? CustomGCode::Mode::MultiAsSingle :
-                            CustomGCode::Mode::MultiExtruder;
-                    }
-                    if (code.first == "layer") {
-                        pt::ptree tree = code.second;
-                        double print_z = tree.get<double>("<xmlattr>.top_z");
-                        int extruder = tree.get<int>("<xmlattr>.extruder");
-                        std::string color = tree.get<std::string>("<xmlattr>.color");
-
-                        CustomGCode::Type   type;
-                        std::string         extra;
-                        pt::ptree attr_tree = tree.find("<xmlattr>")->second;
-                        if (attr_tree.find("type") == attr_tree.not_found()) {
-                            // It means that data was saved in old version (2.2.0 and older) of PrusaSlicer
-                            // read old data ...
-                            std::string gcode = tree.get<std::string>("<xmlattr>.gcode");
-                            // ... and interpret them to the new data
-                            type = gcode == "M600" ? CustomGCode::ColorChange :
-                                gcode == "M601" ? CustomGCode::PausePrint :
-                                gcode == "tool_change" ? CustomGCode::ToolChange : CustomGCode::Custom;
-                            extra = type == CustomGCode::PausePrint ? color :
-                                type == CustomGCode::Custom ? gcode : "";
-                        }
-                        else {
-                            type = static_cast<CustomGCode::Type>(tree.get<int>("<xmlattr>.type"));
-                            extra = tree.get<std::string>("<xmlattr>.extra");
-                        }
-                        m_model->plates_custom_gcodes[plate_id - 1].gcodes.push_back(CustomGCode::Item{ print_z, type, extruder, color, extra });
-                    }
-                }
-            };
-
-            m_model->plates_custom_gcodes.clear();
-
-            bool has_plate_info = false;
-            for (const auto& element : main_tree.front().second) {
-                if (element.first == "plate") {
-                    has_plate_info = true;
-
-                    int plate_id = -1;
-                    pt::ptree code_tree = element.second;
-                    for (const auto& code : code_tree) {
-                        if (code.first == "plate_info") {
-                            plate_id = code.second.get<int>("<xmlattr>.id");
-                        }
-
-                    }
-                    if (plate_id == -1)
-                        continue;
-
-                    extract_code(plate_id, code_tree);
-                }
-            }
-
-            if (!has_plate_info) {
-                int plate_id = 1;
-                pt::ptree code_tree = main_tree.front().second;
-                extract_code(plate_id, code_tree);
-            }
         }
     }
 
@@ -6306,7 +6219,6 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool _add_slice_info_config_file_to_archive(mz_zip_archive &archive, const Model &model, PlateDataPtrs &plate_data_list, const ObjectToObjectDataMap &objects_data, const DynamicPrintConfig& config);
         bool _add_filament_sequence_file_to_archive(mz_zip_archive& archive, const PlateDataPtrs& plate_data_list);
         bool _add_gcode_file_to_archive(mz_zip_archive& archive, const Model& model, PlateDataPtrs& plate_data_list, Export3mfProgressFn proFn = nullptr);
-        bool _add_custom_gcode_per_print_z_file_to_archive(mz_zip_archive& archive, Model& model, const DynamicPrintConfig* config);
         bool _add_auxiliary_dir_to_archive(mz_zip_archive &archive, const std::string &aux_dir, PackingTemporaryData &data);
 
         static int convert_instance_id_to_resource_id(const Model& model, int obj_id, int instance_id)
@@ -6753,9 +6665,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 if (cb_cancel) return false;
             }
 
-            // Adds custom gcode per height file ("Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml").
-            // All custom gcode per height of whole Model are stored here
-            if (!_add_custom_gcode_per_print_z_file_to_archive(archive, model, config)) { return false; }
+            if (!CustomGCode::write_layer_events_3mf(archive, model.plates_custom_gcodes, config)) {
+                add_error("Unable to add custom G-code per layer");
+                return false;
+            }
 
             // BBS progress point
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ":" << __LINE__ << boost::format(", before add project_settings\n");
@@ -9088,63 +9001,6 @@ bool _BBS_3MF_Exporter::_add_gcode_file_to_archive(mz_zip_archive& archive, cons
         }
     }
     return result;
-}
-
-bool _BBS_3MF_Exporter::_add_custom_gcode_per_print_z_file_to_archive(mz_zip_archive& archive, Model& model, const DynamicPrintConfig* config)
-{
-    //BBS: add plate tree related logic
-    std::string out = "";
-    bool has_custom_gcode = false;
-    pt::ptree tree;
-    pt::ptree& main_tree = tree.add("custom_gcodes_per_layer", "");
-    for (auto custom_gcodes : model.plates_custom_gcodes) {
-            has_custom_gcode = true;
-            pt::ptree& plate_tree = main_tree.add("plate", "");
-            pt::ptree& plate_idx_tree = plate_tree.add("plate_info", "");
-            plate_idx_tree.put("<xmlattr>.id", custom_gcodes.first + 1);
-
-            // store data of custom_gcode_per_print_z
-            for (const CustomGCode::Item& code : custom_gcodes.second.gcodes) {
-                pt::ptree& code_tree = plate_tree.add("layer", "");
-                code_tree.put("<xmlattr>.top_z", code.print_z);
-                code_tree.put("<xmlattr>.type", static_cast<int>(code.type));
-                code_tree.put("<xmlattr>.extruder", code.extruder);
-                code_tree.put("<xmlattr>.color", code.color);
-                code_tree.put("<xmlattr>.extra", code.extra);
-
-                //BBS
-                std::string gcode = //code.type == CustomGCode::ColorChange ? config->opt_string("color_change_gcode")    :
-                    code.type == CustomGCode::PausePrint ? config->opt_string("machine_pause_gcode") :
-                    code.type == CustomGCode::Template ? config->opt_string("template_custom_gcode") :
-                    code.type == CustomGCode::ToolChange ? "tool_change" : code.extra;
-                code_tree.put("<xmlattr>.gcode", gcode);
-            }
-
-            pt::ptree& mode_tree = plate_tree.add("mode", "");
-            // store mode of a custom_gcode_per_print_z
-            mode_tree.put("<xmlattr>.value", custom_gcodes.second.mode == CustomGCode::Mode::SingleExtruder ? CustomGCode::SingleExtruderMode :
-                custom_gcodes.second.mode == CustomGCode::Mode::MultiAsSingle ? CustomGCode::MultiAsSingleMode :
-                CustomGCode::MultiExtruderMode);
-
-    }
-    if (has_custom_gcode) {
-        std::ostringstream oss;
-        boost::property_tree::write_xml(oss, tree);
-        out = oss.str();
-
-        // Post processing("beautification") of the output string
-        boost::replace_all(out, "><", ">\n<");
-    }
-
-    if (!out.empty()) {
-        if (!mz_zip_writer_add_mem(&archive, CUSTOM_GCODE_PER_PRINT_Z_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
-            add_error("Unable to add custom Gcodes per print_z file to archive");
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << boost::format(", Unable to add custom Gcodes per print_z file to archive\n");
-            return false;
-        }
-    }
-
-    return true;
 }
 
 bool _BBS_3MF_Exporter::_add_auxiliary_dir_to_archive(mz_zip_archive &archive, const std::string &aux_dir, PackingTemporaryData &data)
