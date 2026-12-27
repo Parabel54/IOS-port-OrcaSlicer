@@ -10,10 +10,15 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     var cloudPrinterID: String? = nil
     var serialNumber: String? = nil
     var queueSlug: String? = nil
+    var obicoPrinterID: String? = nil
     var prusaLink: PrusaLinkPreferences? = nil
     var remoteAddress: String? = nil
     var useRemote: Bool? = nil
-    var connectionAddress: String { useRemote == true ? (remoteAddress ?? address) : address }
+    var connectionAddress: String {
+        guard useRemote == true, let remoteAddress else { return address }
+        if kind == ObicoClient.kind, !ObicoClient.allowsRoute(from: address, to: remoteAddress) { return address }
+        return remoteAddress
+    }
 
     static func validatedURL(_ address: String) -> URL? {
         guard let parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -49,6 +54,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
 
     static func validatedAddress(_ address: String, kind: String) -> URL? {
         if kind == "Flashforge TCP" { return validatedTCPURL(address) }
+        if kind == ObicoClient.kind { return ObicoClient.validatedEndpoint(address) }
         guard bareAddressKinds.contains(kind) else { return validatedURL(address) }
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         return validatedURL(text.contains("://") ? text : "http://" + text)
@@ -59,7 +65,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     }
 
     static func savedRemoteAddress(_ address: String, validated: URL?, kind: String) -> String? {
-        if bareAddressKinds.contains(kind) { return validated?.absoluteString }
+        if bareAddressKinds.contains(kind) || kind == ObicoClient.kind { return validated?.absoluteString }
         return address.isEmpty ? nil : address
     }
 }
@@ -195,7 +201,7 @@ final class PrinterConnections: ObservableObject {
     }
 
     func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil,
-              queueSlug: String? = nil, prusaLink: PrusaLinkConnectionOptions? = nil) {
+              queueSlug: String? = nil, obicoPrinterID: String? = nil, prusaLink: PrusaLinkConnectionOptions? = nil) {
         guard canSave else { return }
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -210,13 +216,19 @@ final class PrinterConnections: ObservableObject {
             let address = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let queue = kind == RepetierClient.kind ? queueSlug : nil
             if kind == RepetierClient.kind, !RepetierClient.validQueueSlug(queue ?? "") { throw RepetierError.queue }
+            let obicoID = kind == ObicoClient.kind ? obicoPrinterID : nil
+            let key = kind == ObicoClient.kind ? try ObicoClient.validatedToken(apiKey) : apiKey
+            if kind == ObicoClient.kind, !ObicoPrinter.validID(obicoID ?? "") { throw ObicoError.printer }
             let prusaOptions = kind == PrusaLinkClient.kind ? prusaLink : nil
-            let existing = printers.firstIndex { $0.address == address && $0.kind == kind && $0.queueSlug == queue }
+            let existing = printers.firstIndex {
+                $0.address == address && $0.kind == kind && $0.queueSlug == queue && $0.obicoPrinterID == obicoID
+            }
             let printer = PrinterConnection(id: existing.map { printers[$0].id } ?? UUID(),
                                             name: name, address: address, kind: kind,
                                             cloudPrinterID: existing.flatMap { printers[$0].cloudPrinterID },
                                             serialNumber: serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
                                             queueSlug: queue,
+                                            obicoPrinterID: obicoID,
                                             prusaLink: prusaOptions.map { PrusaLinkPreferences(mode: $0.authentication.mode, storage: $0.storage) },
                                             remoteAddress: existing.flatMap { printers[$0].remoteAddress },
                                             useRemote: existing.flatMap { printers[$0].useRemote })
@@ -225,7 +237,7 @@ final class PrinterConnections: ObservableObject {
             let data = try JSONEncoder().encode(updated)
             if PrinterConnection.hasCredential(kind: kind) {
                 let credential = try prusaOptions?.authentication.keychainValue()
-                    ?? (kind == DuetClient.kind ? apiKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                    ?? (kind == DuetClient.kind ? key : key.trimmingCharacters(in: .whitespacesAndNewlines))
                 try credentials.write(printer.id, credential)
             }
             defaults.set(data, forKey: storageKey)
@@ -244,6 +256,10 @@ final class PrinterConnections: ObservableObject {
             guard trimmed.isEmpty || route != nil else {
                 if printers[index].kind == "Flashforge TCP" { throw ConnectionError.invalidTCPAddress }
                 throw ConnectionError.invalidAddress
+            }
+            if printer.kind == ObicoClient.kind, let route,
+               !ObicoClient.allowsRoute(from: printer.address, to: route.absoluteString) {
+                throw ObicoError.route
             }
             var updated = printers
             updated[index].remoteAddress = PrinterConnection.savedRemoteAddress(trimmed, validated: route, kind: printer.kind)
@@ -889,6 +905,205 @@ struct RepetierClient {
     private func decode<Value: Decodable>(_ type: Value.Type, _ data: Data) throws -> Value {
         do { return try JSONDecoder().decode(type, from: data) }
         catch { throw RepetierError.invalidResponse }
+    }
+}
+
+struct ObicoPrinter: Decodable, Identifiable {
+    let id: String
+    let name: String
+    var displayLabel: String { String(localized: "\(name) [\(id)]") }
+
+    private enum CodingKeys: String, CodingKey { case id, name }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        if let number = try? fields.decode(Int64.self, forKey: .id) { id = String(number) }
+        else { id = try fields.decode(String.self, forKey: .id) }
+        name = try fields.decode(String.self, forKey: .name)
+        guard Self.validID(id), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.rangeOfCharacter(from: .controlCharacters) == nil else { throw ObicoError.invalidResponse }
+    }
+
+    static func validID(_ value: String) -> Bool {
+        guard let number = Int64(value), number > 0 else { return false }
+        return String(number) == value
+    }
+}
+
+enum ObicoError: LocalizedError {
+    case token, printer, invalidResponse, login, route, loginRequiresHTTPS
+
+    var errorDescription: String? {
+        switch self {
+        case .token: return String(localized: "Sign in to Obico or enter a valid access token.")
+        case .printer: return String(localized: "Connect to Obico and choose an available printer.")
+        case .invalidResponse: return String(localized: "The host returned an invalid Obico response.")
+        case .login: return String(localized: "Obico sign-in did not complete. Try again or enter an access token.")
+        case .route: return String(localized: "The Obico route must use the same scheme, host and port as the saved server.")
+        case .loginRequiresHTTPS: return String(localized: "Obico sign-in requires HTTPS. Enter an access token for an HTTP server.")
+        }
+    }
+}
+
+struct ObicoLogin: Identifiable {
+    let endpoint: URL
+    let authorizationURL: URL
+    let callbackURL: URL
+    let id: UUID
+
+    init(endpoint: URL) throws {
+        guard let endpoint = ObicoClient.validatedEndpoint(endpoint.absoluteString) else { throw ConnectionError.invalidAddress }
+        guard endpoint.scheme == "https" else { throw ObicoError.loginRequiresHTTPS }
+        let id = UUID()
+        let authorization = ObicoClient.url(at: endpoint, path: "o/authorize/")
+        var parts = URLComponents(url: authorization, resolvingAgainstBaseURL: false)!
+        parts.queryItems = [
+            .init(name: "response_type", value: "token"),
+            .init(name: "client_id", value: "OrcaSlicer"),
+            .init(name: "hide_navbar", value: "true"),
+            .init(name: "state", value: id.uuidString)
+        ]
+        guard let url = parts.url else { throw ConnectionError.invalidAddress }
+        self.endpoint = endpoint
+        self.authorizationURL = url
+        self.callbackURL = ObicoClient.url(at: endpoint, path: "orca_slicer/authorized/")
+        self.id = id
+    }
+
+    func acceptsOrigin(_ url: URL) -> Bool {
+        url.user == nil && url.password == nil && ObicoClient.sameOrigin(endpoint, url)
+    }
+
+    func result(for url: URL) -> Result<String, ObicoError>? {
+        guard acceptsOrigin(url), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.percentEncodedPath == URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+            return nil
+        }
+        guard parts.query == nil, let fragment = parts.percentEncodedFragment,
+              let fields = URLComponents(string: "?" + fragment)?.queryItems else { return .failure(.login) }
+        let state = fields.filter { $0.name == "state" }
+        let token = fields.filter { $0.name == "access_token" }
+        let type = fields.filter { $0.name == "token_type" }
+        guard state.count == 1, state[0].value == id.uuidString,
+              type.count == 1, type[0].value?.lowercased() == "bearer",
+              token.count == 1, let value = token[0].value,
+              !fields.contains(where: { $0.name == "error" }),
+              let accessToken = try? ObicoClient.validatedToken(value), accessToken == value else { return .failure(.login) }
+        return .success(accessToken)
+    }
+}
+
+struct ObicoClient {
+    static let kind = "Obico"
+    static let defaultAddress = "https://app.obico.io"
+
+    private struct Version: Decodable { let version: String }
+
+    let endpoint: URL
+    private let token: String
+    private let session: URLSession
+
+    init(address: String, token: String, session: URLSession? = nil) throws {
+        guard let endpoint = Self.validatedEndpoint(address) else { throw ConnectionError.invalidAddress }
+        self.endpoint = endpoint
+        self.token = try Self.validatedToken(token)
+        self.session = session ?? PrinterHostHTTP.session
+    }
+
+    static func validatedEndpoint(_ address: String) -> URL? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              !text.contains("\\"),
+              let url = PrinterConnection.validatedURL(text.contains("://") ? text : "https://" + text),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme?.lowercased(), let host = parts.host,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)
+                .union(CharacterSet(charactersIn: "%@/\\"))) == nil,
+              scheme == "https" || host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) != "app.obico.io" else { return nil }
+        let safePath = parts.percentEncodedPath.split(separator: "/").allSatisfy { segment in
+            guard let decoded = segment.removingPercentEncoding else { return false }
+            return decoded != "." && decoded != ".." && !decoded.contains("/") && !decoded.contains("\\")
+                && decoded.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+        guard safePath else { return nil }
+        parts.scheme = scheme
+        while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+        return parts.url
+    }
+
+    static func validatedToken(_ text: String) throws -> String {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+        let core = token.prefix(while: { $0 != "=" })
+        guard !core.isEmpty, token.utf8.count <= 4096,
+              core.allSatisfy({ alphabet.contains($0) }), token.dropFirst(core.count).allSatisfy({ $0 == "=" }) else {
+            throw ObicoError.token
+        }
+        return token
+    }
+
+    static func allowsRoute(from address: String, to remote: String) -> Bool {
+        guard let original = validatedEndpoint(address), let target = validatedEndpoint(remote) else { return false }
+        return sameOrigin(original, target)
+    }
+
+    static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
+        guard let scheme = first.scheme?.lowercased(), scheme == second.scheme?.lowercased(),
+              let host = first.host?.lowercased(), host == second.host?.lowercased() else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return (first.port ?? defaultPort) == (second.port ?? defaultPort)
+    }
+
+    static func url(at endpoint: URL, path: String) -> URL {
+        var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
+        parts.percentEncodedPath += "/" + path
+        return parts.url!
+    }
+
+    static func controlURL(address: String, printerID: String) -> URL? {
+        guard ObicoPrinter.validID(printerID), let endpoint = validatedEndpoint(address) else { return nil }
+        return url(at: endpoint, path: "printers/\(printerID)/control/")
+    }
+
+    func printers() async throws -> [ObicoPrinter] {
+        let info = try await send("api/v1/version/")
+        guard let version = try? JSONDecoder().decode(Version.self, from: info), !version.version.isEmpty else {
+            throw ObicoError.invalidResponse
+        }
+        let data = try await send("api/v1/printers/")
+        guard let printers = try? JSONDecoder().decode([ObicoPrinter].self, from: data),
+              Set(printers.map(\.id)).count == printers.count else { throw ObicoError.invalidResponse }
+        return printers
+    }
+
+    func upload(source: URL, printerID: String, folder: String = "", start: Bool) async throws -> String {
+        guard ObicoPrinter.validID(printerID) else { throw ObicoError.printer }
+        let path = try PrinterHostHTTP.uploadFolder(folder)
+        let filename = source.lastPathComponent
+        let body = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [
+            ("print", start ? "true" : "false"), ("path", path), ("printer_id", printerID), ("filename", filename)
+        ])
+        defer { try? FileManager.default.removeItem(at: body.url) }
+        let available = try await printers()
+        guard available.contains(where: { $0.id == printerID }) else { throw ObicoError.printer }
+        _ = try await send("api/v1/g_code_files/", upload: body)
+        return filename
+    }
+
+    private func send(_ path: String, upload: PrinterHostHTTP.UploadBody? = nil) async throws -> Data {
+        var request = URLRequest(url: Self.url(at: endpoint, path: path), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: upload == nil ? 10 : 120)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let upload {
+            request.httpMethod = "POST"
+            request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            return try await PrinterHostHTTP.performTransfer(request, session: session, file: upload?.url)
+        } catch PrinterFileTransferError.http(let status) where status == 401 || status == 403 {
+            throw ObicoError.token
+        }
     }
 }
 

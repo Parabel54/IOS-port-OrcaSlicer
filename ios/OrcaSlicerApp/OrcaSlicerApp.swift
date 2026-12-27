@@ -360,6 +360,11 @@ struct OrcaRootView: View {
         .sheet(isPresented: $showMeasurements) {
             SelectionMeasurementsPanel(engine: engine)
         }
+        .sheet(item: $obicoLogin) { login in
+            ObicoLoginSheet(login: login) { result in
+                Task { await completeObicoLogin(login, result: result) }
+            }
+        }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
         .sheet(isPresented: $showDockPanel) {
             BundledDockPanel(plate: { engine.pluginPlate() }, dismiss: { showDockPanel = false })
@@ -508,6 +513,10 @@ struct OrcaRootView: View {
         .onChange(of: engine.sessionBusy) { importing in if !importing { importPendingDocuments(); importCloudPresetsIfReady() } }
         .onChange(of: engine.gcodeURL) { source in
             if let job = serialHostUploadedJob, job.source != source { invalidateSerialHostUpload() }
+            if let request = obicoPrintRequest, request.source != source {
+                obicoPrintRequest = nil
+                confirmHostStart = false
+            }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { loading in
@@ -637,6 +646,7 @@ struct OrcaRootView: View {
         case prusalink = "PrusaLink"
         case duet = "Duet"
         case repetier = "Repetier Server"
+        case obico = "Obico"
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
         case mks = "MKS"
@@ -652,6 +662,7 @@ struct OrcaRootView: View {
             case .prusalink: return "PrusaLink host"
             case .duet: return "Duet / RepRapFirmware host"
             case .repetier: return "Repetier Server host"
+            case .obico: return "Obico server"
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
             case .mks: return "MKS host"
@@ -668,6 +679,7 @@ struct OrcaRootView: View {
             case .prusalink: return "http://prusa.local"
             case .duet: return "duet.local"
             case .repetier: return "http://repetier.local:3344"
+            case .obico: return ObicoClient.defaultAddress
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
             case .mks: return "mks.local"
@@ -681,6 +693,7 @@ struct OrcaRootView: View {
             switch self {
             case .duet: return "Duet password (optional)"
             case .repetier: return "Repetier Server API key"
+            case .obico: return "Obico access token"
             case .astrobox: return "AstroBox API key (optional)"
             case .flashforge: return "Flashforge LAN access code"
             default: return "API key (optional)"
@@ -708,6 +721,10 @@ struct OrcaRootView: View {
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
     @State private var repetierPrintRequest: RepetierPrintRequest?
+    @State private var obicoPrinters: [ObicoPrinter] = []
+    @State private var obicoPrinterID = ""
+    @State private var obicoLogin: ObicoLogin?
+    @State private var obicoPrintRequest: ObicoPrintRequest?
     @State private var uploadFolder = ""
     @State private var astroBoxPrintRequest: AstroBoxPrintRequest?
     @State private var confirmHostStart = false
@@ -740,6 +757,17 @@ struct OrcaRootView: View {
         let source: URL
         let endpoint: URL
         let queue: RepetierQueue
+    }
+
+    private struct ObicoPrintRequest {
+        let source: URL
+        let endpoint: URL
+        let printer: ObicoPrinter
+        let folder: String
+
+        var destination: String {
+            folder.isEmpty ? source.lastPathComponent : "\(folder)/\(source.lastPathComponent)"
+        }
     }
 
     private struct AstroBoxPrintRequest {
@@ -797,6 +825,7 @@ struct OrcaRootView: View {
                                         kind: hostType.rawValue, apiKey: hostType.hasCredential ? octoApiKey : "",
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
+                                        obicoPrinterID: hostType == .obico ? obicoPrinterID : nil,
                                         prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil,
                                         onOpenPresets: { showProcess = true }) { printer in
                     selectPrinterConnection(printer)
@@ -909,6 +938,8 @@ struct OrcaRootView: View {
                     prusaLinkAuthMode = .apiKey
                     prusaLinkUsername = ""
                     flashforgeSerial = ""
+                    if type == .obico { printerHost = ObicoClient.defaultAddress }
+                    else if hostType == .obico { printerHost = "" }
                     hostType = type
                 })) {
                     ForEach(PrinterHostType.allCases) { t in
@@ -959,8 +990,9 @@ struct OrcaRootView: View {
 
                 if hostType == .flashforge { flashforgeConnectionOptions }
                 if hostType == .repetier { repetierQueueOptions }
+                if hostType == .obico { obicoConnectionOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
-                if hostType == .astrobox || hostType == .flashair { storageHostOptions }
+                if [.astrobox, .flashair, .obico].contains(hostType) { storageHostOptions }
                 if hostType == .mks {
                     Text("MKS uploads over HTTP and uses TCP port 8080 to connect and start prints.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -1052,6 +1084,8 @@ struct OrcaRootView: View {
                         } message: {
                             if let request = repetierPrintRequest {
                                 Text("Send \(request.source.lastPathComponent) to \(request.queue.displayLabel) on \(request.endpoint.absoluteString)?")
+                            } else if let request = obicoPrintRequest {
+                                Text("Send and print \(request.destination) on \(request.printer.displayLabel) at \(request.endpoint.absoluteString)?")
                             } else if let request = astroBoxPrintRequest {
                                 Text("Send and print \(request.destination) on \(request.endpoint.absoluteString)?")
                             } else if let job = duetUploadedJob {
@@ -1163,7 +1197,7 @@ struct OrcaRootView: View {
             let endpoint = PrinterConnection.validatedAddress(printerHost, kind: kind.rawValue)
             return serialHostUploadedJob?.matches(kind: kind, endpoint: endpoint, source: engine.gcodeURL) == true
         }
-        if hostType == .repetier || hostType == .astrobox { return canUploadGCode }
+        if [.repetier, .astrobox, .obico].contains(hostType) { return canUploadGCode }
         if hostType == .duet {
             return duetUploadedJob != nil && engine.gcodeURL == duetUploadedJob?.source
                 && PrinterConnection.validatedAddress(printerHost, kind: DuetClient.kind) == duetUploadedJob?.endpoint
@@ -1181,6 +1215,7 @@ struct OrcaRootView: View {
     private var canUploadGCode: Bool {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
+        if hostType == .obico { return selectedObicoPrinter != nil }
         if hostType == .astrobox || hostType == .flashair || hostType.serialKind != nil {
             return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
         }
@@ -1227,6 +1262,10 @@ struct OrcaRootView: View {
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
+        obicoPrinters = []
+        obicoPrinterID = ""
+        obicoLogin = nil
+        obicoPrintRequest = nil
         uploadFolder = ""
         astroBoxPrintRequest = nil
         confirmHostStart = false
@@ -1261,6 +1300,7 @@ struct OrcaRootView: View {
             }
             flashforgeSerial = printer.serialNumber ?? ""
             repetierQueueSlug = printer.queueSlug ?? ""
+            obicoPrinterID = printer.obicoPrinterID ?? ""
             printerStatus = "Selected \(printer.name)"
         } catch { connections.message = error.localizedDescription }
     }
@@ -1277,6 +1317,7 @@ struct OrcaRootView: View {
         case .moonraker: await connectMoonraker()
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
+        case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await connectFlashforge()
@@ -1293,6 +1334,7 @@ struct OrcaRootView: View {
         case .prusalink: await transferPrusaLinkGCode(start: false)
         case .duet: await uploadGCodeToDuet()
         case .repetier: await sendRepetierGCode(.store)
+        case .obico: await sendObicoGCode()
         case .astrobox, .flashair: await transferStorageHostGCode()
         case .mks, .esp3d: await uploadGCodeToSerialHost()
         case .flashforge: await uploadGCodeToFlashforge()
@@ -1311,6 +1353,14 @@ struct OrcaRootView: View {
                   let endpoint = PrinterConnection.validatedAddress(printerHost, kind: RepetierClient.kind) else { return }
             repetierPrintRequest = RepetierPrintRequest(source: source, endpoint: endpoint, queue: queue)
             confirmHostStart = true
+        case .obico:
+            guard let source = engine.gcodeURL, let printer = selectedObicoPrinter,
+                  let endpoint = ObicoClient.validatedEndpoint(printerHost) else { return }
+            do {
+                let folder = try PrinterHostHTTP.uploadFolder(uploadFolder)
+                obicoPrintRequest = ObicoPrintRequest(source: source, endpoint: endpoint, printer: printer, folder: folder)
+                confirmHostStart = true
+            } catch { printerStatus = error.localizedDescription }
         case .astrobox:
             guard let source = engine.gcodeURL,
                   let endpoint = PrinterConnection.validatedAddress(printerHost, kind: AstroBoxClient.kind) else { return }
@@ -1334,7 +1384,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair, .mks, .esp3d: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1346,6 +1396,7 @@ struct OrcaRootView: View {
         case .moonraker: await refreshMoonrakerJobStatus()
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
+        case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await refreshFlashforgeStatus()
@@ -1657,6 +1708,9 @@ struct OrcaRootView: View {
         } else if hostType == .repetier, let request = repetierPrintRequest {
             repetierPrintRequest = nil
             await sendRepetierGCode(.print, confirmed: request)
+        } else if hostType == .obico, let request = obicoPrintRequest {
+            obicoPrintRequest = nil
+            await sendObicoGCode(confirmed: request)
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
@@ -1688,11 +1742,102 @@ struct OrcaRootView: View {
         } catch { printerStatus = error.localizedDescription }
     }
 
+    private var selectedObicoPrinter: ObicoPrinter? {
+        obicoPrinters.first { $0.id == obicoPrinterID }
+    }
+
+    private var obicoConnectionOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let endpoint = ObicoClient.validatedEndpoint(printerHost), endpoint.scheme == "https" {
+                Button("Sign in to Obico") {
+                    do { obicoLogin = try ObicoLogin(endpoint: endpoint) }
+                    catch { printerStatus = error.localizedDescription }
+                }
+            }
+            if obicoPrinters.isEmpty {
+                Text("Connect to list your Obico printers.").font(.caption)
+            } else {
+                Picker("Obico printer", selection: Binding(get: { obicoPrinterID }, set: { id in
+                    obicoPrinterID = id
+                    obicoPrintRequest = nil
+                    confirmHostStart = false
+                    lastUploadedFilename = nil
+                })) {
+                    Text("Choose a printer").tag("")
+                    ForEach(obicoPrinters) { printer in Text(printer.displayLabel).tag(printer.id) }
+                }
+            }
+        }
+        .disabled(isConnecting || isJobBusy)
+    }
+
+    private func completeObicoLogin(_ login: ObicoLogin, result: Result<String, ObicoError>) async {
+        guard obicoLogin?.id == login.id, hostType == .obico,
+              ObicoClient.validatedEndpoint(printerHost) == login.endpoint else { return }
+        obicoLogin = nil
+        switch result {
+        case .success(let token):
+            resetPrinterConnection()
+            octoApiKey = token
+            await refreshObicoPrinters()
+        case .failure(let error):
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func refreshObicoPrinters() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try ObicoClient(address: printerHost, token: octoApiKey)
+            let printers = try await client.printers()
+            obicoPrinters = printers
+            if !obicoPrinterID.isEmpty && selectedObicoPrinter == nil {
+                obicoPrinterID = ""
+                lastUploadedFilename = nil
+                printerStatus = String(localized: "The saved Obico printer is unavailable.")
+            } else if printers.isEmpty {
+                printerStatus = String(localized: "This Obico account has no printers.")
+            } else {
+                if obicoPrinterID.isEmpty && printers.count == 1 { obicoPrinterID = printers[0].id }
+                printerStatus = String(localized: "Connected to Obico")
+            }
+        } catch {
+            obicoPrinters = []
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func sendObicoGCode(confirmed: ObicoPrintRequest? = nil) async {
+        guard hostType == .obico, !isConnecting, !isJobBusy, let source = engine.gcodeURL,
+              let printer = selectedObicoPrinter else { return }
+        isJobBusy = true
+        lastUploadedFilename = nil
+        defer { isJobBusy = false }
+        do {
+            let client = try ObicoClient(address: printerHost, token: octoApiKey)
+            let folder = try PrinterHostHTTP.uploadFolder(uploadFolder)
+            if let confirmed {
+                guard confirmed.source == source, confirmed.endpoint == client.endpoint,
+                      confirmed.printer.id == printer.id, confirmed.folder == folder else { return }
+            }
+            let filename = try await client.upload(source: source, printerID: printer.id, folder: folder, start: confirmed != nil)
+            engine.recordHostJob(host: client.endpoint.absoluteString, file: filename, hostType: ObicoClient.kind)
+            if confirmed != nil {
+                printerStatus = String(localized: "Start requested on \(printer.name). Check Obico for print status.")
+            } else {
+                lastUploadedFilename = filename
+                printerStatus = String(localized: "Uploaded \(filename) to Obico")
+            }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
     private var storageHostOptions: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Upload folder (optional)", text: Binding(get: { uploadFolder }, set: { value in
                 uploadFolder = value
                 astroBoxPrintRequest = nil
+                obicoPrintRequest = nil
                 confirmHostStart = false
                 lastUploadedFilename = nil
             }))
@@ -2202,7 +2347,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair, .mks, .esp3d: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

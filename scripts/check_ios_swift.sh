@@ -65,6 +65,11 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 "$TEST_DIR/printer-connections"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/tests/obico_smoke.swift" -o "$TEST_DIR/obico"
+"$TEST_DIR/obico" "$ROOT/ios/tests/obico_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/tests/startup_recovery_smoke.swift" -o "$TEST_DIR/startup-recovery"
 "$TEST_DIR/startup-recovery"
