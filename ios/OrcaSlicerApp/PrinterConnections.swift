@@ -1922,7 +1922,7 @@ struct PrinterOSCatalog: Sendable {
     let printerTypes: [Item]
 }
 
-enum PrinterOSDestination: Equatable, Sendable {
+enum PrinterOSDestination: Hashable, Sendable {
     case singleFile
     case project(String)
     case newProject(String)

@@ -725,9 +725,9 @@ struct OrcaRootView: View {
         add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
         add("undo", String(localized: "Undo"), edit, enabled: engine.canUndo) { engine.undo(); status = engine.lastMessage }
         add("redo", String(localized: "Redo"), edit, enabled: engine.canRedo) { engine.redo(); status = engine.lastMessage }
-        add("cut", String(localized: "Cut"), edit, "clipboard", enabled: model) { selectWorkspace(.prepare); editModelClipboard(.cut) }
-        add("copy", String(localized: "Copy"), edit, "clipboard", enabled: model) { editModelClipboard(.copy) }
-        add("paste", String(localized: "Paste"), edit, "clipboard", enabled: engine.canPasteModel) { selectWorkspace(.prepare); editModelClipboard(.paste) }
+        add("cut", String(localized: "Cut"), edit, "clipboard", enabled: model) { selectWorkspace(.prepare); editModelClipboard(.cut, target: transformTarget) }
+        add("copy", String(localized: "Copy"), edit, "clipboard", enabled: model) { editModelClipboard(.copy, target: transformTarget) }
+        add("paste", String(localized: "Paste"), edit, "clipboard", enabled: engine.canPasteModel) { selectWorkspace(.prepare); editModelClipboard(.paste, target: transformTarget) }
         for mode in GizmoMode.allCases {
             add("tool." + mode.rawValue, mode.rawValue, prepare, mode == .paintMMU ? "color filament material" : "model", enabled: model) {
                 selectWorkspace(.prepare)
@@ -2315,7 +2315,9 @@ struct OrcaRootView: View {
             let login = try await client.beginLogin()
             guard hostType == .printerOS, PrinterOSClient.validatedEndpoint(printerHost) == login.endpoint else { return }
             printerOSLogin = login
-            UIApplication.shared.open(login.browserURL)
+            if !(await UIApplication.shared.open(login.browserURL)) {
+                printerStatus = String(localized: "Could not open the approval page. Open it from the connection sheet to finish signing in.")
+            }
         } catch { printerStatus = error.localizedDescription }
     }
 
