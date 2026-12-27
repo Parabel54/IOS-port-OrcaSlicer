@@ -117,13 +117,13 @@ On macOS, About and Preferences live in the application menu. Other platforms pl
 | `Help → Setup Wizard` | All | Partial. Header **Setup wizard** stores language, region and preferred vendors. No desktop vendor and printer-variant installation flow. |
 | `Help → Show Configuration Folder` | All | Partial. **Preferences → Paths** lists the sandbox data path. Files can browse exposed documents. The app does not open the configuration directory from a command. |
 | `Help → Migrate Filament Presets` | All | Missing. No tool restores legacy filament compatibility after printer profile updates. |
-| `Help → Troubleshoot Center` | All | Missing. There is no central troubleshooting workflow or desktop support bundle action. |
-| `Help → Open Network Test` | All | Missing. Individual Device host connections report errors. There is no desktop network diagnostic dialog or test suite. |
+| `Help → Troubleshoot Center` | All | Partial. Header **Help → Troubleshoot Center** shows app and iOS versions, the troubleshooting guide, and a redacted network report export. The desktop package of project files and logs remains separate. |
+| `Help → Open Network Test` | All | Partial. Header **Help → Open Network Test** runs only selected checks of saved primary and remote routes, Orca Cloud authentication and API, and GitHub. Unauthenticated HTTP and relevant TCP probes report reachability and timing, with Local Network permission guidance where the OS identifies a denial. Reports include diagnostics without printer names, addresses, accounts or logs. |
 | `Help → Benchmark 3D Scene` | All | Missing. No user command benchmarks the Prepare and Preview render paths. |
 | `Help → Show Tip of the Day` | All | Missing. No tip carousel or command. |
 | `Help → Check for Updates` | All | Missing. No in-app check for new builds or profiles from this menu. |
-| `Help → About OrcaSlicer` | Windows, Linux | Available. Header **About OrcaSlicer** shows engine version, build revision and license. |
-| `OrcaSlicer → About OrcaSlicer` | macOS | Available. Header **About OrcaSlicer** opens the same sheet. |
+| `Help → About OrcaSlicer` | Windows, Linux | Available. Header **Help → About OrcaSlicer** shows engine version, build revision and license. |
+| `OrcaSlicer → About OrcaSlicer` | macOS | Available. Header **Help → About OrcaSlicer** opens the same sheet. |
 | `OrcaSlicer → Preferences` | macOS | Partial. Header **Preferences** covers selected view, setup and slicing controls. Desktop-wide preferences, associations, shortcuts and per-format settings are absent. |
 | `Topbar dropdown → Preferences` | Windows, Linux | Partial. The iOS Preferences sheet has the same scope as above. |
 | `Topbar dropdown → Open Speed Dial` | Windows, Linux | Partial. Tap search in the title bar or press ⌘K to find workspace actions, pin favorites and repeat recent actions. The bundled Dock Panel Demo asks for confirmation. Plugin discovery, wiki results, parameters and deep settings search remain open. |

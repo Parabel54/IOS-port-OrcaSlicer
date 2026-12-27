@@ -169,6 +169,7 @@ struct OrcaRootView: View {
     @State private var gizmoMode: GizmoMode = .select
     @State private var showPreferences = false
     @State private var showAbout = false
+    @State private var networkHelp: NetworkHelpMode?
     @State private var showShortcuts = false
     @State private var showLayerHeights = false
     @State private var showObjectSettings = false
@@ -444,6 +445,10 @@ struct OrcaRootView: View {
         .sheet(isPresented: $showPreferences) {
             preferencesSheet
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $networkHelp) { mode in
+            NetworkHelpPanel(mode: mode, printers: connections.printers)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAbout) {
@@ -728,6 +733,8 @@ struct OrcaRootView: View {
         add("wizard", String(localized: "Setup wizard"), settings, "printers") { showWizard = true }
         add("preferences", String(localized: "Preferences"), settings) { showPreferences = true }
         add("shortcuts", String(localized: "Keyboard shortcuts"), String(localized: "Help")) { showShortcuts = true }
+        add("diagnostics", String(localized: "Open Network Test"), String(localized: "Help"), "printer VPN route") { networkHelp = .networkTest }
+        add("troubleshoot", String(localized: "Troubleshoot Center"), String(localized: "Help"), "support report") { networkHelp = .troubleshoot }
         add("about", String(localized: "About OrcaSlicer"), String(localized: "Help")) { showAbout = true }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
         add("plugin.dock", String(localized: "Dock Panel Demo"), String(localized: "Plugins")) { showDockPanel = true }
@@ -798,7 +805,11 @@ struct OrcaRootView: View {
                 Button("Setup wizard…") { showWizard = true }
                 Button("Preferences…") { showPreferences = true }
                 Button("Keyboard shortcuts…") { showShortcuts = true }
-                Button("About OrcaSlicer…") { showAbout = true }
+                Menu("Help") {
+                    Button("Troubleshoot Center…") { networkHelp = .troubleshoot }
+                    Button("Open Network Test…") { networkHelp = .networkTest }
+                    Button("About OrcaSlicer…") { showAbout = true }
+                }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 17, weight: .semibold))
@@ -5896,7 +5907,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil
     }
 
     private func importCloudPresetsIfReady() {
