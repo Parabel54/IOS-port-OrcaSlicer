@@ -345,7 +345,7 @@ private struct PluginManagerDetail: View {
         Form {
             Section("Plugin info") {
                 LabeledContent("Source", value: String(localized: "Bundled"))
-                LabeledContent("Author", value: "OrcaSlicer")
+                LabeledContent("Author", value: plugin.author)
                 LabeledContent("Installed version", value: plugin.version)
             }
             if plugin == .dock {
@@ -361,7 +361,7 @@ private struct PluginManagerDetail: View {
             Section("Permissions") {
                 switch plugin {
                 case .dock: Text("Reads a snapshot of the active plate. Its web panel cannot browse external pages.")
-                case .inset, .fuzzy: Text("Changes the sliced contours of every part before walls and infill. The original meshes stay unchanged.")
+                case .inset, .fuzzy, .twistify: Text("Changes the sliced contours of every part before walls and infill. The original meshes stay unchanged.")
                 case .stamp: Text("Reads the exported G-code and writes a replacement file before sharing or sending.")
                 }
             }

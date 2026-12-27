@@ -65,12 +65,13 @@ def main():
         library = args.app / 'OrcaPython'
         for file in ('LICENSE.txt', 'encodings/__init__.py', 'orca.py', 'orca_gcode_stamp_plugin_any.py',
                      'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py', 'orca_fuzzy_slices_plugin_any.py',
-                     'bisect.py', 'random.py'):
+                     'orca_twistify_plugin_any.py', 'bisect.py', 'random.py'):
             if not (library / file).is_file():
                 raise SystemExit(f'Missing bundled plugin resource: {file}')
         for script, reference in [('orca.py', 'ios/plugins/orca.py'),
                                   ('orca_inset_plugin_any.py', 'sandboxes/orca_inset_plugin_any.py'),
                                   ('orca_fuzzy_slices_plugin_any.py', 'sandboxes/orca_fuzzy_slices_plugin_any.py'),
+                                  ('orca_twistify_plugin_any.py', 'sandboxes/orca_twistify_plugin_any.py'),
                                   ('orca_dock_panel_plugin_any.py', 'sandboxes/orca_dock_panel_plugin_any.py'),
                                   ('orca_gcode_stamp_plugin_any.py', 'sandboxes/orca_gcode_stamp_plugin_any.py')]:
             if (library / script).read_bytes() != (Path(__file__).resolve().parents[1] / reference).read_bytes():

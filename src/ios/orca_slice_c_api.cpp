@@ -881,6 +881,83 @@ struct BundledLayerView {
 };
 } // namespace
 
+namespace {
+// Desktop applies each primitive in order with the native integer rounding.
+// Validate intermediate bounds before using the same ExPolygon methods.
+static double twistify_layer_z(void *ctx, int64_t index) noexcept
+{
+    const auto &view = *static_cast<BundledLayerView *>(ctx);
+    if (index < 0 || size_t(index) >= view.object.layer_count())
+        return std::numeric_limits<double>::quiet_NaN();
+    return view.object.get_layer(int(index))->print_z;
+}
+
+static int twistify_transform(void *ctx, int64_t surface, const orca_twistify_operation *ops, size_t count) noexcept
+{
+    auto &view = *static_cast<BundledLayerView *>(ctx);
+    try {
+        if (view.error || !ops || count == 0 || count > ORCA_TWISTIFY_MAX_OPERATIONS) return -1;
+        if (view.print.canceled()) throw CanceledException();
+        ExPolygon &original = view.polygon(surface);
+        ExPolygon edited = original;
+        // Leave room for native integer subtraction, rounding and Clipper operations.
+        const double limit = std::min(double(std::numeric_limits<coord_t>::max()) / 4., 0x1p50);
+        const auto fits = [limit](double x, double y) {
+            return std::abs(x) <= limit && std::abs(y) <= limit;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            const auto &op = ops[i];
+            if (!std::isfinite(op.x) || !std::isfinite(op.y))
+                throw std::invalid_argument("Twistify requires finite geometry operations");
+            BoundingBox box = get_extents(edited.contour);
+            for (const Polygon &hole : edited.holes) box.merge(get_extents(hole));
+            if (!box.defined || !fits(double(box.min.x()), double(box.min.y())) ||
+                !fits(double(box.max.x()), double(box.max.y())))
+                throw std::runtime_error("Twistify slice coordinates exceed the geometry limit");
+
+            switch (op.step) {
+            case ORCA_TWISTIFY_ROTATE: {
+                const double cx = double(op.center_x), cy = double(op.center_y);
+                const double c = std::cos(op.x), s = std::sin(op.x);
+                if (!fits(cx, cy)) throw std::runtime_error("Twistify object center exceeds the geometry limit");
+                for (coord_t x : {box.min.x(), box.max.x()})
+                    for (coord_t y : {box.min.y(), box.max.y()}) {
+                        const double dx = double(x) - cx, dy = double(y) - cy;
+                        if (!fits(cx + c * dx - s * dy, cy + c * dy + s * dx))
+                            throw std::runtime_error("Twistify rotation exceeds the geometry limit");
+                    }
+                edited.rotate(op.x, Point(coord_t(op.center_x), coord_t(op.center_y)));
+                break;
+            }
+            case ORCA_TWISTIFY_TRANSLATE:
+                if (!fits(op.x, op.y) ||
+                    !fits(double(box.min.x()) + op.x, double(box.min.y()) + op.y) ||
+                    !fits(double(box.max.x()) + op.x, double(box.max.y()) + op.y))
+                    throw std::runtime_error("Twistify translation exceeds the geometry limit");
+                edited.translate(op.x, op.y);
+                break;
+            case ORCA_TWISTIFY_SCALE:
+                if (op.x <= 0. || !fits(double(box.min.x()) * op.x, double(box.min.y()) * op.x) ||
+                    !fits(double(box.max.x()) * op.x, double(box.max.y()) * op.x))
+                    throw std::runtime_error("Twistify taper exceeds the geometry limit");
+                edited.scale(op.x);
+                break;
+            default:
+                return -1;
+            }
+        }
+        if (!edited.is_valid() || std::any_of(edited.holes.begin(), edited.holes.end(),
+                                              [](const Polygon &hole) { return hole.area() == 0.; }))
+            throw std::runtime_error("Twistify collapsed a slice contour or hole");
+        original = std::move(edited);
+        return 0;
+    } catch (...) {
+        view.error = std::current_exception();
+        return -1;
+    }
+}
+} // namespace
+
 extern "C" {
 
 orca_session_t *orca_session_create(const char *resources_path)
@@ -1770,6 +1847,14 @@ int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path,
 int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_out_path, const char *library,
     double inset_mm, orca_inset_runner inset, const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy)
 {
+    return orca_session_slice_with_layer_plugins_v2(s, gcode_out_path, library, inset_mm, inset, fuzzy_settings, fuzzy,
+                                                  nullptr, nullptr);
+}
+
+int orca_session_slice_with_layer_plugins_v2(orca_session_t *s, const char *gcode_out_path, const char *library,
+    double inset_mm, orca_inset_runner inset, const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy,
+    const orca_twistify_settings_t *twistify_settings, orca_twistify_runner twistify)
+{
     if (!s || !gcode_out_path)
         return -1;
     try {
@@ -1845,8 +1930,8 @@ int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_o
             print.cancel();
         if (print.canceled())
             throw CanceledException();
-        if (inset || fuzzy || library || inset_mm != 0.0 || fuzzy_settings) {
-            if (!library || !*library || (!inset && !fuzzy))
+        if (inset || fuzzy || twistify || library || inset_mm != 0.0 || fuzzy_settings || twistify_settings) {
+            if (!library || !*library || (!inset && !fuzzy && !twistify))
                 throw std::invalid_argument("Missing bundled layer plugin resources");
             if ((inset && (!std::isfinite(inset_mm) || inset_mm < 0.01 || inset_mm > 10.0)) ||
                 (!inset && inset_mm != 0.0))
@@ -1859,6 +1944,11 @@ int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_o
                 (settings.fuzz_holes != 0 && settings.fuzz_holes != 1) ||
                 (settings.skip_first_layer != 0 && settings.skip_first_layer != 1)))
                 throw std::invalid_argument("Fuzzy Slices: invalid thickness, point distance or ring options");
+
+            if (bool(twistify) != bool(twistify_settings) ||
+                (twistify && !orca_twistify_settings_valid(twistify_settings)))
+                throw std::invalid_argument("Twistify: settings outside the supported ranges");
+            const orca_twistify_settings_t twist = twistify_settings ? *twistify_settings : orca_twistify_settings_t{};
 
             print.set_job_pipeline_hook([=](Print &job, const PrintObject *object, SlicingPipelineStepPlugin step) {
                 if (step != SlicingPipelineStepPlugin::posSlice || !object) return;
@@ -1873,6 +1963,13 @@ int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_o
                 };
                 if (inset) check("Inset Every Slice", inset(library, inset_mm, &api, error, sizeof(error)));
                 if (fuzzy) check("Fuzzy Slices", fuzzy(library, &settings, &api, error, sizeof(error)));
+                if (twistify) {
+                    const auto bounds = object->bounding_box();
+                    const orca_twistify_view twist_view{&api,
+                        {bounds.min.x(), bounds.min.y(), bounds.max.x(), bounds.max.y()},
+                        &twistify_layer_z, &twistify_transform};
+                    check("Twistify", twistify(library, &twist, &twist_view, error, sizeof(error)));
+                }
             });
         }
         print.process();

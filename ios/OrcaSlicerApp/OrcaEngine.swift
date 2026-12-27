@@ -3503,6 +3503,7 @@ final class OrcaEngine: ObservableObject {
             // No imported printer or project may select an interpreter module.
             let inset: Double?
             let fuzzy: orca_fuzzy_settings_t?
+            let twistify: orca_twistify_settings_t?
             #if ORCA_BUNDLED_PLUGINS
             if UserDefaults.standard.bool(forKey: NativePostProcessing.insetEnabledKey) {
                 let mm = UserDefaults.standard.object(forKey: NativePostProcessing.insetDistanceKey) as? Double ?? 1.0
@@ -3522,9 +3523,18 @@ final class OrcaEngine: ObservableObject {
                     fuzz_holes: (defaults.object(forKey: NativePostProcessing.fuzzyHolesKey) as? Bool ?? true) ? 1 : 0,
                     skip_first_layer: (defaults.object(forKey: NativePostProcessing.fuzzySkipFirstKey) as? Bool ?? true) ? 1 : 0)
             } else { fuzzy = nil }
+            if defaults.bool(forKey: NativePostProcessing.twistifyEnabledKey) {
+                twistify = orca_twistify_settings_t(
+                    twist_deg_per_mm: defaults.object(forKey: NativePostProcessing.twistifyTwistKey) as? Double ?? 1.0,
+                    taper_per_mm: defaults.object(forKey: NativePostProcessing.twistifyTaperKey) as? Double ?? 0.0,
+                    wobble_ampl_mm: defaults.object(forKey: NativePostProcessing.twistifyWobbleKey) as? Double ?? 0.0,
+                    wobble_period_mm: defaults.object(forKey: NativePostProcessing.twistifyPeriodKey) as? Double ?? 20.0,
+                    min_scale: defaults.object(forKey: NativePostProcessing.twistifyScaleKey) as? Double ?? 0.05)
+            } else { twistify = nil }
             #else
             inset = nil
             fuzzy = nil
+            twistify = nil
             #endif
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for index in queue {
@@ -3565,7 +3575,8 @@ final class OrcaEngine: ObservableObject {
                 do {
                     guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
                     result = .success(try await slicePlate(worker, index: index, out: out, previewPlate: active,
-                                                          defaultWidth: defaultWidth, densities: densities, inset: inset, fuzzy: fuzzy))
+                                                          defaultWidth: defaultWidth, densities: densities, inset: inset, fuzzy: fuzzy,
+                                                          twistify: twistify))
                 } catch {
                     result = .failure(error)
                 }
@@ -3608,7 +3619,8 @@ final class OrcaEngine: ObservableObject {
     @MainActor
     private func slicePlate(_ s: OpaquePointer, index: Int, out: URL, previewPlate: Bool,
                             defaultWidth: Float, densities: [Float], inset: Double?,
-                            fuzzy: orca_fuzzy_settings_t?) async throws -> SlicedPlate {
+                            fuzzy: orca_fuzzy_settings_t?,
+                            twistify: orca_twistify_settings_t?) async throws -> SlicedPlate {
         // Progress bridge: C callback → main-thread published fields
         final class ProgressBox: @unchecked Sendable {
             weak var engine: OrcaEngine?
@@ -3642,16 +3654,27 @@ final class OrcaEngine: ObservableObject {
         let outPath = out.path
         #if ORCA_BUNDLED_PLUGINS
         let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil)?.path
-        if (inset != nil || fuzzy != nil) && library == nil {
+        if (inset != nil || fuzzy != nil || twistify != nil) && library == nil {
             throw SliceError(message: String(localized: "The bundled slicing plugin is missing."))
         }
         #endif
         let rc = await Task.detached {
             let sess = OpaquePointer(bitPattern: sessionBits)!
             #if ORCA_BUNDLED_PLUGINS
-            if let library, inset != nil || fuzzy != nil {
+            if let library, inset != nil || fuzzy != nil || twistify != nil {
                 return outPath.withCString { dest in
                     library.withCString { modules in
+                        if var twistSettings = twistify {
+                            let insetRunner: orca_inset_runner = orca_run_bundled_inset
+                            let fuzzyRunner: orca_fuzzy_runner = orca_run_bundled_fuzzy
+                            if var fuzzySettings = fuzzy {
+                                return orca_session_slice_with_layer_plugins_v2(sess, dest, modules, inset ?? 0,
+                                    inset == nil ? nil : insetRunner, &fuzzySettings, fuzzyRunner,
+                                    &twistSettings, orca_run_bundled_twistify)
+                            }
+                            return orca_session_slice_with_layer_plugins_v2(sess, dest, modules, inset ?? 0,
+                                inset == nil ? nil : insetRunner, nil, nil, &twistSettings, orca_run_bundled_twistify)
+                        }
                         if var settings = fuzzy {
                             // Swift needs a concrete C function reference before conditional selection.
                             let insetRunner: orca_inset_runner = orca_run_bundled_inset

@@ -1,5 +1,6 @@
 #include "PluginHostFixture.h"
 #include "../../src/ios/orca_layer_plugin.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,11 +122,88 @@ static int test_inset(const char *library)
     return 1;
 }
 
+struct twist_fixture {
+    int active_layer;
+    int transformed;
+    int merged;
+    int cancelled;
+    int rejected;
+};
+
+static int64_t twist_operation(void *data, const char *op, int64_t index, int64_t value,
+                               const int64_t *points, size_t count)
+{
+    (void)value;
+    (void)points;
+    (void)count;
+    struct twist_fixture *state = data;
+    if (!strcmp(op, "layers")) return 2;
+    if (!strcmp(op, "cancelled")) return state->cancelled;
+    if (!strcmp(op, "layer")) {
+        state->active_layer = (int)index;
+        return index == 1 ? 1 : -1;
+    }
+    if (!strcmp(op, "region")) return index == 0 ? 1 : -1;
+    if (!strcmp(op, "merge") && state->active_layer == 1 && state->transformed == 1) {
+        ++state->merged;
+        return 0;
+    }
+    return -1;
+}
+
+static double twist_height(void *data, int64_t layer)
+{
+    (void)data;
+    return layer == 0 ? 0.35 : 5.35;
+}
+
+static int twist_transform(void *data, int64_t surface, const struct orca_twistify_operation *ops, size_t count)
+{
+    struct twist_fixture *state = data;
+    const double pi_over_two = 1.5707963267948966;
+    if (state->rejected || state->active_layer != 1 || surface != 0 || count != 5 ||
+        ops[0].step != ORCA_TWISTIFY_ROTATE || fabs(ops[0].x - pi_over_two) > 1e-10 ||
+        ops[0].center_x != 7000 || ops[0].center_y != 2000 ||
+        ops[1].step != ORCA_TWISTIFY_TRANSLATE || ops[1].x != -7000 || ops[1].y != -2000 ||
+        ops[2].step != ORCA_TWISTIFY_SCALE || fabs(ops[2].x - 1.25) > 1e-10 ||
+        ops[3].step != ORCA_TWISTIFY_TRANSLATE || ops[3].x != 7000 || ops[3].y != 2000 ||
+        ops[4].step != ORCA_TWISTIFY_TRANSLATE || fabs(ops[4].x - 2000) > 1e-10 || ops[4].y != 0)
+        return -1;
+    ++state->transformed;
+    return 0;
+}
+
+static int test_twistify(const char *library)
+{
+    struct twist_fixture state = {0};
+    const struct orca_layer_plugin layer = {&state, 0.001, twist_operation, NULL};
+    const struct orca_twistify_view view = {&layer, {2000, -4000, 12000, 8000}, twist_height, twist_transform};
+    orca_twistify_settings_t settings = {18.0, 0.05, 2.0, 20.0, 0.05};
+    char error[512] = {0};
+    if (orca_run_bundled_twistify(library, &settings, &view, error, sizeof(error)) ||
+        state.transformed != 1 || state.merged != 1) {
+        fprintf(stderr, "Twistify geometry bridge failed: %s\n", error);
+        return 0;
+    }
+    state.cancelled = 1;
+    if (orca_run_bundled_twistify(library, &settings, &view, error, sizeof(error)) ||
+        state.transformed != 1 || state.merged != 1) return 0;
+    state.cancelled = 0;
+    state.rejected = 1;
+    if (!orca_run_bundled_twistify(library, &settings, &view, error, sizeof(error)) ||
+        !strstr(error, "could not transform") || state.merged != 1) return 0;
+    settings.min_scale = NAN;
+    if (!orca_run_bundled_twistify(library, &settings, &view, error, sizeof(error)) ||
+        !strstr(error, "Invalid Twistify settings")) return 0;
+    puts("PASS: original Twistify bounds center, relative layer height, ordered transform, cancellation and guard failures");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     const char *library = argv[1], *file = argv[2], *target = argv[3];
-    if (!test_dock_panel(library) || !test_inset(library)) return 1;
+    if (!test_dock_panel(library) || !test_inset(library) || !test_twistify(library)) return 1;
     char error[512], output[512] = {0};
     if (orca_test_bundled_fuzzy(library, error, sizeof(error))) {
         fprintf(stderr, "Fuzzy Slices bridge failed: %s\n", error);

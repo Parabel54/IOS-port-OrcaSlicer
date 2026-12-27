@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 URL = 'https://github.com/beeware/Python-Apple-support/releases/download/3.13-b20/Python-3.13-iOS-support.b20.tar.gz'
 DIGEST = '817b564fc4cc89be39ae1b165c8e1840efcbbfa3dfdd4e66dc2937319ce229a5'
 PLUGINS = ('orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py',
-           'orca_fuzzy_slices_plugin_any.py')
-# Stock Fuzzy Slices uses math.hypot and CPython's seeded Random. These
+           'orca_fuzzy_slices_plugin_any.py', 'orca_twistify_plugin_any.py')
+# Fuzzy Slices uses math.hypot and CPython's seeded Random. Twistify uses math, too. These
 # are the only compiled stdlib modules needed by its reviewed call path.
 EXTENSIONS = ('math', '_random')
 

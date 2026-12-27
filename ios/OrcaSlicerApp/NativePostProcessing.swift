@@ -93,6 +93,12 @@ enum NativePostProcessing {
     static let fuzzyDistanceKey = "orca.plugins.fuzzy-slices.distance-mm"
     static let fuzzyHolesKey = "orca.plugins.fuzzy-slices.holes"
     static let fuzzySkipFirstKey = "orca.plugins.fuzzy-slices.skip-first-layer"
+    static let twistifyEnabledKey = "orca.plugins.twistify.enabled"
+    static let twistifyTwistKey = "orca.plugins.twistify.degrees-per-mm"
+    static let twistifyTaperKey = "orca.plugins.twistify.taper-per-mm"
+    static let twistifyWobbleKey = "orca.plugins.twistify.wobble-amplitude-mm"
+    static let twistifyPeriodKey = "orca.plugins.twistify.wobble-period-mm"
+    static let twistifyScaleKey = "orca.plugins.twistify.scale-floor"
     static let stampEnabledKey = "orca.plugins.gcode-stamp.enabled"
     static let stampTextKey = "orca.plugins.gcode-stamp.text"
 
@@ -144,7 +150,8 @@ enum NativePostProcessing {
         guard let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil),
               plugins.allSatisfy({ $0.isInstalled(in: library) }),
               plugins.filter({ $0.matches(" fUzZy  ") }) == [.fuzzy],
-              Set(plugins.compactMap(\.activationKey)).count == 3,
+              plugins.filter({ $0.matches("Twistify") }) == [.twistify],
+              Set(plugins.compactMap(\.activationKey)).count == 4,
               BundledPlugin.dock.activationKey == nil else { return false }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gcode")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -345,8 +352,10 @@ enum BundledPlugin: String, CaseIterable, Identifiable {
     case fuzzy = "Fuzzy Slices"
     case stamp = "G-code Stamp"
     case inset = "Inset Every Slice"
+    case twistify = "Twistify"
 
     var id: String { rawValue }
+    var author: String { self == .twistify ? "SoftFever" : "OrcaSlicer" }
 
     var module: String {
         switch self {
@@ -354,6 +363,7 @@ enum BundledPlugin: String, CaseIterable, Identifiable {
         case .fuzzy: return "orca_fuzzy_slices_plugin_any.py"
         case .stamp: return "orca_gcode_stamp_plugin_any.py"
         case .inset: return "orca_inset_plugin_any.py"
+        case .twistify: return "orca_twistify_plugin_any.py"
         }
     }
 
@@ -362,6 +372,7 @@ enum BundledPlugin: String, CaseIterable, Identifiable {
         case .dock: return "0.0.1"
         case .fuzzy, .stamp: return "0.01"
         case .inset: return "0.02"
+        case .twistify: return "0.03"
         }
     }
 
@@ -371,6 +382,7 @@ enum BundledPlugin: String, CaseIterable, Identifiable {
         case .fuzzy: return NativePostProcessing.fuzzyEnabledKey
         case .stamp: return NativePostProcessing.stampEnabledKey
         case .inset: return NativePostProcessing.insetEnabledKey
+        case .twistify: return NativePostProcessing.twistifyEnabledKey
         }
     }
 

@@ -2213,6 +2213,12 @@ struct BundledPluginControls: View {
     @AppStorage(NativePostProcessing.fuzzyDistanceKey) private var fuzzyDistance = 0.8
     @AppStorage(NativePostProcessing.fuzzyHolesKey) private var fuzzyHoles = true
     @AppStorage(NativePostProcessing.fuzzySkipFirstKey) private var fuzzySkipFirst = true
+    @AppStorage(NativePostProcessing.twistifyEnabledKey) private var twistifyEnabled = false
+    @AppStorage(NativePostProcessing.twistifyTwistKey) private var twistifyTwist = 1.0
+    @AppStorage(NativePostProcessing.twistifyTaperKey) private var twistifyTaper = 0.0
+    @AppStorage(NativePostProcessing.twistifyWobbleKey) private var twistifyWobble = 0.0
+    @AppStorage(NativePostProcessing.twistifyPeriodKey) private var twistifyPeriod = 20.0
+    @AppStorage(NativePostProcessing.twistifyScaleKey) private var twistifyScale = 0.05
     @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
     @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
 
@@ -2253,6 +2259,21 @@ struct BundledPluginControls: View {
                 Text("Jitters the slice contours before walls and infill on all plates. Review Preview before printing.")
             }
         }
+        if selection == nil || selection == .twistify {
+            Section("Twistify") {
+                Toggle("Twistify", isOn: $twistifyEnabled)
+                    .accessibilityIdentifier("plugin-twistify")
+                    .onChange(of: twistifyEnabled) { _ in engine.layerPluginChanged() }
+                if twistifyEnabled {
+                    twistifyField("Twist (°/mm)", value: $twistifyTwist, range: -20...20, digits: 1)
+                    twistifyField("Taper (/mm)", value: $twistifyTaper, range: -0.05...0.05, digits: 3)
+                    twistifyField("Wobble amplitude (mm)", value: $twistifyWobble, range: 0...10, digits: 1)
+                    twistifyField("Wobble period (mm)", value: $twistifyPeriod, range: 1...120, digits: 1)
+                    twistifyField("Minimum scale", value: $twistifyScale, range: 0.01...1, digits: 2)
+                }
+                Text("Twists, tapers and shifts layers around each object’s center. The first object layer keeps its footprint. Review every plate in Preview before printing.")
+            }
+        }
         if selection == nil || selection == .stamp {
             Section("G-code Stamp") {
                 Toggle("G-code Stamp", isOn: $stampEnabled)
@@ -2267,5 +2288,21 @@ struct BundledPluginControls: View {
             }
         }
     }
+
+    private func twistifyField(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>,
+                               digits: Int) -> some View {
+        LabeledContent(title) {
+            TextField(title, value: value, format: .number.precision(.fractionLength(0...digits)))
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.trailing)
+                .onChange(of: value.wrappedValue) { input in
+                    if input.isFinite {
+                        value.wrappedValue = min(range.upperBound, max(range.lowerBound, input))
+                    }
+                    engine.layerPluginChanged()
+                }
+        }
+    }
+
 }
 #endif

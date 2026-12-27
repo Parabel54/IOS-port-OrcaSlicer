@@ -95,6 +95,7 @@ if args.with_bundled_plugins:
                   "OrcaPython/encodings/__init__.py", "OrcaPython/LICENSE.txt", "OrcaPython/orca.py",
                   "OrcaPython/orca_gcode_stamp_plugin_any.py", "OrcaPython/orca_dock_panel_plugin_any.py",
                   "OrcaPython/orca_inset_plugin_any.py", "OrcaPython/orca_fuzzy_slices_plugin_any.py",
+                  "OrcaPython/orca_twistify_plugin_any.py",
                   *(f"{module}.framework/{module}" for module in python_extensions)):
         if not (resources / asset).is_file():
             parser.error(f"Run scripts/prepare_ios_plugins.py first. Missing {asset}")

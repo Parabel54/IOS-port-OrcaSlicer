@@ -101,6 +101,22 @@ ORCA_API int orca_session_slice_with_layer_plugins(orca_session_t *s, const char
     const char *library, double inset_mm, orca_inset_runner inset,
     const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy);
 
+typedef struct orca_twistify_settings {
+    double twist_deg_per_mm;
+    double taper_per_mm;
+    double wobble_ampl_mm;
+    double wobble_period_mm;
+    double min_scale;
+} orca_twistify_settings_t;
+struct orca_twistify_view;
+typedef int (*orca_twistify_runner)(const char *library, const orca_twistify_settings_t *settings,
+                                    const struct orca_twistify_view *view, char *error, size_t capacity);
+/** Extended ABI for Twistify. Preserves the original entry points and descriptors. */
+ORCA_API int orca_session_slice_with_layer_plugins_v2(orca_session_t *s, const char *gcode_out_path,
+    const char *library, double inset_mm, orca_inset_runner inset,
+    const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy,
+    const orca_twistify_settings_t *twistify_settings, orca_twistify_runner twistify);
+
 /** Package the current locally sliced plate as an Orca .gcode.3mf archive.
  * Use the slice output path after host post-processing and a separate destination.
  * The caller serializes access and keeps the G-code file available during export.

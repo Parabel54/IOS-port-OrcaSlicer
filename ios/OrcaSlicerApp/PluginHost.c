@@ -266,3 +266,83 @@ int orca_run_bundled_fuzzy(const char *library, const orca_fuzzy_settings_t *set
     pthread_mutex_unlock(&plugin_lock);
     return ok ? 0 : -1;
 }
+
+static PyObject *twistify_z(PyObject *capsule, PyObject *args)
+{
+    const struct orca_twistify_view *view = PyCapsule_GetPointer(capsule, "orca.twistify");
+    long long index;
+    if (!view || !PyArg_ParseTuple(args, "L", &index)) return NULL;
+    const double z = view->layer_z(view->layer->object, index);
+    if (isfinite(z)) return PyFloat_FromDouble(z);
+    PyErr_SetString(PyExc_RuntimeError, "Cannot read the Twistify layer height");
+    return NULL;
+}
+
+static PyObject *twistify_transform(PyObject *capsule, PyObject *args)
+{
+    const struct orca_twistify_view *view = PyCapsule_GetPointer(capsule, "orca.twistify");
+    long long surface;
+    PyObject *operations;
+    if (!view || !PyArg_ParseTuple(args, "LO!", &surface, &PyList_Type, &operations)) return NULL;
+    const Py_ssize_t count = PyList_GET_SIZE(operations);
+    if (count <= 0 || count > ORCA_TWISTIFY_MAX_OPERATIONS) {
+        PyErr_SetString(PyExc_ValueError, "Invalid Twistify operation count");
+        return NULL;
+    }
+    struct orca_twistify_operation ops[ORCA_TWISTIFY_MAX_OPERATIONS];
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        int step;
+        long long cx, cy;
+        double x, y;
+        if (!PyArg_ParseTuple(PyList_GET_ITEM(operations, i), "iddLL", &step, &x, &y, &cx, &cy)) return NULL;
+        if (step < ORCA_TWISTIFY_ROTATE || step > ORCA_TWISTIFY_SCALE || !isfinite(x) || !isfinite(y)) {
+            PyErr_SetString(PyExc_ValueError, "Invalid Twistify geometry operation");
+            return NULL;
+        }
+        ops[i] = (struct orca_twistify_operation){step, x, y, cx, cy};
+    }
+    if (view->transform(view->layer->object, surface, ops, (size_t)count) == 0) Py_RETURN_NONE;
+    PyErr_SetString(PyExc_RuntimeError, "Twistify could not transform the selected surface");
+    return NULL;
+}
+
+int orca_run_bundled_twistify(const char *library, const orca_twistify_settings_t *settings,
+                              const struct orca_twistify_view *view, char *error, size_t capacity)
+{
+    static PyMethodDef operate = {"_layer_operation", layer_operation, METH_VARARGS, NULL};
+    static PyMethodDef z_method = {"_twistify_z", twistify_z, METH_VARARGS, NULL};
+    static PyMethodDef transform_method = {"_twistify_transform", twistify_transform, METH_VARARGS, NULL};
+    if (!error || !capacity) return -1;
+    if (!library || !orca_twistify_settings_valid(settings) || !view || !view->layer || !view->layer_z ||
+        !view->transform || !view->layer->invoke || !isfinite(view->layer->mm_per_unit) || view->layer->mm_per_unit <= 0.0) {
+        snprintf(error, capacity, "Invalid Twistify settings or layer view");
+        return -1;
+    }
+    if (!lock_runtime(library, error, capacity)) return -1;
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("orca");
+    PyObject *layer = module ? PyCapsule_New((void *)view->layer, "orca.layer", NULL) : NULL;
+    PyObject *capsule = layer ? PyCapsule_New((void *)view, "orca.twistify", NULL) : NULL;
+    PyObject *call = capsule ? PyCFunction_New(&operate, layer) : NULL;
+    PyObject *z = call ? PyCFunction_New(&z_method, capsule) : NULL;
+    PyObject *transform = z ? PyCFunction_New(&transform_method, capsule) : NULL;
+    PyObject *result = transform ? PyObject_CallMethod(module, "dispatch_twistify", "OOO(LLLL)dddddd",
+        call, z, transform, (long long)view->bounds[0], (long long)view->bounds[1],
+        (long long)view->bounds[2], (long long)view->bounds[3], view->layer->mm_per_unit,
+        settings->twist_deg_per_mm, settings->taper_per_mm, settings->wobble_ampl_mm,
+        settings->wobble_period_mm, settings->min_scale) : NULL;
+    const int ok = result == Py_True;
+    if (!ok) report_python_error(error, capacity);
+    if (layer) PyCapsule_SetName(layer, "orca.expired");
+    if (capsule) PyCapsule_SetName(capsule, "orca.expired");
+    Py_XDECREF(result);
+    Py_XDECREF(transform);
+    Py_XDECREF(z);
+    Py_XDECREF(call);
+    Py_XDECREF(capsule);
+    Py_XDECREF(layer);
+    Py_XDECREF(module);
+    PyGILState_Release(state);
+    pthread_mutex_unlock(&plugin_lock);
+    return ok ? 0 : -1;
+}

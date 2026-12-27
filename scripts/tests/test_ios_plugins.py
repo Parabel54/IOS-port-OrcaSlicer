@@ -26,7 +26,7 @@ class PluginTests(unittest.TestCase):
                 metadata = dict(re.findall(r'^# (name|version|author) = "([^"]+)"$',
                                            (ROOT / "sandboxes" / filename).read_text(), re.M))
                 self.assertIn(f'case {identifier} = "{metadata["name"]}"', catalog)
-                self.assertEqual(metadata["author"], "OrcaSlicer")
+                self.assertEqual(metadata["author"], "SoftFever" if identifier == "twistify" else "OrcaSlicer")
                 self.assertRegex(catalog, rf'case [^:]*\.{identifier}[^:]*: return "{re.escape(metadata["version"])}"')
 
     def test_incorrect_archive_is_rejected_before_extraction(self):
@@ -42,7 +42,7 @@ class PluginTests(unittest.TestCase):
             runtime = Path(root) / 'OrcaPython'
             packager.stage_library(Path(sysconfig.get_path('stdlib')), runtime)
             expected = {'orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py',
-                        'orca_inset_plugin_any.py', 'orca_fuzzy_slices_plugin_any.py'}
+                        'orca_inset_plugin_any.py', 'orca_fuzzy_slices_plugin_any.py', 'orca_twistify_plugin_any.py'}
             self.assertEqual({p.name for p in runtime.glob('*_plugin_*.py')}, expected)
             for plugin in expected:
                 self.assertEqual((runtime / plugin).read_bytes(), (ROOT / 'sandboxes' / plugin).read_bytes())

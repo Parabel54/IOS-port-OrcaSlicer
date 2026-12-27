@@ -30,3 +30,8 @@ int orca_run_bundled_inset(const char *library, double mm, const struct orca_lay
 struct orca_fuzzy_settings;
 int orca_run_bundled_fuzzy(const char *library, const struct orca_fuzzy_settings *settings,
                            const struct orca_layer_plugin *view, char *error, size_t capacity);
+
+struct orca_twistify_settings;
+struct orca_twistify_view;
+int orca_run_bundled_twistify(const char *library, const struct orca_twistify_settings *settings,
+                              const struct orca_twistify_view *view, char *error, size_t capacity);

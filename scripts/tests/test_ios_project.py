@@ -98,7 +98,8 @@ class ProjectGenerationTests(unittest.TestCase):
                      'OrcaPython/encodings/__init__.py', 'OrcaPython/LICENSE.txt',
                      'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py',
                      'OrcaPython/orca_dock_panel_plugin_any.py', 'OrcaPython/orca_inset_plugin_any.py',
-                     'OrcaPython/orca_fuzzy_slices_plugin_any.py', 'math.framework/math', '_random.framework/_random'):
+                     'OrcaPython/orca_fuzzy_slices_plugin_any.py', 'OrcaPython/orca_twistify_plugin_any.py',
+                     'math.framework/math', '_random.framework/_random'):
             asset = self.root / 'ios/OrcaSlicerApp/Resources' / name
             asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(b'fixture')
@@ -339,6 +340,7 @@ class AppResourceAuditTests(unittest.TestCase):
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_gcode_stamp_plugin_any.py', library)
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_inset_plugin_any.py', library)
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_fuzzy_slices_plugin_any.py', library)
+            shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_twistify_plugin_any.py', library)
             for module in ('math', '_random'):
                 extension = framework.parent / (module + '.framework')
                 extension.mkdir()

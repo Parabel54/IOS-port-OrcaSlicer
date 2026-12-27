@@ -1,4 +1,4 @@
-"""Orca API subset for the bundled Stamp, Dock Panel, Inset and Fuzzy Slices plugins.
+"""Orca API subset for the bundled Stamp, Dock Panel, Inset, Fuzzy Slices and Twistify plugins.
 
 Only reviewed modules inside the application bundle are on the search path.
 This implements registration and dispatch. It is not a Python sandbox.
@@ -435,6 +435,71 @@ def dispatch_fuzzy(call, read_ring, mm_per_unit, thickness, distance, fuzz_holes
                                               fuzz_holes=fuzz_holes, skip_first_layer=skip_first_layer))
     context = SimpleNamespace(step=_Step.posSlice, object=SimpleNamespace(layers=layers),
                               cancelled=lambda: bool(call("cancelled")))
+    slicing.unscale = lambda coordinate: coordinate * mm_per_unit
+    try:
+        _require_success(instance.execute(context))
+        return True
+    finally:
+        del slicing.unscale
+
+
+class _TwistPolygon:
+    """Record the ordered desktop operations for one atomic native edit."""
+    def __init__(self):
+        self.operations = []
+
+    def rotate(self, angle, center):
+        self.operations.append((0, angle, 0.0, center.x, center.y))
+
+    def translate(self, x, y):
+        self.operations.append((1, x, y, 0, 0))
+
+    def scale(self, factor):
+        self.operations.append((2, factor, 0.0, 0, 0))
+
+
+class _TwistLayer:
+    def __init__(self, call, transform, index, z):
+        self._call = call
+        self._transform = transform
+        self._index = index
+        self.print_z = z
+
+    def regions(self):
+        def surfaces(count):
+            for index in range(count):
+                polygon = _TwistPolygon()
+                yield SimpleNamespace(expolygon=polygon)
+                if polygon.operations:
+                    self._transform(index, polygon.operations)
+
+        for index in range(self._call("layer", self._index)):
+            count = self._call("region", index)
+            yield SimpleNamespace(slices=SimpleNamespace(surfaces=surfaces(count)))
+
+    def make_slices(self):
+        self._call("merge")
+
+
+def dispatch_twistify(call, read_z, transform, bounds, mm_per_unit, twist, taper, wobble, period, floor):
+    from orca_twistify_plugin_any import Twistify
+    if Twistify not in _registered:
+        raise RuntimeError("Missing Twistify capability")
+
+    def layers():
+        result = []
+        for index in range(call("layers")):
+            if call("cancelled"):
+                break
+            result.append(_TwistLayer(call, transform, index, read_z(index)))
+        return result
+
+    instance = Twistify()
+    instance._configuration = json.dumps(dict(twist_deg_per_mm=twist, taper_per_mm=taper,
+        wobble_ampl_mm=wobble, wobble_period_mm=period, min_scale=floor))
+    obj = SimpleNamespace(layers=layers, bounding_box=lambda: bounds,
+                          model_object=lambda: SimpleNamespace(name=""))
+    context = SimpleNamespace(step=_Step.posSlice, object=obj, cancelled=lambda: bool(call("cancelled")))
     slicing.unscale = lambda coordinate: coordinate * mm_per_unit
     try:
         _require_success(instance.execute(context))
