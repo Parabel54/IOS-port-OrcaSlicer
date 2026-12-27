@@ -18,12 +18,16 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
 
     private func runChecks() {
         var diagnostics: [String: String] = [:]
+        let layeredSnapshot = ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"].map { _ in
+            FileManager.default.temporaryDirectory.appendingPathComponent("layered-beads.png")
+        }
         let checks: [(String, () -> Bool)] = [
             ("camera", { PlateSceneView.cameraSmokeTest(includePreview: false, includePaint: false,
                 onFailure: { diagnostics["camera"] = $0 }) }),
             ("painted_filaments_gpu", PlateSceneView.filamentPaintSmokeTest),
             ("progressive_ranges", GCodePathGeometry.progressiveCursorSmokeTest),
             ("progressive_gpu", GCodePathGeometry.progressiveGPUSmokeTest),
+            ("layered_beads_gpu", { GCodePathGeometry.layeredBeadGPUSmokeTest(snapshotURL: layeredSnapshot) }),
             ("preview_geometry", { GCodePathGeometry.previewSmokeTest(includeProgressive: false) })
         ]
         var results: [String: Bool] = [:]

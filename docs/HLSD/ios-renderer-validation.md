@@ -12,7 +12,10 @@ or connect to a physical printer.
 `PlateSceneView.swift`. It uses the selected iOS SDK's simulator runtime and does
 not link the slicing engine. Its independent checks cover camera transforms and
 projection, painted-filament GPU colors, progressive primitive ranges, actual
-progressive GPU pixels and static preview geometry.
+progressive GPU pixels, adjacent layers in the memory-saving renderer and
+static preview geometry. The layered test measures repeated changes in
+brightness across adjacent walls of the same filament. Its GPU snapshot is
+retained with the JSON results for visual inspection.
 
 The app writes an atomic JSON receipt after each check. Progress receipts remain
 incomplete until the complete suite finishes. A receipt contains the checkout

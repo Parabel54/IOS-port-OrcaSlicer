@@ -66,6 +66,9 @@ while True:
         raise SystemExit('No completed renderer result within 60 seconds; any partial receipt was preserved')
     time.sleep(1)
 shutil.copy2(source, Path(sys.argv[2]) / source.name)
+beads = source.with_name('layered-beads.png')
+if beads.is_file():
+    shutil.copy2(beads, Path(sys.argv[2]) / beads.name)
 PYRESULT
 ios_test_run 20 python3 "$ROOT/scripts/check_ios_preview_receipt.py" \
   "$TEST_DIR/preview-renderer.json" "$SOURCE_COMMIT"

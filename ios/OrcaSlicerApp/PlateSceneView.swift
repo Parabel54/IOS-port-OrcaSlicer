@@ -1999,6 +1999,59 @@ struct GCodePathGeometry {
         }
     }
 
+    static func layeredBeadGPUSmokeTest(snapshotURL: URL? = nil) -> Bool {
+        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+        let scene = SCNScene()
+        scene.background.contents = UIColor.black
+        let layers = (1...6).map { layer in
+            let z = Float(layer) * 0.18
+            return Segment(points: [SCNVector3(-2, 0, z), SCNVector3(2, 0, z)],
+                feature: "Outer wall", width: 0.45, feedrate: 1200, height: 0.18,
+                metrics: Metrics(rgba: 0x00bdb5ff), firstMove: layer - 1, lastMove: layer - 1)
+        }
+        let node = GCodePathGeometry(segments: layers).makeNode(color: .white, colorMode: .filament, lightweight: true)
+        guard let mesh = node.childNodes.first?.geometry,
+              mesh.sources(for: .normal).isEmpty,
+              mesh.sources(for: .vertex).first?.vectorCount == layers.count * 8 else { return false }
+        scene.rootNode.addChildNode(node)
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.camera?.usesOrthographicProjection = true
+        camera.camera?.orthographicScale = 0.8
+        camera.position = SCNVector3(0, -5, 0.54)
+        camera.look(at: SCNVector3(0, 0, 0.54), up: SCNVector3(0, 0, 1), localFront: SCNVector3(0, 0, -1))
+        scene.rootNode.addChildNode(camera)
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene; renderer.pointOfView = camera
+        let size = 96
+        let snapshot = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .none)
+        if let snapshotURL {
+            guard let png = snapshot.pngData() else { return false }
+            do { try png.write(to: snapshotURL, options: .atomic) }
+            catch { NSLog("Cannot write layered bead snapshot: %@", error.localizedDescription); return false }
+        }
+        guard let image = snapshot.cgImage else { return false }
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        return pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
+                bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+            let greens = (0..<size).compactMap { row -> Int? in
+                let offset = (row * size + size / 2) * 4
+                let r = Int(bytes[offset]), g = Int(bytes[offset + 1]), b = Int(bytes[offset + 2])
+                return g > r + 30 && b > r + 30 ? g : nil
+            }
+            let variation = (greens.max() ?? 0) - (greens.min() ?? 0)
+            let rises = zip(greens, greens.dropFirst()).filter { $1 > $0 + 2 }.count
+            let falls = zip(greens, greens.dropFirst()).filter { $0 > $1 + 2 }.count
+            NSLog("Layered compact GPU: %ld teal pixels, contrast %ld, rising %ld, falling %ld", greens.count, variation, rises, falls)
+            // Adjacent walls keep their input filament hue with a repeated
+            // cross-section highlight. A uniformly colored box fails both.
+            return greens.count >= 24 && variation >= 22 && rises >= 4 && falls >= 4
+        }
+    }
+
     static func progressiveCursorSmokeTest() -> Bool {
         let wall = Segment(points: [SCNVector3Zero, SCNVector3(10,0,0), SCNVector3(10,10,0)],
             feature: "Outer wall", width: 0.4, feedrate: 600, firstMove: 0, lastMove: 1)
@@ -2563,12 +2616,21 @@ struct GCodePathGeometry {
         var cuts: [CursorRenderer.Cut] = []
         var vertexCount: Int { positions.count / 3 }
 
-        mutating func vertex(_ p: SCNVector3, normal: SCNVector3, color: UIColor) {
-            positions.append(contentsOf: [p.x, p.y, p.z])
-            if includeNormals { normals.append(contentsOf: [normal.x, normal.y, normal.z]) }
+        private static let keyLight = simd_normalize(SIMD3<Float>(0.40, -0.48, 0.78))
+        private static let fillLight = simd_normalize(SIMD3<Float>(-0.65, -0.30, 0.70))
+
+        private static func components(_ color: UIColor) -> SIMD4<Float> {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
             color.getRed(&r, green: &g, blue: &b, alpha: &a)
-            colors.append(contentsOf: [r, g, b, a].map { UInt8((min(max($0, 0), 1) * 255).rounded()) })
+            return SIMD4(Float(r), Float(g), Float(b), Float(a))
+        }
+
+        mutating func vertex(_ p: SIMD3<Float>, normal: SIMD3<Float>, color: SIMD4<Float>, shade: Float = 1) {
+            positions.append(contentsOf: [p.x, p.y, p.z])
+            if includeNormals { normals.append(contentsOf: [normal.x, normal.y, normal.z]) }
+            func byte(_ value: Float) -> UInt8 { UInt8((min(max(value, 0), 1) * 255).rounded()) }
+            colors.append(byte(color.x * shade)); colors.append(byte(color.y * shade))
+            colors.append(byte(color.z * shade)); colors.append(byte(color.w))
         }
 
         mutating func appendMarker(_ p: SCNVector3, radius r: Float, color: UIColor) {
@@ -2578,9 +2640,10 @@ struct GCodePathGeometry {
         }
 
         mutating func appendLines(_ points: [SCNVector3], color: UIColor) {
+            let rgba = Self.components(color)
             for p in points {
                 indices.append(UInt16(vertexCount))
-                vertex(p, normal: SCNVector3(0, 0, 1), color: color)
+                vertex(SIMD3(p.x, p.y, p.z), normal: SIMD3(0, 0, 1), color: rgba)
             }
         }
 
@@ -2592,31 +2655,54 @@ struct GCodePathGeometry {
 
         mutating func appendBead(_ points: [SCNVector3], width: Float, height: Float, color: UIColor, cursors: [Double]? = nil) {
             let base = UInt16(vertexCount)
-            let half = max(0.01, width) * 0.5
+            let halfWidth = max(0.01, width) * 0.5
+            let halfHeight = max(0.01, height) * 0.5
+            let vertical = SIMD3<Float>(0, 0, 1)
+            let rgba = Self.components(color)
+            let compact = !includeNormals
+            func shade(_ normal: SIMD3<Float>) -> Float {
+                guard compact else { return 1 }
+                // The compact path has no normal buffer. Store a diffuse term
+                // in its existing vertex color so touching layers stay legible.
+                return 0.38 + 0.46 * max(0, simd_dot(normal, Self.keyLight))
+                    + 0.16 * max(0, simd_dot(normal, Self.fillLight))
+            }
+            func position(_ index: Int) -> SIMD3<Float> {
+                let p = points[index]
+                return SIMD3(p.x, p.y, p.z)
+            }
             for j in points.indices {
-                let p = points[j], prev = points[max(0,j-1)], next = points[min(points.count-1,j+1)]
-                let dx = next.x-prev.x, dy = next.y-prev.y
-                let length = max(0.0001, sqrtf(dx*dx+dy*dy))
-                let nx = -dy/length, ny = dx/length
-                let bottom = p.z - max(0.01, height)
-                vertex(SCNVector3(p.x+nx*half,p.y+ny*half,p.z), normal: SCNVector3(nx,ny,1), color: color)
-                vertex(SCNVector3(p.x-nx*half,p.y-ny*half,p.z), normal: SCNVector3(-nx,-ny,1), color: color)
-                vertex(SCNVector3(p.x+nx*half,p.y+ny*half,bottom), normal: SCNVector3(nx,ny,-1), color: color)
-                vertex(SCNVector3(p.x-nx*half,p.y-ny*half,bottom), normal: SCNVector3(-nx,-ny,-1), color: color)
+                let p = position(j), prev = position(max(0, j - 1)), next = position(min(points.count - 1, j + 1))
+                var direction = next - prev
+                if simd_length_squared(direction) < 1e-8 {
+                    direction = simd_length_squared(next - p) >= 1e-8 ? next - p : p - prev
+                }
+                if simd_length_squared(direction) < 1e-8 { direction = SIMD3(1, 0, 0) }
+                let unit = simd_normalize(direction)
+                let steep = abs(unit.z) > 0.9
+                let side = simd_normalize(simd_cross(steep ? SIMD3(1, 0, 0) : vertical, unit))
+                let up = steep ? simd_cross(unit, side) : vertical
+                let center = p - vertical * halfHeight
+                // Match libvgcode's width and height axes: the four bead
+                // vertices meet at the top, sides and bottom of the extrusion.
+                vertex(center + up * halfHeight, normal: up, color: rgba, shade: shade(up))
+                vertex(center + side * halfWidth, normal: side, color: rgba, shade: shade(side))
+                vertex(center - up * halfHeight, normal: -up, color: rgba, shade: shade(-up))
+                vertex(center - side * halfWidth, normal: -side, color: rgba, shade: shade(-side))
             }
             // Keep primitives in move order so visibility can advance without
             // rebuilding or adding a per-vertex cursor attribute.
-            indices.append(contentsOf: [base,base+2,base+1,base+2,base+3,base+1])
+            indices.append(contentsOf: [base,base+1,base+2,base,base+2,base+3])
             for j in 0..<(points.count-1) {
                 let a = base+UInt16(j*4), b = a+4
                 // Outward winding matters now that beads use lit materials.
-                indices.append(contentsOf: [a,a+1,b,a+1,b+1,b,
-                    a,b,a+2,b,b+2,a+2, a+1,a+3,b+1,a+3,b+3,b+1,
-                    a+2,b+2,a+3,b+2,b+3,a+3])
+                indices.append(contentsOf: [a,b,a+1,b,b+1,a+1,
+                    a+1,b+1,a+2,b+1,b+2,a+2, a+2,b+2,a+3,b+2,b+3,a+3,
+                    a+3,b+3,a,b+3,b,a])
                 if let cursors { recordCut(at: cursors[j + 1]) }
             }
             let last = base+UInt16((points.count-1)*4)
-            indices.append(contentsOf: [last,last+1,last+2,last+1,last+3,last+2])
+            indices.append(contentsOf: [last,last+2,last+1,last,last+3,last+2])
             if let end = cursors?.last { recordCut(at: end) }
         }
 

@@ -72,7 +72,10 @@ class RendererReceiptTests(unittest.TestCase):
         incomplete = self.receipt(); incomplete['completed'] = False; cases.append(incomplete)
         missing_completion = self.receipt(); del missing_completion['completed']; cases.append(missing_completion)
         stale = self.receipt(); stale['source'] = 'old-checkout'; cases.append(stale)
-        missing = self.receipt(); del missing['tests']['progressive_gpu']; cases.append(missing)
+        for test in self.module.EXPECTED_TESTS:
+            missing = self.receipt()
+            del missing['tests'][test]
+            cases.append(missing)
         failed = self.receipt(); failed['tests']['progressive_gpu'] = False; cases.append(failed)
         wrong_type = self.receipt(); wrong_type['tests']['progressive_gpu'] = 1; cases.append(wrong_type)
         empty = self.receipt(); empty['tests'] = {}; cases.append(empty)
