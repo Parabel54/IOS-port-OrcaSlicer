@@ -43,5 +43,46 @@ assert len(orca._registered) == 1
             self.assertEqual(path.read_text(), '; generated\n; processed by the OrcaSlicer G-code Stamp plugin '
                              '(host=OctoPrint)\n; Orca ü M112 (host=File)\nG1 X5\n')
 
+    def test_mobile_stamp_preserves_export_bytes_at_any_file_size(self):
+        comment = b'; Orca press pause (host=File)'
+        block = b';' + b'x' * (64 * 1024 - 2)
+        large_payload = b'G1 X5\n' * 3_000_000
+        cases = (
+            (b'', comment + b'\n'),
+            (b'G1 X5', b'G1 X5\n' + comment + b'\n'),
+            (b'; first\rG1 X5\r', b'; first\r' + comment + b'\rG1 X5\r'),
+            (block + b'\r\n\xff\x00\rG1 X5\n',
+             block + b'\r\n' + comment + b'\r\n\xff\x00\rG1 X5\n'),
+            (block + block + b'\nG1 X5', block + block + b'\n' + comment + b'\nG1 X5'),
+            (b'; first\n' + large_payload, b'; first\n' + comment + b'\n' + large_payload),
+        )
+        with tempfile.TemporaryDirectory() as root:
+            runtime = Path(root) / 'OrcaPython'
+            packager.stage_library(Path(sysconfig.get_path('stdlib')), runtime)
+            code = """import sys
+sys.path[:] = [sys.argv[1]]
+import orca
+config = sys.argv[2]
+for source, target in zip(sys.argv[3::2], sys.argv[4::2]):
+    assert orca.dispatch(source, 'plate.gcode', 'File', config, target)
+    try:
+        orca.dispatch(source, 'plate.gcode', 'File', config, target)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError('The adapter overwrote an existing working file')
+"""
+            paths = []
+            for index, (original, _) in enumerate(cases):
+                source = Path(root) / f'original {index}.gcode'
+                source.write_bytes(original)
+                paths.append((source, Path(root) / f'working {index}.gcode'))
+            subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code, str(runtime),
+                            json.dumps({'stamp_text': 'Orca\r\npress\0pause'}),
+                            *(str(path) for pair in paths for path in pair)], check=True)
+            for (source, target), (original, expected) in zip(paths, cases):
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(target.read_bytes(), expected)
+
 if __name__ == '__main__':
     unittest.main()

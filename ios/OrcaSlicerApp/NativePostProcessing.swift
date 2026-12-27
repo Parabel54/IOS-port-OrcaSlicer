@@ -99,21 +99,14 @@ enum NativePostProcessing {
         guard let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil) else {
             throw PluginFailure(detail: "The bundled plugin resources are missing.")
         }
-        // The stock desktop example calls readlines(). Bound its working set
-        // on phones. Native Zmod streams separately without this size limit.
-        let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        guard let bytes, bytes <= 16 * 1024 * 1024 else {
-            throw PluginFailure(detail: "Disable G-code Stamp for output files larger than 16 MiB.")
-        }
         let settings = try JSONEncoder().encode(["stamp_text": text])
         let config = String(decoding: settings, as: UTF8.self)
         let working = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".gcode")
         defer { try? FileManager.default.removeItem(at: working) }
-        try FileManager.default.copyItem(at: file, to: working)
         var error = [CChar](repeating: 0, count: 512)
         let rc = error.withUnsafeMutableBufferPointer { buffer in
-            orca_run_bundled_postprocess(library.path, working.path, file.lastPathComponent, "File",
-                                         config, buffer.baseAddress, buffer.count)
+            orca_stream_bundled_gcode_stamp(library.path, file.path, working.path, file.lastPathComponent,
+                                           "File", config, buffer.baseAddress, buffer.count)
         }
         guard rc == 0 else { throw PluginFailure(detail: String(cString: error)) }
         if refreshZmod {

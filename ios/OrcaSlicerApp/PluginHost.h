@@ -5,3 +5,8 @@
 int orca_run_bundled_postprocess(const char *library, const char *file,
                                  const char *name, const char *host, const char *json,
                                  char *error, size_t capacity);
+
+// Stream the export to a new working file owned by the caller.
+int orca_stream_bundled_gcode_stamp(const char *library, const char *source, const char *target,
+                                   const char *name, const char *host, const char *json,
+                                   char *error, size_t capacity);

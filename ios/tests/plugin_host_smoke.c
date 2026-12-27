@@ -4,8 +4,8 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 2;
-    const char *library = argv[1], *file = argv[2];
+    if (argc != 4) return 2;
+    const char *library = argv[1], *file = argv[2], *target = argv[3];
     char error[512], output[512] = {0};
     FILE *writer = fopen(file, "wb");
     if (!writer) return 2;
@@ -29,6 +29,19 @@ int main(int argc, char **argv)
     const char expected[] = "; first\n; processed by the OrcaSlicer G-code Stamp plugin (host=OctoPrint)\n"
                             "; Orca ü M112 (host=File)\nG1 X2\n";
     if (count != sizeof(expected)-1 || memcmp(output, expected, count) != 0) return 1;
-    puts("PASS: embedded Python registration, post-process dispatch, recovery, defaults and single-line comments");
+    if (orca_stream_bundled_gcode_stamp(library, file, target, "part.gcode", "PrusaLink",
+                                      "{\"stamp_text\":\"Stream\"}", error, sizeof(error))) {
+        fprintf(stderr, "Streaming stamp failed: %s\n", error);
+        return 1;
+    }
+    reader = fopen(target, "rb");
+    if (!reader) return 2;
+    count = fread(output, 1, sizeof(output)-1, reader);
+    fclose(reader);
+    const char streamed[] = "; first\n; Stream (host=PrusaLink)\n"
+                            "; processed by the OrcaSlicer G-code Stamp plugin (host=OctoPrint)\n"
+                            "; Orca ü M112 (host=File)\nG1 X2\n";
+    if (count != sizeof(streamed)-1 || memcmp(output, streamed, count) != 0) return 1;
+    puts("PASS: embedded Python registration, desktop and mobile dispatch, recovery, defaults and single-line comments");
     return 0;
 }

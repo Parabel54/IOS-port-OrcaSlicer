@@ -20,4 +20,4 @@ read -r -a libs <<< "$(python3-config --embed --ldflags)"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Iios/OrcaSlicerApp "${includes[@]}" \
   ios/OrcaSlicerApp/PluginHost.c ios/tests/plugin_host_smoke.c "${libs[@]}" \
   "-Wl,-rpath,$(python3-config --prefix)/lib" -o "$work/test"
-"$work/test" "$work/OrcaPython" "$work/check.gcode"
+"$work/test" "$work/OrcaPython" "$work/check.gcode" "$work/stamped.gcode"

@@ -36,9 +36,9 @@ static int init_runtime(const char *library, char *error, size_t capacity)
     return 1;
 }
 
-int orca_run_bundled_postprocess(const char *library, const char *file,
-                                 const char *name, const char *host, const char *json,
-                                 char *error, size_t capacity)
+static int dispatch(const char *library, const char *file, const char *target,
+                    const char *name, const char *host, const char *json,
+                    char *error, size_t capacity)
 {
     if (!library || !file || !name || !host || !json || !error || !capacity) return -1;
     error[0] = 0;
@@ -49,7 +49,7 @@ int orca_run_bundled_postprocess(const char *library, const char *file,
     }
     PyGILState_STATE state = PyGILState_Ensure();
     PyObject *module = PyImport_ImportModule("orca");
-    PyObject *result = module ? PyObject_CallMethod(module, "dispatch", "ssss", file, name, host, json) : NULL;
+    PyObject *result = module ? PyObject_CallMethod(module, "dispatch", "ssssz", file, name, host, json, target) : NULL;
     const int ok = result == Py_True;
     if (!ok) {
         PyObject *exc = PyErr_GetRaisedException();
@@ -65,4 +65,19 @@ int orca_run_bundled_postprocess(const char *library, const char *file,
     PyGILState_Release(state);
     pthread_mutex_unlock(&plugin_lock);
     return ok ? 0 : -1;
+}
+
+int orca_run_bundled_postprocess(const char *library, const char *file,
+                                const char *name, const char *host, const char *json,
+                                char *error, size_t capacity)
+{
+    return dispatch(library, file, NULL, name, host, json, error, capacity);
+}
+
+int orca_stream_bundled_gcode_stamp(const char *library, const char *source, const char *target,
+                                   const char *name, const char *host, const char *json,
+                                   char *error, size_t capacity)
+{
+    if (!target) return -1;
+    return dispatch(library, source, target, name, host, json, error, capacity);
 }
