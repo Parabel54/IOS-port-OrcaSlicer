@@ -192,7 +192,8 @@ class DesktopMenusTests(unittest.TestCase):
                 '"Overhangs"', '"Outline"', '"Labels"',
             )),
             (app, 'private var calibrationSheet:', (
-                'engine.prepareTempTower(', 'engine.prepareFlowRate(', 'engine.preparePressureAdvance(',
+                'engine.prepareTempTower(', 'engine.prepareFlowRate(',
+                'pressureAdvanceSection' if read is read_tree else 'engine.preparePressureAdvance(',
                 'engine.prepareRetraction(',
             )),
             (engine, 'enum ModelExportFormat:', (
@@ -221,6 +222,13 @@ class DesktopMenusTests(unittest.TestCase):
         if read is read_tree:
             self.assertIn('engine.recentModelPaths', app)
             calibration = code_body(app, 'private var calibrationSheet:')
+            pressure = code_body(app, 'private var pressureAdvanceSection:')
+            self.assertIn('loadPressureAdvance(kind)', pressure)
+            self.assertIn('engine.preparePressureAdvance(request)', code_body(app, 'private func loadPressureAdvance('))
+            self.assertIn('request.apply(to: worker, prepare: true)', code_body(engine, 'func preparePressureAdvance('))
+            request = code_body(engine, 'struct PressureAdvanceRequest:')
+            for call in ('orca_session_prepare_pressure_advance(', 'orca_session_restore_pressure_advance('):
+                self.assertIn(call, request)
             for action in ('motionCalibrationSection', 'calibrationTowerSection(.maxFlow', 'calibrationTowerSection(.vfa'):
                 self.assertIn(action, calibration)
             for entry in ('orca_session_prepare_tower(', 'orca_session_prepare_motion'):
