@@ -454,7 +454,7 @@ static void import_svg_solid(orca_session_t *s, Model &incoming, const char *pat
 
     // NanoSVG returns mm. Reject invalid values before converting to scaled
     // integer coordinates, including subsequent centering and stroke offsets.
-    const double limit = std::numeric_limits<coord_t>::max() * SCALING_FACTOR / 4.;
+    const double limit = static_cast<double>(std::numeric_limits<coord_t>::max()) * SCALING_FACTOR / 4.;
     for (const NSVGshape *item = image->shapes; item; item = item->next) {
         if (!(item->flags & NSVG_FLAGS_VISIBLE)) continue;
         if (!std::isfinite(item->strokeWidth) || std::abs(item->strokeWidth) > limit)
