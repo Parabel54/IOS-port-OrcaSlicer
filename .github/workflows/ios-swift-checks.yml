@@ -62,12 +62,17 @@ jobs:
           ORCA_IOS_SKIP_HOST_FIXTURES: '1'
         shell: bash
         run: bash scripts/check_ios_swift.sh iphonesimulator 2>&1 | tee "$RUNNER_TEMP/iphonesimulator.log"
+      - name: Check unlinked SwiftUI workspace against the iOS 27 SDK
+        if: (success() || failure()) && matrix.runner == 'xcode-27'
+        shell: bash
+        run: bash scripts/check_ios_swift.sh iphonesimulator-layout 2>&1 | tee "$RUNNER_TEMP/iphonesimulator-layout.log"
       - name: Collect SDK diagnostics before simulator startup
         if: failure()
         shell: bash
         run: |
           git rev-parse HEAD > "$RUNNER_TEMP/sdk-diagnostics.txt"
-          for sdk in iphoneos iphonesimulator; do
+          for sdk in iphoneos iphonesimulator iphonesimulator-layout; do
+            [[ -f "$RUNNER_TEMP/$sdk.log" ]] || continue
             echo "$sdk" >> "$RUNNER_TEMP/sdk-diagnostics.txt"
             grep -E '(error:|fatal error:)' "$RUNNER_TEMP/$sdk.log" >> "$RUNNER_TEMP/sdk-diagnostics.txt" || true
           done
