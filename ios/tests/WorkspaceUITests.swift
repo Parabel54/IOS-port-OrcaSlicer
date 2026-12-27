@@ -255,6 +255,21 @@ final class WorkspaceUITests: XCTestCase {
             app.state == .runningForeground && !app.progressIndicators["preview-building"].exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 60), .completed)
+        let controls = app.scrollViews["preview-controls-content"]
+        let source = app.buttons["preview-gcode-source"]
+        for _ in 0..<3 where !source.isHittable { controls.swipeUp() }
+        XCTAssertTrue(source.isHittable)
+        source.tap()
+        XCTAssertTrue(app.scrollViews["preview-gcode-source-lines"].waitForExistence(timeout: 5),
+                      "Standalone preview must resolve the selected layer to source commands")
+        source.tap()
+        let estimation = app.buttons["preview-estimation"]
+        for _ in 0..<3 where !estimation.isHittable { controls.swipeUp() }
+        XCTAssertTrue(estimation.isHittable)
+        estimation.tap()
+        let details = app.descendants(matching: .any)
+        XCTAssertTrue(details["preview-estimated-duration"].waitForExistence(timeout: 5))
+        XCTAssertTrue(details["preview-model-filament"].exists)
         app.buttons["Hide preview controls"].tap()
         waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         attachScreenshot("standalone-gcode-preview")

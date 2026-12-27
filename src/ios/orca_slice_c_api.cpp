@@ -32,6 +32,7 @@
 
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Emboss.hpp"
+#include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/Model.hpp"
@@ -311,30 +312,56 @@ static void ensure_default_config(orca_session *s)
 }
 
 // Sliced and opened G-code use the same interpreted motion/statistics contract.
-static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResult &result)
+static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResult &result,
+                                    std::optional<double> slice_cost = std::nullopt)
 {
+    constexpr size_t normal_mode = static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal);
+    const auto &stats = result.print_statistics;
+    const auto &time_mode = stats.modes[normal_mode];
+    struct MoveStats {
+        float time = 0.f;
+        float distance = 0.f;
+        size_t count = 0;
+    };
+    std::array<MoveStats, static_cast<size_t>(EMoveType::Count)> move_stats{};
+    std::array<float, erCount> role_times{};
+    std::array<bool, erCount> role_present{};
+    float vertex_time = 0.f;
     // Preserve the desktop processor's complete motion and event stream.
     // SceneKit batches these into shared-material geometry on the Swift side;
     // dropping moves here leaves holes and can erase whole fine-detail layers.
     std::unordered_map<unsigned int, float> layer_times;
     for (const auto &move : result.moves)
-        layer_times[move.layer_id] += move.time[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)];
+        layer_times[move.layer_id] += move.time[normal_mode];
     s->preview_segments.reserve(result.moves.size());
     Vec3f previous_position = Vec3f::Zero();
     if (!result.moves.empty())
         previous_position = result.moves.front().position;
     for (size_t i = 1; i < result.moves.size(); ++i) {
         const auto &move = result.moves[i];
+        vertex_time += move.time[normal_mode];
+        const bool extrusion = move.type == EMoveType::Extrude;
+        // libvgcode includes speed-analysis vertices when adding extrusion
+        // and travel time. The desktop legend counts physical moves only.
+        if (extrusion) {
+            role_present[move.extrusion_role] = true;
+            role_times[move.extrusion_role] += move.time[normal_mode];
+        }
+        auto &move_stat = move_stats[static_cast<size_t>(move.type)];
+        if (move.type == EMoveType::Travel || !move.internal_only)
+            move_stat.time += move.time[normal_mode];
         // Internal speed-analysis points are not physical endpoints.
         if (move.internal_only)
             continue;
+        ++move_stat.count;
+        move_stat.distance += (move.type == EMoveType::Retract || move.type == EMoveType::Unretract) ?
+            std::fabs(move.delta_extruder) : move.travel_dist;
         const Vec3f start = previous_position;
         if (move.type == EMoveType::Extrude || move.type == EMoveType::Travel || move.type == EMoveType::Wipe)
             previous_position = move.position;
         if (move.type == EMoveType::Noop)
             continue;
         const auto &end = move.position;
-        const bool extrusion = move.type == EMoveType::Extrude;
         uint32_t rgba = 0x009688ff;
         if (size_t(move.cp_color_id) < result.extruder_colors.size()) {
             const auto &hex = result.extruder_colors[move.cp_color_id];
@@ -357,8 +384,8 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     }
     s->preview_total_segments = s->preview_segments.size();
     // Capture official GCodeProcessor statistics for UI
-    s->last_time_sec = result.print_statistics.modes[
-        static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    const double total_time = time_mode.time > 0. ? time_mode.time : vertex_time;
+    s->last_time_sec = total_time;
     s->last_initial_layer_time_sec = result.initial_layer_time;
     double vol = 0.0;
     for (const auto &kv : result.print_statistics.model_volumes_per_extruder)
@@ -387,7 +414,69 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
         if (move.type == EMoveType::Extrude && move.extrusion_role != erCustom)
             layers.insert(move.layer_id);
     s->last_layers = int(layers.size());
+
+    nlohmann::json roles = nlohmann::json::array();
+    for (size_t id = 0; id < role_present.size(); ++id) {
+        if (!role_present[id])
+            continue;
+        const auto role = static_cast<ExtrusionRole>(id);
+        auto usage = stats.used_filaments_per_role.find(role);
+        const auto [meters, grams] = usage == stats.used_filaments_per_role.end() ? std::pair{0., 0.} : usage->second;
+        roles.push_back({{"name", ExtrusionEntity::role_to_string(role)}, {"seconds", role_times[id]},
+                         {"filament", {{"meters", meters}, {"grams", grams}}}});
+    }
+    auto &travel = move_stats[static_cast<size_t>(EMoveType::Travel)];
+    travel.distance = stats.total_travel_distance;
+    travel.count = stats.total_travel_moves;
+    auto &seams = move_stats[static_cast<size_t>(EMoveType::Seam)];
+    if (const float distance = stats.total_seam_gap_distance + stats.total_seam_scarf_distance; distance > 0.f)
+        seams.distance = distance;
+    move_stats[static_cast<size_t>(EMoveType::Tool_change)].time =
+        stats.total_filament_load_time + stats.total_filament_unload_time + stats.total_tool_change_time;
+    nlohmann::json move_rows = nlohmann::json::array();
+    for (size_t id = 1; id < static_cast<size_t>(EMoveType::Extrude); ++id) {
+        const auto &move = move_stats[id];
+        if (move.count || move.time > 0.f)
+            move_rows.push_back({{"id", id}, {"seconds", move.time}, {"distance_mm", move.distance}, {"count", move.count}});
+    }
+
+    auto volume_at = [](const auto &volumes, size_t id) {
+        const auto it = volumes.find(id);
+        return it == volumes.end() ? 0. : it->second;
+    };
+    double total_meters = 0., total_grams = 0., model_meters = 0., model_grams = 0., cost = 0.;
+    nlohmann::json filaments = nlohmann::json::array();
+    for (const auto &[id, volume] : stats.total_volumes_per_extruder) {
+        if (id >= result.filament_diameters.size() || id >= result.filament_densities.size())
+            continue;
+        const double diameter = result.filament_diameters[id];
+        const double meters_per_mm3 = diameter > 0. ? 0.001 / (PI * sqr(0.5 * diameter)) : 0.;
+        const double grams_per_mm3 = result.filament_densities[id] * 0.001;
+        auto amount = [&](double vol) -> nlohmann::json {
+            return {{"meters", vol * meters_per_mm3}, {"grams", vol * grams_per_mm3}};
+        };
+        const double support = volume_at(stats.support_volumes_per_extruder, id);
+        const double tower = volume_at(stats.wipe_tower_volumes_per_extruder, id);
+        const double flushed = volume_at(stats.flush_per_filament, id);
+        const double model = std::max(0., volume - support - tower - flushed);
+        total_meters += volume * meters_per_mm3;
+        total_grams += volume * grams_per_mm3;
+        model_meters += model * meters_per_mm3;
+        model_grams += model * grams_per_mm3;
+        if (id < result.filament_costs.size())
+            cost += volume * grams_per_mm3 * result.filament_costs[id] * 0.001;
+        filaments.push_back({{"id", id}, {"model", amount(model)}, {"support", amount(support)},
+            {"flushed", amount(flushed)}, {"tower", amount(tower)}, {"total", amount(volume)}});
+    }
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
+    metadata["statistics"] = {
+        {"total_seconds", total_time}, {"prepare_seconds", time_mode.prepare_time},
+        {"total_filament", {{"meters", total_meters}, {"grams", total_grams}}},
+        {"model_filament", {{"meters", model_meters}, {"grams", model_grams}}},
+        {"cost", slice_cost.value_or(cost)}, {"roles", std::move(roles)}, {"moves", std::move(move_rows)},
+        {"filaments", std::move(filaments)}, {"filament_changes", stats.total_filament_changes},
+        {"tool_changes", stats.total_extruder_changes}
+    };
     if (!result.printable_area.empty()) {
         double min_x = result.printable_area.front().x(), max_x = min_x;
         double min_y = result.printable_area.front().y(), max_y = min_y;
@@ -846,7 +935,7 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
             s->set_error("export_gcode returned empty path");
             return -4;
         }
-        capture_processed_gcode(s, result);
+        capture_processed_gcode(s, result, print.print_statistics().total_cost);
         if (s->cancel_requested)
             throw CanceledException();
         s->has_slice_stats = true;
@@ -2311,6 +2400,109 @@ int orca_session_arrange(orca_session_t *s)
         return -2;
     } catch (...) {
         s->set_error("arrange: unknown error");
+        return -2;
+    }
+}
+
+int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_rotation, int align_to_y)
+{
+    if (!s)
+        return -1;
+    s->clear_error();
+    if (!s->has_model || !std::isfinite(spacing_mm) || spacing_mm < 0 || spacing_mm > 100) {
+        s->set_error(_u8L("Arrange needs a model and spacing between 0 and 100 mm."));
+        return -1;
+    }
+    try {
+        ensure_default_config(s);
+        const DynamicPrintConfig &config = s->config;
+        if (get_bed_shape(config).size() < 3) {
+            s->set_error(_u8L("Arrange needs a valid printable area."));
+            return -1;
+        }
+        arrangement::ArrangePolygons items, fixed;
+        for (ModelObject *object : s->model.objects) {
+            const ConfigOption *purge_prism = object->config.option("belt_purge_tower_object");
+            if (purge_prism && purge_prism->getBool())
+                continue;
+            for (ModelInstance *instance : object->instances) {
+                if (!instance->printable)
+                    continue;
+                auto item = get_instance_arrange_poly(instance, config);
+                if (item.poly.contour.size() < 3 || item.poly.contour.area() == 0) {
+                    s->set_error(_u8L("A printable object has no valid footprint."));
+                    return -1;
+                }
+                item.itemid = int(items.size());
+                items.push_back(std::move(item));
+            }
+        }
+        if (items.empty()) {
+            s->set_error(_u8L("There are no printable objects to arrange."));
+            return -1;
+        }
+        for (const BedExcludeRegion &region : get_bed_excluded_regions(config)) {
+            if (region.polygon.size() < 3 || region.polygon.area() == 0 ||
+                (region.has_z_range && region.z_max <= region.z_min + EPSILON))
+                continue;
+            arrangement::ArrangePolygon blocker;
+            blocker.poly.contour = bed_exclusion_arrange_polygon(region.polygon);
+            blocker.bed_idx = 0;
+            blocker.is_virt_object = true;
+            blocker.is_bed_exclusion = region.is_collision_volume();
+            blocker.z_min = region.z_min;
+            blocker.z_max = region.z_max;
+            blocker.has_z_range = region.has_z_range;
+            fixed.push_back(std::move(blocker));
+        }
+
+        PrintConfig print;
+        print.apply(config, true);
+        arrangement::ArrangeParams params;
+        params.min_obj_distance = scaled(double(spacing_mm));
+        params.allow_rotations = allow_rotation != 0;
+        params.align_to_y_axis = !params.allow_rotations && align_to_y != 0;
+        params.align_center = print.best_object_pos.value;
+        params.printable_height = print.printable_height.value;
+        params.is_seq_print = print.print_sequence == PrintSequence::ByObject;
+        params.nozzle_height = print.nozzle_height.value;
+        params.clearance_radius = print.extruder_clearance_radius.value;
+        params.clearance_height_to_rod = print.extruder_clearance_height_to_rod.value;
+        params.clearance_height_to_lid = print.extruder_clearance_height_to_lid.value;
+        params.clearance_dist_to_rod = print.extruder_clearance_dist_to_rod.value;
+        if (params.is_seq_print)
+            params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
+        if (print.belt_printer.value) {
+            const BeltRotationAxis axis = print.belt_slice_rotation.value;
+            const double angle = print.belt_slice_rotation_angle.value;
+            const bool tilted = (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && std::abs(angle) > EPSILON;
+            params.is_belt = true;
+            params.belt_axis = axis == BeltRotationAxis::Y ? 0 : 1;
+            params.belt_reversed = tilted && ((axis == BeltRotationAxis::Y) != (angle < 0.));
+            params.belt_tilt_slope = tilted ? float(1. / std::tan(Geometry::deg2rad(std::clamp(std::abs(angle), 5., 90.)))) : 0.f;
+        }
+
+        arrangement::update_arrange_items(items, fixed, &config, params);
+        arrangement::arrange(items, fixed, arrangement::get_shrink_bedpts(&config, params), params);
+        if (std::any_of(items.begin(), items.end(), [](const auto &item) { return item.bed_idx != 0; })) {
+            s->set_error(_u8L("Some objects cannot fit on this plate. Reduce spacing or enable auto rotation and try again."));
+            return -3;
+        }
+
+        for (auto &item : items)
+            item.apply();
+        s->has_explode_baseline = false;
+        s->explode_baseline_offsets.clear();
+        s->explode_factor_current = 0.f;
+        s->explode_saved = false;
+        s->explode_origin_offsets.clear();
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("arrange: ") + ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Unable to arrange objects on the plate."));
         return -2;
     }
 }
@@ -4136,6 +4328,45 @@ static ModelVolume *model_part_at(ModelObject *object, int index)
     for (ModelVolume *volume : object->volumes)
         if (volume && volume->is_model_part() && index-- == 0) return volume;
     return nullptr;
+}
+
+int orca_session_selection_info(orca_session_t *s, int object_index, int instance_index,
+                                int part_index, orca_selection_info *result)
+{
+    if (!s || !s->has_model || !result || object_index < 0 || size_t(object_index) >= s->model.objects.size() ||
+        instance_index < 0 || part_index < -1)
+        return -1;
+    try {
+        ModelObject *obj = s->model.objects[size_t(object_index)];
+        if (!obj || size_t(instance_index) >= obj->instances.size() || !obj->instances[size_t(instance_index)])
+            return -2;
+        const ModelVolume *part = model_part_at(obj, part_index);
+        if (part_index >= 0 && !part) return -2;
+        const Transform3d instance = obj->instances[size_t(instance_index)]->get_matrix();
+        BoundingBoxf3 bounds;
+        orca_selection_info info{};
+        // Mirror Plater's convex hull dimensions and use this copy's transform
+        // for the volume as well. Copies may have different scale or mirroring.
+        for (const ModelVolume *volume : obj->volumes) {
+            if (!volume || !volume->is_model_part() || (part && volume != part)) continue;
+            const Transform3d world = instance * volume->get_matrix();
+            bounds.merge(volume->get_convex_hull().transformed_bounding_box(world));
+            const TriangleMeshStats &stats = volume->mesh().stats();
+            info.volume_mm3 += stats.volume * std::abs(world.linear().determinant());
+            info.triangles += volume->mesh().facets_count();
+            info.open_edges += stats.open_edges;
+        }
+        if (!bounds.defined || !std::isfinite(info.volume_mm3)) return -2;
+        const Vec3d size = bounds.size();
+        if (!size.allFinite()) return -2;
+        info.width_mm = size.x();
+        info.depth_mm = size.y();
+        info.height_mm = size.z();
+        *result = info;
+        return 0;
+    } catch (...) {
+        return -3;
+    }
 }
 
 int orca_override_supported(int scope, const char *key)

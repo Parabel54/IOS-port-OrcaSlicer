@@ -507,6 +507,17 @@ int main(int argc, char **argv)
                      std::fabs(b[5]-4) < 0.01 && std::fabs((b[0]+b[3])*0.5-center_x) < 0.01 &&
                      std::fabs((b[1]+b[4])*0.5-center_y) < 0.01, "scaled dimensions and stable center") ||
             !require(orca_session_scale_object_axes(shape.get(), 0, -1, 1, 1) != 0, "reject negative scale")) return 4;
+        orca_selection_info info{};
+        for (int part : {-1, 0}) {
+            if (!require(orca_session_selection_info(shape.get(), 0, 0, part, &info) == 0 &&
+                         std::fabs(info.width_mm - 40.) < 0.01 && std::fabs(info.depth_mm - 30.) < 0.01 &&
+                         std::fabs(info.height_mm - 4.) < 0.01 && std::fabs(info.volume_mm3 - 4800.) < 0.1 &&
+                         info.triangles == 12 && info.open_edges == 0, "selection dimensions, volume and topology")) return 4;
+        }
+        if (!require(orca_session_selection_info(shape.get(), 0, 1, -1, &info) != 0 &&
+                     orca_session_selection_info(shape.get(), 0, 0, 1, &info) != 0 &&
+                     orca_session_selection_info(shape.get(), -1, 0, -1, &info) != 0,
+                     "reject stale object, instance and solid part indices")) return 4;
         if (!require(orca_session_rotate_object_axis(shape.get(), 0, 0, 29) == 0 &&
                      orca_session_rotate_object_axis(shape.get(), 0, 1, 17) == 0 &&
                      orca_session_rotate_object_axis(shape.get(), 0, 2, 37) == 0 &&
@@ -780,6 +791,93 @@ int main(int argc, char **argv)
         if (!require(orca_session_split_model(split.get(), 0, 0, 1, 0) < 0 &&
                      orca_session_object_count(split.get()) == count, "unsplittable object leaves the original intact")) return 4;
         std::printf("PASS: native Split to parts/objects, world placement, overrides, painting, snapshot and failure recovery\n");
+    }
+    {
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            arrangement(orca_session_create(argv[2]), orca_session_destroy);
+        diagnostic_session = arrangement.get();
+        auto *plate = arrangement.get();
+        using Bounds = std::array<float, 6>;
+        auto bounds = [&](Bounds &b) {
+            return orca_session_model_bounds(plate, &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 0;
+        };
+        auto same_bounds = [](const Bounds &a, const Bounds &b) {
+            return std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) { return std::abs(x - y) < 0.001f; });
+        };
+        const auto gap = [](const Bounds &b) {
+            // The two 10 mm squares keep their orientation, so their combined
+            // bounds give the separation between their closest edges.
+            return std::hypot(std::max(0.f, b[3] - b[0] - 20), std::max(0.f, b[4] - b[1] - 20));
+        };
+        auto wall_gap = [&] {
+            orca_preview_segment_t *moves = nullptr;
+            size_t move_count = 0, total = 0;
+            if (orca_session_export_preview(plate, &moves, &move_count, &total) != 0)
+                return -1.f;
+            std::unique_ptr<orca_preview_segment_t, decltype(&orca_free)> owner(moves, orca_free);
+            Bounds wall{120, 100, 0, 0, 0, 0};
+            for (size_t i = 0; i < move_count; ++i) {
+                const auto &move = moves[i];
+                if (move.move_type != 10 || std::string(orca_preview_role_name(move.role)) != "Outer wall")
+                    continue;
+                wall[0] = std::min({wall[0], move.start_x, move.end_x});
+                wall[1] = std::min({wall[1], move.start_y, move.end_y});
+                wall[3] = std::max({wall[3], move.start_x, move.end_x});
+                wall[4] = std::max({wall[4], move.start_y, move.end_y});
+            }
+            return wall[3] > wall[0] && wall[4] > wall[1] ? gap(wall) : -1.f;
+        };
+        Bounds automatic{}, spaced{}, restored{};
+        const std::string snapshot = directory + "/arranged.3mf";
+        const std::string arranged_gcode = directory + "/arranged.gcode";
+        if (!require(plate && orca_session_set_printable_area(plate, 120, 100, 200) == 0 &&
+                     orca_session_add_primitive(plate, 0, 10, 10, 4) == 0 &&
+                     orca_session_add_primitive(plate, 0, 10, 10, 4) == 1,
+                     "create overlapping arrange fixtures") ||
+            !require(orca_session_arrange_plate(plate, 0, 0, 0) == 0 && bounds(automatic),
+                     "arrange with desktop automatic spacing") ||
+            !require(orca_session_slice_to_gcode(plate, arranged_gcode.c_str()) == 0 &&
+                     orca_session_last_slice_stats(plate, nullptr, nullptr, nullptr) == 0,
+                     "slice the automatically arranged plate") ||
+            !require(orca_session_arrange_plate(plate, 20, 0, 0) == 0 && bounds(spaced) &&
+                     gap(spaced) >= 19.98f && gap(spaced) > gap(automatic) + 5 &&
+                     spaced[0] >= 0 && spaced[1] >= 0 && spaced[3] <= 120 && spaced[4] <= 100 &&
+                     orca_session_last_slice_stats(plate, nullptr, nullptr, nullptr) != 0,
+                     "custom spacing changes the actual layout and invalidates the previous slice") ||
+            !require(orca_session_snapshot(plate, snapshot.c_str()) == 0 &&
+                     orca_session_clear_model(plate) == 0 &&
+                     orca_session_restore_snapshot(plate, snapshot.c_str()) == 0 &&
+                     orca_session_object_count(plate) == 2 && bounds(restored) && same_bounds(restored, spaced) &&
+                     orca_session_slice_to_gcode(plate, arranged_gcode.c_str()) == 0 &&
+                     std::abs(wall_gap() - gap(spaced)) < 1.f,
+                     "saved custom spacing survives 3MF restore and reslices") ||
+            !require(orca_session_arrange_plate(plate, std::numeric_limits<float>::quiet_NaN(), 0, 0) < 0 &&
+                     bounds(restored) && same_bounds(restored, spaced) &&
+                     orca_session_last_slice_stats(plate, nullptr, nullptr, nullptr) == 0,
+                     "invalid spacing preserves placement and existing slice")) return 4;
+
+        Bounds original{}, fitted{};
+        if (!require(orca_session_clear_model(plate) == 0 &&
+                     orca_session_set_printable_area(plate, 60, 125, 200) == 0 &&
+                     orca_session_add_primitive(plate, 0, 90, 10, 4) == 0 &&
+                     orca_session_translate_object(plate, 0, 0, 0, 3) == 0 && bounds(original),
+                     "create sideways bar with raised Z") ||
+            !require(orca_session_arrange_plate(plate, 0, 0, 0) < 0 &&
+                     bounds(fitted) && same_bounds(fitted, original),
+                     "an unplaceable object leaves the plate unchanged") ||
+            !require(orca_session_arrange_plate(plate, 0, 1, 0) == 0 && bounds(fitted) &&
+                     fitted[0] >= 0 && fitted[1] >= 0 && fitted[3] <= 60 && fitted[4] <= 125 &&
+                     std::abs(fitted[2] - original[2]) < 0.001f && std::abs(fitted[5] - original[5]) < 0.001f,
+                     "auto rotation fits the bar and preserves vertical placement") ||
+            !require(orca_session_rotate_object_z(plate, 0, 20) == 0 &&
+                     orca_session_arrange_plate(plate, 0, 0, 1) == 0 && bounds(fitted) &&
+                     std::abs(fitted[3] - fitted[0] - 10) < 0.01f && std::abs(fitted[4] - fitted[1] - 90) < 0.01f,
+                     "Y-axis alignment uses the dominant footprint axis") ||
+            !require(orca_session_set_option(plate, "bed_exclude_area", "20x45,40x45,40x80,20x80") == 0 &&
+                     orca_session_arrange_plate(plate, 0, 0, 0) == 0 && bounds(fitted) &&
+                     (fitted[3] <= 20 || fitted[0] >= 40),
+                     "arrangement respects the bed's excluded footprint")) return 4;
+        std::printf("PASS: native Arrange spacing, rotation, Y alignment, exclusions, snapshot, slicing and rejection\n");
     }
     diagnostic_session = session.get();
     int scope = -1;
@@ -1120,9 +1218,17 @@ int main(int argc, char **argv)
                      "opened G-code has processed toolpaths")) return 11;
         orca_free(opened);
         const char *metadata = orca_session_preview_metadata_json(viewer.get());
-        if (!require(metadata && std::string(metadata).find("bed_width") != std::string::npos &&
-                     std::string(metadata).find("filament_densities") != std::string::npos,
+        const std::string preview_metadata = metadata ? metadata : "";
+        if (!require(preview_metadata.find("bed_width") != std::string::npos &&
+                     preview_metadata.find("filament_densities") != std::string::npos,
                      "preview metadata uses the file's bed and materials")) return 11;
+        if (!require(preview_metadata.find("\"total_seconds\":") != std::string::npos &&
+                     preview_metadata.find("\"prepare_seconds\":") != std::string::npos &&
+                     preview_metadata.find("\"model_filament\":") != std::string::npos &&
+                     preview_metadata.find("\"cost\":") != std::string::npos &&
+                     preview_metadata.find("\"name\":\"Outer wall\"") != std::string::npos &&
+                     preview_metadata.find("\"distance_mm\":") != std::string::npos,
+                     "preview metadata exposes the desktop line-type and total estimates")) return 11;
         const std::string invalid_gcode = directory + "/invalid-preview.gcode";
         { std::ofstream bad(invalid_gcode); bad << "M117 No extrusion\nG1 X10 Y10\n"; }
         if (!require(orca_session_load_gcode(viewer.get(), invalid_gcode.c_str()) != 0, "reject G-code without extrusion")) return 11;

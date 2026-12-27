@@ -81,6 +81,8 @@ struct OrcaRootView: View {
     @State private var operationError: String?
     @State private var showProcess = false
     @State private var showPlateInspector = false
+    @State private var showArrangeOptions = false
+    @State private var showMeasurements = false
     @State private var showMeshTools = false
     @State private var showModelLibrary = false
     @State private var primitiveKind = 0
@@ -347,6 +349,9 @@ struct OrcaRootView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showPlateInspector = false }.disabled(engine.sessionBusy) } }
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
                 .interactiveDismissDisabled(engine.sessionBusy)
+        }
+        .sheet(isPresented: $showMeasurements) {
+            SelectionMeasurementsPanel(engine: engine)
         }
         .sheet(isPresented: $showModelLibrary) { modelLibrary }
         .sheet(isPresented: $showMeshTools, onDismiss: {
@@ -2678,9 +2683,22 @@ struct OrcaRootView: View {
                     brimEarToolChips
                 }
                 toolChip("Center", "scope") { engine.centerOnBed(); status = engine.lastMessage }
-                toolChip("Arrange", "square.grid.2x2") {
-                    engine.pushUndoSnapshot(label: "arrange")
-                    engine.arrange(); status = engine.lastMessage
+                toolChip("Arrange", "square.grid.2x2", selected: showArrangeOptions) {
+                    showArrangeOptions = true
+                }
+                .disabled(!engine.hasModel || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+                .accessibilityIdentifier("arrange-options")
+                .accessibilityHint("Choose spacing and rotation for the current plate.")
+                .popover(isPresented: $showArrangeOptions) {
+                    ArrangeOptionsPanel(engine: engine) { spacing, rotate, align in
+                        let arranged = await engine.arrange(spacing: spacing, allowRotation: rotate, alignToY: align)
+                        status = engine.lastMessage
+                        if arranged {
+                            if gizmoMode == .paintBrimEars { engine.refreshBrimEarOverlay() }
+                            else { engine.refreshPaintOverlay(kind: paintKind(for: gizmoMode)) }
+                        }
+                        return arranged
+                    }
                 }
                 toolChip("Deselect", "xmark.circle") {
                     engine.clearSelection(); status = engine.lastMessage
@@ -2890,6 +2908,13 @@ struct OrcaRootView: View {
                 if let url = engine.gcodeURL { Text(url.lastPathComponent) }
                 Text("G-code preview")
             } else {
+                if engine.hasModel && !engine.objectNames.isEmpty {
+                    Button { showMeasurements = true } label: {
+                        Label("Object information", systemImage: "ruler")
+                    }
+                    .disabled(engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+                    .accessibilityIdentifier("object-information")
+                }
                 if let name = engine.modelName { Text(name) }
                 if !engine.boundsText.isEmpty { Text(engine.boundsText) }
                 if !engine.selectedPrinter.isEmpty { Text(engine.selectedPrinter) }
@@ -3452,6 +3477,34 @@ struct OrcaRootView: View {
         }.background(OrcaTheme.panel))
     }
 
+    @State private var showGCodeSource = false
+
+    private func gcodeSourceWindow(_ source: GCodePreviewJobSource) -> some View {
+        DisclosureGroup("G-code source", isExpanded: $showGCodeSource) {
+            if showGCodeSource {
+                if let selected = source.lineID(at: engine.previewToolheadMove, upperZ: engine.previewMaxZ) {
+                    ScrollView(.horizontal) {
+                        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+                            ForEach(source.file.lines(around: selected)) { line in
+                                GridRow {
+                                    Text(line.id.formatted(.number.grouping(.never))).foregroundStyle(OrcaTheme.accent)
+                                        .gridColumnAlignment(.trailing)
+                                    Text(verbatim: line.text).lineLimit(1).fixedSize()
+                                        .foregroundStyle(line.text.hasPrefix(";") ? Color.secondary : Color.primary)
+                                }
+                                .background(line.id == Int(selected) ? OrcaTheme.accent.opacity(0.16) : Color.clear)
+                                .accessibilityAddTraits(line.id == Int(selected) ? .isSelected : [])
+                            }
+                        }.font(.caption.monospaced()).padding(8)
+                    }.background(OrcaTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                        .accessibilityIdentifier("preview-gcode-source-lines")
+                } else {
+                    Text("Move the toolhead to inspect a G-code command.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.accessibilityIdentifier("preview-gcode-source")
+    }
+
     private var toolpathScrubber: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let geometry = engine.gcodeGeometry {
@@ -3487,14 +3540,107 @@ struct OrcaRootView: View {
                         Text("100×").tag(100.0)
                     }.pickerStyle(.menu)
                 }
-                Text("Scrub or play to see each move. Playback uses G-code feedrates.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let source = engine.previewSource { gcodeSourceWindow(source) }
                 Toggle("Smooth toolhead movement", isOn: $engine.smoothToolheadMovement)
                 Button("Show complete toolpath") {
                     engine.resetPreviewSequence()
                 }
             }
         }
+    }
+
+    private func previewVisibilityButton(_ name: String, visible: Bool, change: @escaping () -> Void) -> some View {
+        Button(action: change) {
+            Image(systemName: visible ? "eye" : "eye.slash").frame(width: 44, height: 44)
+        }.buttonStyle(.plain)
+            .foregroundStyle(visible ? OrcaTheme.accent : Color.secondary)
+            .accessibilityLabel(visible ? Text("Hide \(name)") : Text("Show \(name)"))
+    }
+
+    private func lineTypeName(_ name: String) -> some View {
+        Label { Text(name).lineLimit(2) } icon: {
+            Circle().fill(Color(uiColor: GCodePathGeometry.color(for: name))).frame(width: 8, height: 8)
+        }.gridColumnAlignment(.leading)
+    }
+
+    private func lineTypeMetrics(_ stats: GCodePreviewStatistics) -> some View {
+        Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 0) {
+            GridRow {
+                Text("Line type").gridColumnAlignment(.leading)
+                Text("Time")
+                Text("%")
+                Text("Usage")
+                Color.clear.frame(width: 44, height: 1)
+            }.fontWeight(.semibold).foregroundStyle(.secondary)
+            ForEach(stats.roles) { role in
+                GridRow {
+                    lineTypeName(role.name)
+                    Text(role.seconds > 0 ? GCodePreviewStatistics.duration(role.seconds) : "—")
+                    Text(stats.percent(role.seconds))
+                        .accessibilityLabel(Text("\(stats.percent(role.seconds)) percent"))
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(role.filament.lengthText)
+                        Text(role.filament.weightText).foregroundStyle(.secondary)
+                    }
+                    previewVisibilityButton(role.name, visible: !engine.previewHiddenFeatures.contains(role.name)) {
+                        if !engine.previewHiddenFeatures.insert(role.name).inserted { engine.previewHiddenFeatures.remove(role.name) }
+                        engine.requestPreviewLayer()
+                    }
+                }
+            }
+            // Desktop places travel before the other non-extrusion events.
+            ForEach(stats.moves.sorted { ($0.id == GCodePathGeometry.MoveKind.travel.rawValue ? 0 : $0.id) <
+                                         ($1.id == GCodePathGeometry.MoveKind.travel.rawValue ? 0 : $1.id) }) { motion in
+                if let kind = GCodePathGeometry.MoveKind(rawValue: motion.id) {
+                    GridRow {
+                        lineTypeName(kind.label)
+                        Text(motion.seconds > 0 ? GCodePreviewStatistics.duration(motion.seconds) : "—")
+                        Text(stats.percent(motion.seconds))
+                            .accessibilityLabel(Text("\(stats.percent(motion.seconds)) percent"))
+                        VStack(alignment: .trailing, spacing: 1) {
+                            if motion.distanceMm > 0 { Text(motion.distanceText) }
+                            Text(motion.count.formatted()).foregroundStyle(.secondary)
+                        }
+                        previewVisibilityButton(kind.label, visible: engine.previewEnabledMoves.contains(kind)) {
+                            if !engine.previewEnabledMoves.insert(kind).inserted { engine.previewEnabledMoves.remove(kind) }
+                            engine.requestPreviewLayer()
+                        }
+                    }
+                }
+            }
+        }.font(.caption.monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func previewEstimation(_ stats: GCodePreviewStatistics) -> some View {
+        DisclosureGroup("Total estimation") {
+            VStack(spacing: 6) {
+                LabeledContent("Total filament", value: "\(stats.totalFilament.lengthText) · \(stats.totalFilament.weightText)")
+                LabeledContent("Model filament", value: "\(stats.modelFilament.lengthText) · \(stats.modelFilament.weightText)")
+                    .accessibilityIdentifier("preview-model-filament")
+                LabeledContent("Cost", value: String.localizedStringWithFormat("%.2f", stats.cost))
+                if stats.prepareSeconds > 0 {
+                    LabeledContent("Prepare time", value: GCodePreviewStatistics.duration(stats.prepareSeconds))
+                }
+                LabeledContent("Model printing time", value: GCodePreviewStatistics.duration(max(0, stats.totalSeconds - stats.prepareSeconds)))
+                LabeledContent("Total time", value: GCodePreviewStatistics.duration(stats.totalSeconds))
+                    .accessibilityIdentifier("preview-estimated-duration")
+            }.font(.subheadline.monospacedDigit()).padding(.vertical, 6)
+        }.accessibilityIdentifier("preview-estimation")
+    }
+
+    private func previewFilamentUsage(_ filament: GCodePreviewStatistics.Filament) -> some View {
+        VStack(spacing: 4) {
+            LabeledContent("Used", value: "\(filament.total.lengthText) · \(filament.total.weightText)")
+            if filament.support.meters > 0 || filament.flushed.meters > 0 || filament.tower.meters > 0 {
+                LabeledContent("Model", value: "\(filament.model.lengthText) · \(filament.model.weightText)")
+                if filament.support.meters > 0 { LabeledContent("Support", value: "\(filament.support.lengthText) · \(filament.support.weightText)") }
+                if filament.flushed.meters > 0 { LabeledContent("Flushed", value: "\(filament.flushed.lengthText) · \(filament.flushed.weightText)") }
+                if filament.tower.meters > 0 { LabeledContent("Tower", value: "\(filament.tower.lengthText) · \(filament.tower.weightText)") }
+            }
+        }.font(.caption.monospacedDigit()).padding(.leading, 16)
     }
 
     private var layerScrubber: some View {
@@ -3554,18 +3700,20 @@ struct OrcaRootView: View {
                         Button("All") { engine.previewHiddenFeatures = []; engine.requestPreviewLayer() }
                         Button("None") { engine.previewHiddenFeatures = Set(geometry.features); engine.requestPreviewLayer() }
                     }.buttonStyle(.bordered)
-                    ForEach(geometry.features, id: \.self) { feature in
-                        Toggle(isOn: Binding(get: { !engine.previewHiddenFeatures.contains(feature) }, set: { visible in
-                            if visible { engine.previewHiddenFeatures.remove(feature) }
-                            else { engine.previewHiddenFeatures.insert(feature) }
-                            engine.requestPreviewLayer()
-                        })) {
-                            Label { Text(feature) } icon: {
-                                Circle().fill(Color(uiColor: GCodePathGeometry.color(for: feature))).frame(width: 10, height: 10)
+                    if let stats = engine.previewStatistics { lineTypeMetrics(stats) }
+                    else {
+                        ForEach(geometry.features, id: \.self) { feature in
+                            Toggle(isOn: Binding(get: { !engine.previewHiddenFeatures.contains(feature) }, set: { visible in
+                                if visible { engine.previewHiddenFeatures.remove(feature) }
+                                else { engine.previewHiddenFeatures.insert(feature) }
+                                engine.requestPreviewLayer()
+                            })) {
+                                lineTypeName(feature)
                             }
                         }
                     }
                 }.accessibilityIdentifier("preview-line-types")
+                if let stats = engine.previewStatistics { previewEstimation(stats) }
                 DisclosureGroup("Options") {
                     if !engine.previewFromFile { Toggle("Model shell", isOn: $engine.previewShowShell) }
                     Toggle("Tool marker", isOn: Binding(get: { engine.previewShowToolMarker }, set: {
@@ -3597,6 +3745,14 @@ struct OrcaRootView: View {
                             engine.requestPreviewLayer()
                         }))
                     }
+                    if let stats = engine.previewStatistics {
+                        ForEach(stats.filaments) { filament in
+                            Text("Filament \(filament.id + 1)").font(.caption.weight(.semibold))
+                            previewFilamentUsage(filament)
+                        }
+                        LabeledContent("Filament changes", value: stats.filamentChanges.formatted())
+                        LabeledContent("Tool changes", value: stats.toolChanges.formatted())
+                    }
                 }
 
             }
@@ -3617,30 +3773,8 @@ struct OrcaRootView: View {
                 }.font(.caption.monospacedDigit())
             }
 
-            // Analysis strip when stats available
-            if !engine.lastAvgLayerTimeText.isEmpty || !engine.filamentByRole.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !engine.lastAvgLayerTimeText.isEmpty {
-                        Text(engine.lastAvgLayerTimeText)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(OrcaTheme.muted)
-                    }
-                    if !engine.filamentByRole.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(Array(engine.filamentByRole.enumerated()), id: \.offset) { _, r in
-                                    Text(String(format: "%@: %.1fg", r.name, r.grams))
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(OrcaTheme.elevated)
-                                        .foregroundStyle(OrcaTheme.text)
-                                        .clipShape(Capsule())
-                                }
-                            }
-                        }
-                    }
-                }
+            if !engine.lastAvgLayerTimeText.isEmpty {
+                Text(engine.lastAvgLayerTimeText).font(.caption.monospaced()).foregroundStyle(OrcaTheme.muted)
             }
         }
         .padding(.horizontal, 16)
@@ -4176,6 +4310,95 @@ struct OrcaRootView: View {
 
 }
 
+@MainActor
+private struct ArrangeOptionsPanel: View {
+    @ObservedObject var engine: OrcaEngine
+    let arrange: @MainActor (Float, Bool, Bool) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("orca.arrange.spacing") private var spacing = 0.0
+    @AppStorage("orca.arrange.allowRotation") private var allowRotation = false
+    @AppStorage("orca.arrange.alignToY") private var savedAlignment: Bool?
+    @State private var isArranging = false
+    @State private var errorMessage: String?
+
+    private var alignToY: Binding<Bool> {
+        Binding(
+            get: { savedAlignment ?? (engine.getOption("printer_structure") == "i3") },
+            set: { savedAlignment = $0 }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("Spacing")
+                        TextField("Spacing", value: $spacing, format: .number.precision(.fractionLength(0...2)))
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityLabel("Spacing in millimeters")
+                            .accessibilityIdentifier("arrange-spacing")
+                        Text("mm")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Slider(value: $spacing, in: 0...100)
+                        .accessibilityLabel("Spacing")
+                        .accessibilityValue(Text("\(spacing, format: .number.precision(.fractionLength(0...2))) millimeters"))
+                } footer: {
+                    Text("0 means auto spacing.")
+                }
+                Section {
+                    Toggle("Auto rotate for arrangement", isOn: $allowRotation)
+                        .onChange(of: allowRotation) { if $0 { savedAlignment = false } }
+                    Toggle("Align to Y axis", isOn: alignToY)
+                        .disabled(allowRotation)
+                }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .foregroundStyle(OrcaTheme.danger)
+                }
+                Section {
+                    Button("Reset") {
+                        spacing = 0
+                        allowRotation = false
+                        savedAlignment = nil
+                        errorMessage = nil
+                    }
+                }
+            }
+            .disabled(isArranging)
+            .navigationTitle("Arrange options")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(isArranging)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        let distance = Float(spacing), rotate = allowRotation, align = alignToY.wrappedValue
+                        isArranging = true
+                        errorMessage = nil
+                        Task {
+                            let success = await arrange(distance, rotate, align)
+                            isArranging = false
+                            if success { dismiss() }
+                            else { errorMessage = engine.lastMessage }
+                        }
+                    } label: {
+                        Text(isArranging ? LocalizedStringKey("Arranging…") : LocalizedStringKey("Arrange"))
+                    }
+                    .disabled(isArranging || !(0...100).contains(spacing))
+                    .accessibilityIdentifier("arrange-apply")
+                }
+            }
+        }
+        .frame(idealWidth: 390, idealHeight: 420)
+        .interactiveDismissDisabled(isArranging)
+    }
+}
+
 private struct LayerHeightPanel: View {
     @ObservedObject var engine: OrcaEngine
     let objectIndex: Int
@@ -4338,6 +4561,94 @@ private struct LayerHeightPanel: View {
             if await engine.editMesh(.layerHeights(object: objectIndex, action: action)) { onChanged(); await reload() }
             else { failure = engine.lastMessage }
         }
+    }
+}
+
+@MainActor
+private struct SelectionMeasurementsPanel: View {
+    @ObservedObject var engine: OrcaEngine
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("orca.inspectorInches") private var inches = false
+    @State private var object: Int
+    @State private var instance = 0
+    @State private var part = -1
+    @State private var parts: [String] = []
+    @State private var info: OrcaEngine.SelectionMeasurements?
+
+    init(engine: OrcaEngine) {
+        self.engine = engine
+        _object = State(initialValue: max(0, engine.selectedObjectIndex))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Object", selection: $object) {
+                        ForEach(engine.objectNames.indices, id: \.self) { i in
+                            Text(engine.objectNames[i]).tag(i)
+                        }
+                    }
+                    if engine.objectInstanceCounts.indices.contains(object), engine.objectInstanceCounts[object] > 1 {
+                        Picker("Copy", selection: $instance) {
+                            ForEach(0..<engine.objectInstanceCounts[object], id: \.self) { i in
+                                Text("Copy \(i + 1)").tag(i)
+                            }
+                        }
+                    }
+                    if parts.count > 1 {
+                        Picker("Part", selection: $part) {
+                            Text("Entire object").tag(-1)
+                            ForEach(parts.indices, id: \.self) { i in Text(parts[i]).tag(i) }
+                        }
+                    }
+                }
+                if let info {
+                    Section {
+                        Picker("Units", selection: $inches) {
+                            Text("Millimeters").tag(false)
+                            Text("Inches").tag(true)
+                        }.pickerStyle(.segmented)
+                        let factor = inches ? 25.4 : 1.0
+                        let size = info.size / factor
+                        LabeledContent("Size (X × Y × Z)") {
+                            Text([size.x, size.y, size.z].map(formatted).joined(separator: " × ") + (inches ? " in" : " mm"))
+                                .multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("Volume", value: formatted(info.volume / (factor * factor * factor)) + (inches ? " in³" : " mm³"))
+                        LabeledContent("Triangles", value: info.triangles.formatted())
+                        LabeledContent("Open edges", value: info.openEdges.formatted())
+                    } footer: {
+                        if info.openEdges > 0 { Text("Open edges can make the reported volume unreliable. Check the mesh before slicing.") }
+                    }
+                } else {
+                    Text("Measurements unavailable for this selection.")
+                }
+            }
+            .navigationTitle("Object information")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { selectObject() }
+        .onChange(of: object) { _ in selectObject() }
+        .onChange(of: instance) { _ in measure() }
+        .onChange(of: part) { _ in measure() }
+    }
+
+    private func formatted(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...(inches ? 5 : 3))))
+    }
+
+    private func selectObject() {
+        instance = 0
+        part = -1
+        parts = engine.modelPartNames(object: object)
+        measure()
+    }
+
+    private func measure() {
+        info = engine.selectionMeasurements(object: object, instance: instance, part: part)
     }
 }
 

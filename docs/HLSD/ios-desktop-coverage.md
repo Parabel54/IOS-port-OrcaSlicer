@@ -13,7 +13,7 @@ Desktop registers these actions in `GLCanvas3D::_init_main_toolbar`. The iOS act
 | `add` | `fileProjectMenu` opens or adds documents. `modelLibrary` adds primitives, handy models, and 3D text. `NativeDocumentPicker` and `DocumentInbox` handle Files providers. CAD import produces model geometry for slicing. |
 | `addplate` | `plateTabsRow` calls `OrcaEngine.addPlate`, `selectPlate`, and `removeCurrentPlate`. The active plate uses a native snapshot. The desktop thumbnail strip, simultaneous plate canvas, all-plates stats item and batch controls are separate workflows. |
 | `orient` | `plateToolsRow` → Orient → `OrcaEngine.autoOrient` → `orca_session_orient_object`. The iOS command targets selected or current-plate objects. Desktop exposes additional scope and keyboard behavior. |
-| `arrange` | `plateToolsRow` → Arrange → `OrcaEngine.arrange` → `orca_session_arrange`. Desktop arrangement popup and per-operation controls such as spacing and rotation are missing. |
+| `arrange` | `plateToolsRow` → Arrange → `OrcaEngine.arrange` → `orca_session_arrange_plate`. The active plate supports automatic or manual spacing, rotation and Y alignment. Cross-plate redistribution and calibration-region options remain open. |
 | `more` | `copiesMenu` and `MeshToolsPanel` add native object instances or set a total count through `OrcaEngine.editMesh(.copies)`. Copies retain one shared object and its configuration. Desktop per-instance tree and selection affordances are missing. |
 | `fewer` | The same Copies UI removes instances. A count of zero removes the object and is undoable. |
 | `splitobjects` | `MeshToolsPanel` → Split to objects → `OrcaEngine.editMesh(.split)` → `orca_session_split_model`. Uses native split and placement logic. |
@@ -52,6 +52,12 @@ This table follows `CanvasToolbarMenu` in `GLCanvas3D::_render_canvas_toolbar`. 
 | `Show raw G-code (belt only)` | Missing desktop switch between designed and raw machine-frame toolpaths for belt printers. |
 
 Desktop Section View is a separate canvas toolbar action. iOS Preview uses layer bounds, feature/tool/filament visibility, color metrics, and a progressive move scrubber over native processed G-code. These controls do not provide an arbitrary clipping plane, the desktop G-code text window, or the native desktop legend with feature totals. The Renderer and Workspace tests cover selected cases, including compact beads and cursor visibility. [Desktop Section View](section-view.md) · [Renderer validation](ios-renderer-validation.md) · [iOS Preview controls](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+## Selection and Preview
+
+On the current mobile branch, **Information → Object information** measures an object, copy or solid part using the transformed hull, volume and actual triangle count. This follows the desktop object information panel in [Plater.cpp](../../src/slic3r/GUI/Plater.cpp). Changing units affects the readout only. Choosing a copy here does not enable independent transform editing.
+
+**Preview controls** include normal-mode estimates, per-role timing, usage, movement and event counts and a command window tied to the layer or move cursor. A native slice keeps a mapping of the pre-processing source to preserve the original movement line IDs. A separately imported file uses its own commands. For the reference cube, desktop standalone reports no total length despite the header recording 1215.32 mm. Mobile reports the processor's calculated length. Unknown material density must not be replaced with an assumed PLA weight. Simulator verification and additional time modes remain outstanding.
 
 ## Slice and print actions
 

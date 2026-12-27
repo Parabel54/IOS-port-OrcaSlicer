@@ -8,6 +8,151 @@ import Darwin
 import UIKit
 #endif
 
+struct GCodePreviewStatistics: Decodable {
+    struct Amount: Decodable {
+        let meters: Double
+        let grams: Double
+
+        var lengthText: String { String.localizedStringWithFormat("%.2f m", meters) }
+        var weightText: String { String.localizedStringWithFormat("%.2f g", grams) }
+    }
+
+    struct Role: Decodable, Identifiable {
+        var id: String { name }
+        let name: String
+        let seconds: Double
+        let filament: Amount
+    }
+
+    struct Motion: Decodable, Identifiable {
+        let id: Int
+        let seconds: Double
+        let distanceMm: Double
+        let count: Int
+
+        var distanceText: String {
+            if distanceMm >= 1000 { return String.localizedStringWithFormat("%.2f m", distanceMm / 1000) }
+            return String.localizedStringWithFormat("%.0f mm", distanceMm)
+        }
+    }
+
+    struct Filament: Decodable, Identifiable {
+        let id: Int
+        let model: Amount
+        let support: Amount
+        let flushed: Amount
+        let tower: Amount
+        let total: Amount
+    }
+
+    let totalSeconds: Double
+    let prepareSeconds: Double
+    let totalFilament: Amount
+    let modelFilament: Amount
+    let cost: Double
+    let roles: [Role]
+    let moves: [Motion]
+    let filaments: [Filament]
+    let filamentChanges: Int
+    let toolChanges: Int
+
+    func percent(_ seconds: Double) -> String {
+        guard totalSeconds > 0, seconds > 0 else { return "0" }
+        let percent = seconds / totalSeconds * 100
+        return percent <= 0.1 ? "<0.1" : String.localizedStringWithFormat("%.1f", percent)
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        guard let whole = Int(exactly: seconds.rounded(.down)), whole >= 0 else { return "—" }
+        if seconds > 0 && whole == 0 { return "<1s" }
+        if whole >= 3600 {
+            let minutes = whole / 60 + (whole % 60 >= 30 ? 1 : 0)
+            if minutes >= 1440 { return "\(minutes / 1440)d\(minutes / 60 % 24)h\(minutes % 60)m" }
+            return "\(minutes / 60)h\(minutes % 60)m"
+        }
+        if whole >= 60 { return "\(whole / 60)m\(whole % 60)s" }
+        return "\(whole)s"
+    }
+}
+
+/// Holds a file mapping plus one byte offset per 128 source lines. Scrubbing
+/// reads a small window without decoding or retaining a String for every line.
+struct GCodePreviewSource: Sendable {
+    struct Line: Identifiable {
+        let id: Int
+        let text: String
+    }
+
+    private let data: Data
+    private let offsets: [Int]
+    let lineCount: Int
+    private static let stride = 128
+
+    init?(url: URL) {
+        guard let data = try? Data(contentsOf: url, options: .alwaysMapped), !data.isEmpty else { return nil }
+        self.data = data
+        (offsets, lineCount) = data.withUnsafeBytes { bytes in
+            var offsets = [0]
+            var count = 0
+            var start = 0
+            while start < bytes.count {
+                let end = Self.lineEnd(in: bytes, from: start)
+                start = Self.nextLine(in: bytes, after: end)
+                count += 1
+                if count.isMultiple(of: Self.stride) && start < bytes.count { offsets.append(start) }
+            }
+            return (offsets, count)
+        }
+    }
+
+    func lines(around lineID: UInt32) -> [Line] {
+        let center = Int(lineID)
+        guard center > 0, center <= lineCount else { return [] }
+        let first = max(1, min(center - 3, lineCount - 6))
+        let last = min(first + 6, lineCount)
+        let block = (first - 1) / Self.stride
+        return data.withUnsafeBytes { bytes in
+            var start = offsets[block]
+            var lines: [Line] = []
+            lines.reserveCapacity(last - first + 1)
+            for number in (block * Self.stride + 1)...last {
+                let end = Self.lineEnd(in: bytes, from: start)
+                if number >= first {
+                    let displayEnd = start + min(512, end - start)
+                    let text = String(decoding: bytes[start..<displayEnd], as: UTF8.self)
+                    lines.append(Line(id: number, text: displayEnd < end ? text + "…" : text))
+                }
+                start = Self.nextLine(in: bytes, after: end)
+            }
+            return lines
+        }
+    }
+
+    private static func lineEnd(in bytes: UnsafeRawBufferPointer, from start: Int) -> Int {
+        var end = start
+        while end < bytes.count && bytes[end] != 10 && bytes[end] != 13 { end += 1 }
+        return end
+    }
+
+    private static func nextLine(in bytes: UnsafeRawBufferPointer, after end: Int) -> Int {
+        guard end < bytes.count else { return end }
+        return bytes[end] == 13 && end + 1 < bytes.count && bytes[end + 1] == 10 ? end + 2 : end + 1
+    }
+}
+
+struct GCodePreviewJobSource {
+    let file: GCodePreviewSource
+    let moveLineIDs: [UInt32]
+    let lastExtrusionByZ: [Float: UInt32]
+
+    func lineID(at cursor: Double?, upperZ: Float) -> UInt32? {
+        guard let cursor else { return lastExtrusionByZ[upperZ] }
+        guard cursor > -1, let index = Int(exactly: cursor.rounded(.up)),
+              moveLineIDs.indices.contains(index) else { return nil }
+        return moveLineIDs[index]
+    }
+}
+
 /// Thin ObservableObject around C ABI in `src/ios/orca_slice_c_api.h`.
 final class OrcaEngine: ObservableObject {
     @Published var modelName: String?
@@ -29,8 +174,6 @@ final class OrcaEngine: ObservableObject {
     @Published var lastSupportMm3: Float = 0
     @Published var lastWipeTowerMm3: Float = 0
     @Published var lastAvgLayerTimeText: String = ""
-    /// Filament by feature/role: (name, meters, grams)
-    @Published var filamentByRole: [(name: String, meters: Float, grams: Float)] = []
     @Published var mesh: MeshGeometry?
     /// Per-object meshes for plate hit-test / selection (same order as objectNames)
     @Published var objectMeshes: [MeshGeometry] = []
@@ -38,8 +181,13 @@ final class OrcaEngine: ObservableObject {
     @Published private(set) var filamentPaintRevision = 0
     @Published var gcodePathNode: SCNNode?
     @Published var gcodeGeometry: GCodePathGeometry? {
-        didSet { resetPreviewSequence() }
+        didSet {
+            resetPreviewSequence()
+            if gcodeGeometry == nil { previewStatistics = nil; previewSource = nil }
+        }
     }
+    @Published private(set) var previewStatistics: GCodePreviewStatistics?
+    @Published private(set) var previewSource: GCodePreviewJobSource?
     @Published var previewIsReduced = false
     @Published private(set) var previewFromFile = false
     @Published private(set) var previewBedSize: SIMD2<Float>?
@@ -78,7 +226,7 @@ final class OrcaEngine: ObservableObject {
     @Published var previewHiddenFilaments: Set<Int> = []
     @Published var previewHiddenFeatures: Set<String> = []
     @Published var previewEnabledMoves: Set<GCodePathGeometry.MoveKind> = [.extrude]
-    @Published var previewColorMode: GCodePathGeometry.ColorMode = .filament
+    @Published var previewColorMode: GCodePathGeometry.ColorMode = .feature
     @Published var previewThroughMove = Int.max
     @Published private(set) var previewBuilding = false
     @Published private(set) var previewLightweight = false
@@ -275,6 +423,7 @@ final class OrcaEngine: ObservableObject {
         let height = getOption("layer_height") ?? "0.2"
         let actions: [(String, () async -> Void)] = [
             ("translate", { self.translate(dx: 100, dy: 100) }),
+            ("arrange", { _ = await self.arrange(spacing: 6, allowRotation: true, alignToY: false) }),
             ("rotate", { self.rotate(axis: 2, degrees: 45) }),
             ("scale", { self.scale(factor: 2) }),
             ("mirror", { self.mirror(axis: 0) }),
@@ -335,7 +484,6 @@ final class OrcaEngine: ObservableObject {
         lastSliceTimeSec = 0
         lastSliceFilamentMm3 = 0
         lastSliceLayers = 0
-        filamentByRole = []
     }
 
     /// A memory warning must not turn a successful slice into an unsliced plate.
@@ -1658,17 +1806,10 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    func arrange() {
-        guard requireIdleSession() else { return }
-        #if ORCA_LINKED
-        guard let s = session, hasModel else { return }
-        if orca_session_arrange(s) == 0 {
-            refreshMesh(); refreshBounds(); refreshModelInfo()
-            lastMessage = "Arranged objects on plate"
-        } else {
-            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "arrange failed"
-        }
-        #endif
+    @MainActor
+    func arrange(spacing: Float, allowRotation: Bool, alignToY: Bool) async -> Bool {
+        guard requireIdleSession() else { return false }
+        return await editMesh(.arrange(spacing: spacing, allowRotation: allowRotation, alignToY: alignToY))
     }
 
     /// factor 0 = collapse, 1+ = explode (wx assembly explode lite)
@@ -2421,6 +2562,9 @@ final class OrcaEngine: ObservableObject {
         let commands = (0..<orca_session_post_process_count(s)).compactMap { index in
             orca_session_post_process_script(s, index).map { String(cString: $0) }
         }
+        // The engine's line IDs refer to its original output. Post-processing
+        // replaces the file and may insert lines, so map the original inode first.
+        let source = await Task.detached { GCodePreviewSource(url: out) }.value
         do {
             self.slicePhase = "Post-processing"
             let processing = Task.detached { try NativePostProcessing.run(file: out, commands: commands) }
@@ -2439,7 +2583,7 @@ final class OrcaEngine: ObservableObject {
         }
         slicePhase = "Preparing preview"
         let preview = await Task.detached(priority: .userInitiated) {
-            Self.processedPreview(sessionBits: sessionBits, defaultWidth: defaultWidth, densities: densities)
+            Self.processedPreview(sessionBits: sessionBits, defaultWidth: defaultWidth, densities: densities, source: source)
         }.value
         publishPreview(preview, url: out)
 
@@ -2453,11 +2597,13 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    private typealias ProcessedPreview = (geometry: GCodePathGeometry, layers: [Float], reduced: Bool, bed: SIMD2<Float>?)
+    private typealias ProcessedPreview = (geometry: GCodePathGeometry, layers: [Float], reduced: Bool,
+        bed: SIMD2<Float>?, statistics: GCodePreviewStatistics?, source: GCodePreviewJobSource?)
     private struct PreviewMetadata: Decodable {
-        let bed_width: Float?
-        let bed_depth: Float?
-        let filament_densities: [Float]
+        let bedWidth: Float?
+        let bedDepth: Float?
+        let filamentDensities: [Float]
+        let statistics: GCodePreviewStatistics?
     }
 
     @MainActor
@@ -2472,7 +2618,8 @@ final class OrcaEngine: ObservableObject {
         let result = await Task.detached(priority: .userInitiated) {
             let session = OpaquePointer(bitPattern: bits)!
             let rc = url.path.withCString { orca_session_load_gcode(session, $0) }
-            let preview = rc == 0 ? Self.processedPreview(sessionBits: bits, defaultWidth: 0.45, densities: []) : nil
+            let preview = rc == 0 ? Self.processedPreview(sessionBits: bits, defaultWidth: 0.45, densities: [],
+                source: GCodePreviewSource(url: url)) : nil
             return (rc, preview)
         }.value
         guard result.0 == 0, let preview = result.1 else {
@@ -2504,13 +2651,12 @@ final class OrcaEngine: ObservableObject {
             self.lastSliceTimeSec = t
             self.lastSliceFilamentMm3 = fil
             self.lastSliceLayers = Int(layers)
-            let mins = Int(t) / 60
-            let secs = Int(t) % 60
-            let grams = fil * 0.00124 // approx PLA density g/mm³
-            self.lastSliceStatsText = String(
-                format: "~%dm %02ds · %.1f g filament · %d layers",
-                mins, secs, grams, Int(layers)
-            )
+            let time = GCodePreviewStatistics.duration(Double(t))
+            if let filament = preview?.statistics?.totalFilament {
+                self.lastSliceStatsText = String(localized: "\(time) · \(filament.weightText) · \(layers) layers")
+            } else {
+                self.lastSliceStatsText = String(localized: "\(time) · \(layers) layers")
+            }
         } else {
             self.lastSliceStatsText = ""
         }
@@ -2538,18 +2684,6 @@ final class OrcaEngine: ObservableObject {
         } else {
             self.lastAvgLayerTimeText = ""
         }
-        let rc = Int(orca_session_filament_role_count(sess))
-        var roles: [(name: String, meters: Float, grams: Float)] = []
-        roles.reserveCapacity(rc)
-        for i in 0..<rc {
-            guard let c = orca_session_filament_role_name(sess, Int32(i)) else { continue }
-            let name = String(cString: c)
-            let m = orca_session_filament_role_meters(sess, Int32(i))
-            let g = orca_session_filament_role_grams(sess, Int32(i))
-            roles.append((name, m, g))
-        }
-        roles.sort { $0.grams > $1.grams }
-        self.filamentByRole = roles
         if let preview {
             // Filters belong to this job, not a previously opened project.
             self.previewHiddenFeatures = []
@@ -2561,6 +2695,8 @@ final class OrcaEngine: ObservableObject {
             self.previewIsReduced = preview.reduced
             self.previewLayerHeights = preview.layers
             self.gcodeGeometry = preview.geometry
+            self.previewStatistics = preview.statistics
+            self.previewSource = preview.source
             self.gcodeZMin = preview.geometry.zMin
             self.gcodeZMax = max(preview.geometry.zMax, preview.geometry.zMin)
             self.previewMinZ = self.gcodeZMin
@@ -2575,14 +2711,16 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
-    private static func processedPreview(sessionBits: UInt, defaultWidth: Float, densities: [Float]) ->
+    private static func processedPreview(sessionBits: UInt, defaultWidth: Float, densities: [Float], source: GCodePreviewSource?) ->
         ProcessedPreview? {
         guard let session = OpaquePointer(bitPattern: sessionBits) else { return nil }
         let metadata = orca_session_preview_metadata_json(session).flatMap { text -> PreviewMetadata? in
             let data = Data(String(cString: text).utf8)
-            return try? JSONDecoder().decode(PreviewMetadata.self, from: data)
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try? decoder.decode(PreviewMetadata.self, from: data)
         }
-        let fileDensities = metadata?.filament_densities ?? []
+        let fileDensities = metadata?.filamentDensities ?? []
         let filamentDensities = fileDensities.isEmpty ? densities : fileDensities
         var segments: UnsafePointer<orca_preview_segment_t>?
         var count = 0
@@ -2596,11 +2734,15 @@ final class OrcaEngine: ObservableObject {
             paths.reserveCapacity(count)
             var roleLabels: [Int32: String] = [:]
             var layerZ: [UInt32: Float] = [:]
+            var layerSourceLines: [UInt32: UInt32] = [:]
+            var moveSourceLines: [UInt32]? = source == nil ? nil : []
+            moveSourceLines?.reserveCapacity(count)
             var minZ = Float.greatestFiniteMagnitude, maxZ = -Float.greatestFiniteMagnitude
             var minFeed = Float.greatestFiniteMagnitude, maxFeed: Float = 0
             var minWidth = Float.greatestFiniteMagnitude, maxWidth: Float = 0
             var minHeight = Float.greatestFiniteMagnitude, maxHeight: Float = 0
             for (ordinal, move) in records.enumerated() {
+                moveSourceLines?.append(move.gcode_id)
                 let start = SCNVector3(move.start_x, move.start_y, move.start_z)
                 let end = SCNVector3(move.end_x, move.end_y, move.end_z)
                 let kind = GCodePathGeometry.MoveKind(rawValue: Int(move.move_type)) ?? .travel
@@ -2617,6 +2759,7 @@ final class OrcaEngine: ObservableObject {
                     if feature != "Custom" {
                         minZ = min(minZ, move.end_z); maxZ = max(maxZ, move.end_z)
                         layerZ[move.layer_id] = max(layerZ[move.layer_id] ?? move.end_z, move.end_z)
+                        if source != nil { layerSourceLines[move.layer_id] = move.gcode_id }
                     }
                 }
                 let tool = Int(move.extruder_id)
@@ -2652,11 +2795,19 @@ final class OrcaEngine: ObservableObject {
                 layerHeightRange: (minHeight <= maxHeight ? minHeight : 0.2)...(maxHeight > 0 ? maxHeight : 0.2),
                 defaultWidth: defW)
             path.prepareColorRanges()
+            var jobSource: GCodePreviewJobSource?
+            if let source, let moveSourceLines {
+                var lastExtrusionByZ: [Float: UInt32] = [:]
+                for (layer, line) in layerSourceLines {
+                    if let z = layerZ[layer] { lastExtrusionByZ[z] = max(lastExtrusionByZ[z] ?? 0, line) }
+                }
+                jobSource = GCodePreviewJobSource(file: source, moveLineIDs: moveSourceLines, lastExtrusionByZ: lastExtrusionByZ)
+            }
             var bed: SIMD2<Float>?
-            if let width = metadata?.bed_width, let depth = metadata?.bed_depth, width > 0, depth > 0 {
+            if let width = metadata?.bedWidth, let depth = metadata?.bedDepth, width > 0, depth > 0 {
                 bed = SIMD2(width, depth)
             }
-            return (path, Array(Set(layerZ.values)).sorted(), totalCount > count, bed)
+            return (path, Array(Set(layerZ.values)).sorted(), totalCount > count, bed, metadata?.statistics, jobSource)
         }
         return nil
     }
@@ -2979,6 +3130,21 @@ final class OrcaEngine: ObservableObject {
         guard !hasModel, canRedo else { return "FAIL: adding the first primitive is not undoable" }
         redo()
         guard hasModel, objectInstanceCounts == [1] else { return "FAIL: first primitive Redo" }
+        translate(dx: 15, dy: -10, recordUndo: false)
+        guard let displaced = mesh?.min,
+              await arrange(spacing: 6, allowRotation: false, alignToY: false),
+              let arranged = mesh?.min, simd_distance(displaced, arranged) > 1 else {
+            return "FAIL: Arrange did not update the primitive's placement"
+        }
+        undo()
+        guard let undone = mesh?.min, simd_distance(undone, displaced) < 0.001, canRedo else {
+            return "FAIL: Arrange Undo did not restore the displaced placement"
+        }
+        redo()
+        guard let redone = mesh?.min, simd_distance(redone, arranged) < 0.001 else {
+            return "FAIL: Arrange Redo did not restore the arranged placement"
+        }
+        undo()
         undo()
         let textUndoDepth = undoDepth
         let textRedoDepth = redoDepth
@@ -3076,7 +3242,7 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: failed restore changed the model/settings/history"
         }
         undoStack.removeAll(); refreshUndoFlags()
-        return "PASS: native copies, empty-plate config/first primitive, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        return "PASS: native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif
@@ -3579,6 +3745,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     enum MeshEdit: Sendable {
+        case arrange(spacing: Float, allowRotation: Bool, alignToY: Bool)
         case repair
         case duplicate(Int?)
         case delete(Int)
@@ -3596,6 +3763,7 @@ final class OrcaEngine: ObservableObject {
 
         var undoLabel: String {
             switch self {
+            case .arrange: return String(localized: "Arrange")
             case .repair: return String(localized: "Repair mesh")
             case .duplicate: return String(localized: "Duplicate objects")
             case .delete: return String(localized: "Delete object")
@@ -3615,7 +3783,7 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
-            case .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement: return true
+            case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement: return true
             default: return false
             }
         }
@@ -3634,7 +3802,7 @@ final class OrcaEngine: ObservableObject {
         switch edit {
         case .duplicate(let target): index = target ?? -1; wholePlate = target == nil
         case .delete(let target): index = target; wholePlate = false
-        case .clearPlate: index = -1; wholePlate = true
+        case .arrange, .clearPlate: index = -1; wholePlate = true
         case .repair: index = selectedObjectIndex; wholePlate = index < 0
         case .layerHeights(let target, _), .overrideValue(let target, _, _, _), .heightRange(let target, _, _):
             index = target; wholePlate = false
@@ -3644,6 +3812,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = "Select one object first"; return false
         }
         switch edit {
+        case .arrange(let spacing, _, _):
+            guard (0...100).contains(spacing) else {
+                lastMessage = String(localized: "Choose spacing between 0 and 100 mm")
+                return false
+            }
         case .copies(let count):
             guard (0...1000).contains(count) else { lastMessage = String(localized: "Choose a copy count between 0 and 1000"); return false }
             if objectInstanceCounts.indices.contains(index), objectInstanceCounts[index] == count { return true }
@@ -3683,8 +3856,11 @@ final class OrcaEngine: ObservableObject {
         case .layOnFace(let point):
             guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { lastMessage = "Choose a valid face"; return false }
         }
-        if case .textureDisplacement = edit { sessionBusyMessage = String(localized: "Baking texture displacement…") }
-        else { sessionBusyMessage = "Updating model…" }
+        switch edit {
+        case .arrange: sessionBusyMessage = String(localized: "Arranging objects…")
+        case .textureDisplacement: sessionBusyMessage = String(localized: "Baking texture displacement…")
+        default: sessionBusyMessage = "Updating model…"
+        }
         sessionBusy = true
         defer { sessionBusy = false }
         let snapshot = undoDir().appendingPathComponent("mesh_\(UUID().uuidString).3mf")
@@ -3698,6 +3874,8 @@ final class OrcaEngine: ObservableObject {
             }
             let code: Int32
             switch edit {
+            case .arrange(let spacing, let rotation, let align):
+                code = orca_session_arrange_plate(s, spacing, rotation ? 1 : 0, align ? 1 : 0)
             case .duplicate(let target):
                 let targets = target.map { [$0] } ?? Array(0..<Int(orca_session_object_count(s)))
                 var last: Int32 = -1
@@ -3809,6 +3987,10 @@ final class OrcaEngine: ObservableObject {
             lastMessage = "Split into \(result.0) \(objects ? "objects" : "parts")"
         }
         if case .layOnFace = edit { explodeFactor = 0; lastMessage = "Placed selected face on the bed" }
+        if case .arrange = edit {
+            explodeFactor = 0
+            lastMessage = String(localized: "Arranged objects on plate")
+        }
         if case .copies = edit { lastMessage = String(localized: "Updated object copies") }
         if case .textureDisplacement = edit {
             clearPaintOverlay()
@@ -3817,6 +3999,28 @@ final class OrcaEngine: ObservableObject {
         return true
         #else
         lastMessage = "Engine not linked"; return false
+        #endif
+    }
+
+    struct SelectionMeasurements {
+        let size: SIMD3<Double>
+        let volume: Double
+        let triangles: UInt64
+        let openEdges: UInt64
+    }
+
+    @MainActor
+    func selectionMeasurements(object: Int, instance: Int, part: Int) -> SelectionMeasurements? {
+        #if ORCA_LINKED
+        guard let session, !sessionBusy, !sliceRunning, !presetsLoading, objectNames.indices.contains(object),
+              let obj = Int32(exactly: object), let copy = Int32(exactly: instance), let solid = Int32(exactly: part)
+        else { return nil }
+        var info = orca_selection_info()
+        guard orca_session_selection_info(session, obj, copy, solid, &info) == 0 else { return nil }
+        return SelectionMeasurements(size: .init(info.width_mm, info.depth_mm, info.height_mm),
+                                     volume: info.volume_mm3, triangles: info.triangles, openEdges: info.open_edges)
+        #else
+        return nil
         #endif
     }
 

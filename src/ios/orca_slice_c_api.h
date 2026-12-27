@@ -119,8 +119,8 @@ ORCA_API void orca_preview_buffer_destroy(orca_preview_buffer_t *buffer);
  * never modified and post-processing hooks are not run. Caller serializes access. */
 ORCA_API int orca_session_load_gcode(orca_session_t *s, const char *path);
 
-/** Last processed file's bed dimensions and filament densities as JSON. Pointer
- * remains valid until the next preview result/session mutation. */
+/** Last processed file's bed, filament and time/usage estimates as JSON.
+ * Pointer remains valid until the next preview result/session mutation. */
 ORCA_API const char *orca_session_preview_metadata_json(orca_session_t *s);
 
 /** Official feature label; valid until the next call on this thread. */
@@ -273,6 +273,11 @@ ORCA_API int orca_session_lay_on_face(orca_session_t *s, int object_index, float
  * Auto-arrange objects on bed (libnest2d arrange_objects).
  */
 ORCA_API int orca_session_arrange(orca_session_t *s);
+/** Arrange printable instances on the active plate. Spacing is 0 (automatic)
+ * or up to 100 mm. Auto rotation takes precedence over Y alignment.
+ * Returns 0 on success or a negative code without changing placement. */
+ORCA_API int orca_session_arrange_plate(
+    orca_session_t *s, float spacing_mm, int allow_rotation, int align_to_y);
 
 /**
  * FFF extruder / multi-filament slots from selected printer.
@@ -582,6 +587,15 @@ ORCA_API int orca_session_mesh_stats(
  * @return 0 on success (partial repairs still 0 if any volume fixed)
  */
 ORCA_API int orca_session_repair_mesh(orca_session_t *s, int index);
+
+/* Desktop selection measurements for one instance. Use -1 for the entire
+ * object, otherwise the same solid part indices as model_part_name. */
+typedef struct orca_selection_info {
+    double width_mm, depth_mm, height_mm, volume_mm3;
+    uint64_t triangles, open_edges;
+} orca_selection_info;
+ORCA_API int orca_session_selection_info(orca_session_t *s, int object_index, int instance_index,
+                                         int part_index, orca_selection_info *result);
 
 /** Solid model parts (excludes modifiers/negative/support volumes).
  * part_index is an ordinal in this filtered list, not a raw volume index.
