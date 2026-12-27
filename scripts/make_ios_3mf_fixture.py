@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Create 3MF and preset fixtures for native mobile import tests."""
+"""Create model and preset fixtures for native mobile import and slicing tests."""
 import argparse
 import json
+import math
 from pathlib import Path
+import struct
 import zipfile
 
 
@@ -147,6 +149,30 @@ def create_model_export_fixture(path):
                          f'{volumes}</object></config>')
 
 
+def create_support_reference_fixture(path):
+    # Match the desktop reference solid. The X-Z outline has two 19 mm
+    # overhangs at Z=20, and is extruded 16 mm parallel to Y.
+    outline = [(-5, 0), (5, 0), (5, 20), (24, 20), (24, 26), (-24, 26), (-24, 20), (-5, 20)]
+    vertices = [(x, y, z) for y in (-8, 8) for x, z in outline]
+    front = [(0, 1, 2), (0, 2, 7), (2, 3, 4), (2, 4, 5), (2, 5, 7), (7, 5, 6)]
+    offset = len(outline)
+    triangles = front + [(c + offset, b + offset, a + offset) for a, b, c in front]
+    for i in range(offset):
+        j = (i + 1) % offset
+        triangles.extend([(i, i + offset, j + offset), (i, j + offset, j)])
+
+    with path.open('wb') as stl:
+        stl.write(bytes(80))
+        stl.write(struct.pack('<I', len(triangles)))
+        for indices in triangles:
+            a, b, c = [vertices[i] for i in indices]
+            u = [b[i] - a[i] for i in range(3)]
+            v = [c[i] - a[i] for i in range(3)]
+            normal = [u[i - 2] * v[i - 1] - u[i - 1] * v[i - 2] for i in range(3)]
+            length = math.sqrt(sum(component * component for component in normal))
+            stl.write(struct.pack('<12fH', *(component / length for component in normal), *a, *b, *c, 0))
+
+
 def create_preset_fixtures(directory):
     printer = {'name': 'iOS imported printer', 'version': '2.5.1', 'from': 'User', 'type': 'machine',
                'inherits': '', 'printer_settings_id': 'iOS imported printer', 'printer_technology': 'FFF',
@@ -204,4 +230,5 @@ if __name__ == '__main__':
         create_dense_mesh_fixture(arguments.path.parent / 'dense-mesh.3mf', arguments.mesh_subdivisions)
     create_slic3r_fixtures(arguments.path.parent)
     create_model_export_fixture(arguments.path.parent / 'model-export.3mf')
+    create_support_reference_fixture(arguments.path.parent / 'support-reference.stl')
     create_preset_fixtures(arguments.path.parent)

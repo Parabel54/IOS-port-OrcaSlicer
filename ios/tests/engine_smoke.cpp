@@ -16,10 +16,117 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+static bool test_support_reference(const std::string &directory, const char *resources)
+{
+    std::puts("RUN: native T-overhang support reference, enabled and disabled");
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+        session(orca_session_create(resources), orca_session_destroy);
+    if (!session)
+        return false;
+    auto *s = session.get();
+    const auto require = [s](bool condition, const char *message) {
+        if (!condition)
+            std::fprintf(stderr, "Support reference %s: %s\n", message, orca_session_last_error(s));
+        return condition;
+    };
+    const std::string input = directory + "/support-reference.stl";
+    int facets = 0, open_edges = 0, parts = 0;
+    float volume = 0, box[6]{};
+    if (!require(orca_session_load_model(s, input.c_str()) == 0, "imports STL") ||
+        !require(orca_session_object_count(s) == 1 &&
+                 orca_session_mesh_stats(s, 0, &facets, &open_edges, &parts, &volume) == 0 &&
+                 facets == 28 && open_edges == 0 && parts == 1 && std::abs(volume - 7808.f) < 0.01f &&
+                 orca_session_model_bounds(s, box, box + 1, box + 2, box + 3, box + 4, box + 5) == 0 &&
+                 std::abs(box[3] - box[0] - 48.f) < 0.01f && std::abs(box[4] - box[1] - 16.f) < 0.01f &&
+                 std::abs(box[2]) < 0.01f && std::abs(box[5] - 26.f) < 0.01f,
+                 "matches the desktop watertight 48 x 16 x 26 mm model"))
+        return false;
+
+    // Match the geometry-related settings of the desktop AD5X / 0.20 mm Standard
+    // reference with Normal (auto), 45 degrees, and three top interface layers.
+    const char *options[][2] = {
+        {"gcode_flavor", "klipper"}, {"use_relative_e_distances", "1"}, {"layer_change_gcode", "G92 E0"},
+        {"nozzle_diameter", "0.4"}, {"filament_diameter", "1.75"},
+        {"printable_area", "0x0,220x0,220x220,0x220"}, {"printable_height", "220"},
+        {"layer_height", "0.2"}, {"initial_layer_print_height", "0.25"},
+        {"support_type", "normal(auto)"}, {"support_threshold_angle", "45"},
+        {"support_line_width", "0.42"}, {"support_base_pattern", "rectilinear"},
+        {"support_base_pattern_spacing", "2.5"}, {"support_object_xy_distance", "0.3"},
+        {"support_top_z_distance", "0.16"}, {"support_bottom_z_distance", "0.16"},
+        {"support_interface_bottom_layers", "2"}, {"support_interface_top_layers", "3"},
+        {"support_interface_spacing", "0.2"},
+    };
+    for (const auto &option : options)
+        if (!require(orca_session_set_option(s, option[0], option[1]) == 0, option[0]))
+            return false;
+
+    for (bool enabled : {true, false}) {
+        const char *variant = enabled ? "enabled" : "disabled";
+        const std::string output = directory + "/support-reference-" + variant + ".gcode";
+        if (!require(orca_session_set_option(s, "enable_support", enabled ? "1" : "0") == 0, "toggles supports") ||
+            !require(orca_session_slice_to_gcode(s, output.c_str()) == 0, variant))
+            return false;
+
+        float support_mm3 = 0.f;
+        int layers = 0;
+        if (!require(orca_session_last_slice_analysis(s, nullptr, nullptr, nullptr, nullptr, &support_mm3,
+                                                     nullptr, &layers) == 0, "records native slice statistics"))
+            return false;
+        const orca_preview_segment_t *moves = nullptr;
+        size_t count = 0, total = 0;
+        std::unique_ptr<orca_preview_buffer_t, decltype(&orca_preview_buffer_destroy)> preview(
+            orca_session_take_preview(s, &moves, &count, &total), orca_preview_buffer_destroy);
+        if (!require(preview && moves && count > 0 && count == total, "provides complete processed preview"))
+            return false;
+
+        struct RolePaths {
+            size_t segments = 0;
+            std::set<float> z_values;
+        } support, interface, wall;
+        for (size_t i = 0; i < count; ++i) {
+            const auto &move = moves[i];
+            if (move.travel || move.move_type != 10)
+                continue;
+            const std::string_view role = orca_preview_role_name(move.role);
+            RolePaths *paths = role == "Support" ? &support : role == "Support interface" ? &interface :
+                               role == "Outer wall" ? &wall : nullptr;
+            if (!paths)
+                continue;
+            const float length = std::hypot(move.end_x - move.start_x, move.end_y - move.start_y);
+            ++paths->segments;
+            if (std::isfinite(length) && length > 0 && std::isfinite(move.width) && move.width > 0 &&
+                std::isfinite(move.height) && move.height > 0 &&
+                std::isfinite(move.end_z) && move.end_z > 0 && move.layer_id > 0)
+                paths->z_values.insert(move.end_z);
+        }
+        std::printf("SUPPORT_REFERENCE %s native_layers=%d outer_wall_paths=%zu outer_wall_layers=%zu "
+                    "support_paths=%zu support_layers=%zu interface_paths=%zu interface_layers=%zu support_mm3=%.3f\n",
+                    variant, layers, wall.segments, wall.z_values.size(), support.segments, support.z_values.size(),
+                    interface.segments, interface.z_values.size(), support_mm3);
+        if (!require(layers > 100 && wall.z_values.size() > 100 && std::abs(*wall.z_values.rbegin() - 26.f) < 0.3f,
+                     "prints the complete model in both variants"))
+            return false;
+        if (enabled) {
+            if (!require(support.z_values.size() > 2 && *support.z_values.begin() < 1.f &&
+                         !interface.z_values.empty() && *interface.z_values.rbegin() >= 18.f &&
+                         *interface.z_values.rbegin() <= 20.f && std::isfinite(support_mm3) && support_mm3 > 0,
+                         "prints bulk support from the bed and an interface beneath the overhang"))
+                return false;
+        } else if (!require(support.segments == 0 && interface.segments == 0 && support_mm3 == 0,
+                            "clears support extrusion and volume when supports are disabled")) {
+            return false;
+        }
+    }
+    std::puts("PASS: native T-overhang support roles and physical layers");
+    return true;
+}
 
 static int test_dense_mesh_import(const std::string &directory, const char *resources)
 {
@@ -1066,11 +1173,14 @@ int main(int argc, char **argv)
         return test_dense_mesh_import(argv[1], argv[2]);
     if (argc == 4 && std::string(argv[3]) == "--filament-migration")
         return test_filament_migration(argv[1], argv[2]);
+    if (argc == 4 && std::string(argv[3]) == "--support-reference")
+        return test_support_reference(argv[1], argv[2]) ? 0 : 4;
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
-    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
+    if (!test_support_reference(directory, argv[2]) ||
+        !test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
         !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
         !test_pressure_advance_calibration(directory, argv[2]))
         return 4;
