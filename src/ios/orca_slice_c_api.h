@@ -772,6 +772,16 @@ ORCA_API int orca_session_export_preset_bundle(orca_session_t *s, const char *pa
 ORCA_API int orca_session_clone_grid(
     orca_session_t *s, int index, int nx, int ny, float spacing_mm);
 
+/** Desktop Clone Selected. object = -1 selects the active plate, instance = -1
+ * selects all copies of that object. Each of 1–1000 repetitions adds an
+ * independent copy of the selection. With fill_bed, select one object and pass
+ * copies = 0 to add linked instances that fit on the active plate instead.
+ * Fill and auto-arrange use the supplied Arrange settings. Returns the number
+ * of objects or instances added, 0 when Fill finds no space, or <0 on failure.
+ * The session's model and clipboard are retained on failure. */
+ORCA_API int orca_session_clone_selection(orca_session_t *s, int object, int instance, int copies,
+    int auto_arrange, int fill_bed, float spacing_mm, int allow_rotation, int align_to_y);
+
 /**
  * Explode / collapse assembly: offset each object from plate center along XY.
  * factor: 0 = collapse (restore pre-explode offsets), 1 = default spacing,

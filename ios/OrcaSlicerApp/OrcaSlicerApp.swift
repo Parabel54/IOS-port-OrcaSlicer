@@ -90,6 +90,7 @@ struct OrcaRootView: View {
     @State private var showProcess = false
     @State private var showPlateInspector = false
     @State private var showArrangeOptions = false
+    @State private var cloneSelection: CloneSelectionTarget?
     @State private var showDialArrange = false
     @State private var showSpeedDial = false
     @State private var pendingAction: String?
@@ -454,6 +455,12 @@ struct OrcaRootView: View {
         .sheet(isPresented: $showSpeedDial, onDismiss: runSpeedDialAction) {
             WorkspaceSpeedDial(actions: workspaceActions) { pendingAction = $0 }
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $cloneSelection) { target in
+            CloneSelectionPanel(engine: engine, target: target) {
+                status = engine.lastMessage
+                cloneSelection = nil
+            }
         }
         .sheet(isPresented: $showDialArrange) { arrangeControls }
         .sheet(isPresented: $showModelLibrary) { modelLibrary }
@@ -949,6 +956,9 @@ struct OrcaRootView: View {
         add("cut", String(localized: "Cut"), edit, "clipboard", enabled: engine.hasObjectSelection) { selectWorkspace(.prepare); editModelClipboard(.cut, target: transformTarget) }
         add("copy", String(localized: "Copy"), edit, "clipboard", enabled: engine.hasObjectSelection) { editModelClipboard(.copy, target: transformTarget) }
         add("paste", String(localized: "Paste"), edit, "clipboard", enabled: engine.canPasteModel) { selectWorkspace(.prepare); editModelClipboard(.paste, target: transformTarget) }
+        add("clone", String(localized: "Clone Selected"), edit, "copies fill bed arrange", enabled: engine.hasObjectSelection) {
+            openCloneSelection()
+        }
         for mode in GizmoMode.allCases {
             add("tool." + mode.rawValue, mode.rawValue, prepare, mode == .paintMMU ? "color filament material" : "model", enabled: model) {
                 selectWorkspace(.prepare)
@@ -1068,7 +1078,12 @@ struct OrcaRootView: View {
             .disabled(!engine.canRedo)
             Menu {
                 if mainTab == .prepare {
-                    Menu("Edit") { modelClipboardMenuItems() }
+                    Menu("Edit") {
+                        modelClipboardMenuItems()
+                        Button(action: openCloneSelection) { Label("Clone Selected…", systemImage: "square.on.square") }
+                            .disabled(!engine.hasObjectSelection || isSlicing || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+                            .accessibilityIdentifier("clone-model-selection")
+                    }
                 }
                 cameraViewMenu
                 Button("Open Speed Dial…") { showSpeedDial = true }
@@ -4461,6 +4476,15 @@ struct OrcaRootView: View {
         }
     }
 
+    private func openCloneSelection() {
+        guard engine.hasObjectSelection, !isSlicing, !engine.sessionBusy, !engine.sliceRunning, !engine.presetsLoading else { return }
+        let object = engine.selectedObjectIndex
+        let name = engine.objectNames.indices.contains(object) ? engine.objectNames[object] : String(localized: "All objects on this plate")
+        selectWorkspace(.prepare)
+        chooseGizmo(.select)
+        cloneSelection = CloneSelectionTarget(object: object, name: name, plate: engine.currentPlateIndex, revision: engine.meshRevision)
+    }
+
     private var objectPickerRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -6000,8 +6024,6 @@ struct OrcaRootView: View {
     @State private var showAllSettings = false
     @State private var userProcessName = ""
     @State private var userFilamentName = ""
-    @State private var cloneNx = "2"
-    @State private var cloneNy = "2"
     @State private var cutZText = ""
     @State private var simplifyTargetFaces = ""
     @State private var cutPlaneTilt = "0" // degrees from horizontal about X
@@ -6826,7 +6848,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || cloneSelection != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {
@@ -8143,6 +8165,101 @@ private struct SelectionMeasurementsPanel: View {
         value.formatted(.number.precision(.fractionLength(0...(inches ? 5 : 3))))
     }
 
+}
+
+private struct CloneSelectionTarget: Identifiable {
+    let id = UUID()
+    let object: Int
+    let name: String
+    let plate: Int
+    let revision: Int
+}
+
+private struct CloneSelectionPanel: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var engine: OrcaEngine
+    let target: CloneSelectionTarget
+    let onComplete: () -> Void
+    @AppStorage("orca.clone.autoArrange") private var autoArrange = true
+    @AppStorage("orca.arrange.spacing") private var arrangeSpacing = 0.0
+    @AppStorage("orca.arrange.allowRotation") private var allowRotation = false
+    @AppStorage("orca.arrange.alignToY") private var savedAlignment: Bool?
+    @State private var copies = "1"
+    @State private var instance = -1
+    @State private var failure: String?
+
+    private var copyCount: Int {
+        engine.objectInstanceCounts.indices.contains(target.object) ? engine.objectInstanceCounts[target.object] : 0
+    }
+
+    private var count: Int? {
+        guard let value = Int(copies), (1...1000).contains(value) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Selection") {
+                    Text(verbatim: target.name)
+                    if copyCount > 1 {
+                        Picker("Copy to clone", selection: $instance) {
+                            Text("Whole object").tag(-1)
+                            ForEach(0..<copyCount, id: \.self) { index in Text("Copy \(index + 1)").tag(index) }
+                        }.pickerStyle(.navigationLink)
+                    }
+                }
+                Section {
+                    TextField("Additional copies (1–1000)", text: $copies)
+                        .keyboardType(.numberPad).accessibilityIdentifier("clone-copy-count")
+                    Toggle("Auto arrange plate after cloning", isOn: $autoArrange)
+                    Button("Clone") { if let count { run(copies: count, fill: false) } }
+                        .disabled(count == nil).accessibilityIdentifier("apply-clone-selection")
+                }
+                if target.object >= 0 {
+                    Section {
+                        Button("Fill bed with instances") { run(copies: 0, fill: true) }
+                            .accessibilityIdentifier("fill-bed-with-instances")
+                    } footer: {
+                        Text("Fill adds linked instances of this object to the active plate.")
+                    }
+                }
+                if engine.sessionBusy { ProgressView(engine.sessionBusyMessage) }
+            }
+            .disabled(engine.sessionBusy)
+            .navigationTitle("Clone Selected")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(engine.sessionBusy)
+                }
+            }
+            .alert("Clone failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(failure ?? "") }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(engine.sessionBusy)
+    }
+
+    private func run(copies: Int, fill: Bool) {
+        Task { @MainActor in
+            guard engine.hasObjectSelection, target.object == engine.selectedObjectIndex,
+                  target.plate == engine.currentPlateIndex, target.revision == engine.meshRevision else {
+                failure = String(localized: "The selection changed. Close this dialog and select the models again.")
+                return
+            }
+            let spacing = (0...100).contains(arrangeSpacing) ? Float(arrangeSpacing) : 0
+            let align = savedAlignment ?? (engine.getOption("printer_structure") == "i3")
+            if await engine.editMesh(.clone(object: target.object, instance: instance, copies: copies,
+                                            autoArrange: autoArrange, fill: fill, spacing: spacing,
+                                            allowRotation: allowRotation, alignToY: !allowRotation && align)) {
+                onComplete()
+            } else {
+                failure = engine.lastMessage
+            }
+        }
+    }
 }
 
 private struct PlaneCutSetup {

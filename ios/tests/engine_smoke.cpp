@@ -224,6 +224,73 @@ static int test_dense_mesh_import(const std::string &directory, const char *reso
     return 0;
 }
 
+static bool test_clone_selection(const std::string &directory, const char *resources)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> session(orca_session_create(resources), orca_session_destroy);
+    auto *s = session.get();
+    const auto require = [s](bool okay, const char *message) {
+        if (!okay) std::fprintf(stderr, "Clone %s: %s\n", message, orca_session_last_error(s));
+        return okay;
+    };
+    if (!require(s && orca_session_set_option(s, "printable_area", "0x0,60x0,60x60,0x60") == 0 &&
+                 orca_session_add_primitive(s, 0, 8, 8, 8) == 0 && orca_session_add_primitive(s, 0, 8, 8, 8) == 1 &&
+                 orca_session_translate_object(s, 1, 14, 0, 0) == 0 && orca_session_paint_fill(s, 0, 0, 1) > 0 &&
+                 orca_session_set_object_option(s, 0, "wall_loops", "4") == 0, "fixture")) return false;
+    const auto center = [s](int object, int copy) {
+        std::array<float, 3> result{};
+        if (orca_session_object_instance_center(s, object, copy, result.data()) != 0)
+            result.fill(std::numeric_limits<float>::quiet_NaN());
+        return result;
+    };
+    const auto first = center(0, 0), second = center(1, 0);
+    const std::string undo = directory + "/clone-selection-undo.3mf";
+    if (!require(orca_session_snapshot(s, undo.c_str()) == 0 &&
+                 orca_session_capture_model_selection(s, 1, -1, -1, 0) == 0 &&
+                 orca_session_clone_selection(s, 0, -1, 1001, 0, 0, 0, 0, 0) < 0 &&
+                 orca_session_clone_selection(s, -1, -1, 0, 0, 1, 0, 0, 0) < 0 &&
+                 orca_session_clone_selection(s, -1, -1, 4, 1, 0, 100, 0, 0) < 0 &&
+                 orca_session_object_count(s) == 2 && center(0, 0) == first && center(1, 0) == second,
+                 "invalid counts and failed arrangements leave the plate intact")) return false;
+    if (!require(orca_session_clone_selection(s, -1, -1, 2, 0, 0, 0, 0, 0) == 4 &&
+                 orca_session_object_count(s) == 6 && center(0, 0) == first && center(1, 0) == second,
+                 "two independent repeats of the active plate selection")) return false;
+    for (int i : {2, 4}) {
+        const auto a = center(i, 0), b = center(i + 1, 0);
+        char value[16]{};
+        int painted = 0;
+        if (!require(std::abs(b[0] - a[0] - 14.f) < 0.01f && std::abs(b[1] - a[1]) < 0.01f && a != first &&
+                     orca_session_get_object_option(s, i, "wall_loops", value, sizeof(value)) == 0 &&
+                     std::string(value) == "4" && orca_session_paint_stats(s, i, 0, 1, &painted) == 0 && painted > 0,
+                     "preserves relative placement, settings and paint")) return false;
+    }
+    int clipboard_paint = -1;
+    if (!require(orca_session_paste_model_selection(s, -1) == 6 &&
+                 orca_session_paint_stats(s, 6, 0, 1, &clipboard_paint) == 0 && clipboard_paint == 0 &&
+                 orca_session_restore_snapshot(s, undo.c_str()) == 0 && orca_session_object_count(s) == 2 &&
+                 orca_session_set_object_instances(s, 0, 2) == 0 &&
+                 orca_session_clone_selection(s, 0, 1, 1, 1, 0, 1, 0, 0) == 1 &&
+                 orca_session_object_instance_count(s, 0) == 2 && orca_session_object_instance_count(s, 2) == 1,
+                 "clipboard survives, Undo restores and cloning one copy produces one independent instance")) return false;
+    if (!require(orca_session_restore_snapshot(s, undo.c_str()) == 0, "restore before fill")) return false;
+    const int filled = orca_session_clone_selection(s, 0, 0, 0, 0, 1, 2, 0, 0);
+    if (!require(filled > 0 && orca_session_object_count(s) == 2 &&
+                 orca_session_object_instance_count(s, 0) == filled + 1 && center(1, 0) == second,
+                 "Fill adds linked instances and leaves the other object fixed")) return false;
+    for (int i = 0; i <= filled; ++i) {
+        const auto a = center(0, i);
+        if (!require(a[0] >= 3.99f && a[0] <= 56.01f && a[1] >= 3.99f && a[1] <= 56.01f &&
+                     (std::abs(a[0] - second[0]) >= 7.99f || std::abs(a[1] - second[1]) >= 7.99f),
+                     "Fill keeps instances in bounds and clear of other objects")) return false;
+        for (int j = 0; j < i; ++j) {
+            const auto b = center(0, j);
+            if (!require(std::abs(a[0] - b[0]) >= 7.99f || std::abs(a[1] - b[1]) >= 7.99f,
+                         "Fill lays out linked instances without overlap")) return false;
+        }
+    }
+    std::printf("PASS: Clone Selected, rollback, Undo, and Fill with %d additional instances\n", filled);
+    return true;
+}
+
 static bool test_calibration_towers(const std::string &directory, const char *resources)
 {
     using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
@@ -1347,11 +1414,13 @@ int main(int argc, char **argv)
         return test_desktop_support_preview(argv[1], argv[2]) ? 0 : 4;
     if (argc == 4 && std::string(argv[3]) == "--support-reference")
         return test_support_reference(argv[1], argv[2]) ? 0 : 4;
+    if (argc == 4 && std::string_view(argv[3]) == "--clone-selection")
+        return test_clone_selection(argv[1], argv[2]) ? 0 : 4;
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
-    if (!test_support_reference(directory, argv[2]) ||
+    if (!test_support_reference(directory, argv[2]) || !test_clone_selection(directory, argv[2]) ||
         !test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
         !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
         !test_pressure_advance_calibration(directory, argv[2]) || !test_temperature_calibration(directory, argv[2]))

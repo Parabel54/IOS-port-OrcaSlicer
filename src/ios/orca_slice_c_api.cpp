@@ -3763,7 +3763,58 @@ int orca_session_arrange(orca_session_t *s)
     }
 }
 
-int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_rotation, int align_to_y)
+static arrangement::ArrangePolygons plate_arrange_obstacles(const DynamicPrintConfig &config)
+{
+    arrangement::ArrangePolygons fixed;
+    for (const BedExcludeRegion &region : get_bed_excluded_regions(config)) {
+        if (region.polygon.size() < 3 || region.polygon.area() == 0 ||
+            (region.has_z_range && region.z_max <= region.z_min + EPSILON))
+            continue;
+        arrangement::ArrangePolygon blocker;
+        blocker.poly.contour = bed_exclusion_arrange_polygon(region.polygon);
+        blocker.bed_idx = 0;
+        blocker.is_virt_object = true;
+        blocker.is_bed_exclusion = region.is_collision_volume();
+        blocker.z_min = region.z_min;
+        blocker.z_max = region.z_max;
+        blocker.has_z_range = region.has_z_range;
+        fixed.push_back(std::move(blocker));
+    }
+    return fixed;
+}
+
+static arrangement::ArrangeParams plate_arrange_params(const DynamicPrintConfig &config, float spacing_mm,
+                                                        bool allow_rotation, bool align_to_y)
+{
+    PrintConfig print;
+    print.apply(config, true);
+    arrangement::ArrangeParams params;
+    params.min_obj_distance = scaled(double(spacing_mm));
+    params.allow_rotations = allow_rotation;
+    params.align_to_y_axis = !allow_rotation && align_to_y;
+    params.align_center = print.best_object_pos.value;
+    params.printable_height = print.printable_height.value;
+    params.is_seq_print = print.print_sequence == PrintSequence::ByObject;
+    params.nozzle_height = print.nozzle_height.value;
+    params.clearance_radius = print.extruder_clearance_radius.value;
+    params.clearance_height_to_rod = print.extruder_clearance_height_to_rod.value;
+    params.clearance_height_to_lid = print.extruder_clearance_height_to_lid.value;
+    params.clearance_dist_to_rod = print.extruder_clearance_dist_to_rod.value;
+    if (params.is_seq_print)
+        params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
+    if (print.belt_printer.value) {
+        const BeltRotationAxis axis = print.belt_slice_rotation.value;
+        const double angle = print.belt_slice_rotation_angle.value;
+        const bool tilted = (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && std::abs(angle) > EPSILON;
+        params.is_belt = true;
+        params.belt_axis = axis == BeltRotationAxis::Y ? 0 : 1;
+        params.belt_reversed = tilted && ((axis == BeltRotationAxis::Y) != (angle < 0.));
+        params.belt_tilt_slope = tilted ? float(1. / std::tan(Geometry::deg2rad(std::clamp(std::abs(angle), 5., 90.)))) : 0.f;
+    }
+    return params;
+}
+
+static int arrange_plate_model(orca_session_t *s, Model &model, float spacing_mm, bool allow_rotation, bool align_to_y)
 {
     if (!s)
         return -1;
@@ -3779,8 +3830,8 @@ int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_ro
             s->set_error(_u8L("Arrange needs a valid printable area."));
             return -1;
         }
-        arrangement::ArrangePolygons items, fixed;
-        for (ModelObject *object : s->model.objects) {
+        arrangement::ArrangePolygons items;
+        for (ModelObject *object : model.objects) {
             const ConfigOption *purge_prism = object->config.option("belt_purge_tower_object");
             if (purge_prism && purge_prism->getBool())
                 continue;
@@ -3800,46 +3851,8 @@ int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_ro
             s->set_error(_u8L("There are no printable objects to arrange."));
             return -1;
         }
-        for (const BedExcludeRegion &region : get_bed_excluded_regions(config)) {
-            if (region.polygon.size() < 3 || region.polygon.area() == 0 ||
-                (region.has_z_range && region.z_max <= region.z_min + EPSILON))
-                continue;
-            arrangement::ArrangePolygon blocker;
-            blocker.poly.contour = bed_exclusion_arrange_polygon(region.polygon);
-            blocker.bed_idx = 0;
-            blocker.is_virt_object = true;
-            blocker.is_bed_exclusion = region.is_collision_volume();
-            blocker.z_min = region.z_min;
-            blocker.z_max = region.z_max;
-            blocker.has_z_range = region.has_z_range;
-            fixed.push_back(std::move(blocker));
-        }
-
-        PrintConfig print;
-        print.apply(config, true);
-        arrangement::ArrangeParams params;
-        params.min_obj_distance = scaled(double(spacing_mm));
-        params.allow_rotations = allow_rotation != 0;
-        params.align_to_y_axis = !params.allow_rotations && align_to_y != 0;
-        params.align_center = print.best_object_pos.value;
-        params.printable_height = print.printable_height.value;
-        params.is_seq_print = print.print_sequence == PrintSequence::ByObject;
-        params.nozzle_height = print.nozzle_height.value;
-        params.clearance_radius = print.extruder_clearance_radius.value;
-        params.clearance_height_to_rod = print.extruder_clearance_height_to_rod.value;
-        params.clearance_height_to_lid = print.extruder_clearance_height_to_lid.value;
-        params.clearance_dist_to_rod = print.extruder_clearance_dist_to_rod.value;
-        if (params.is_seq_print)
-            params.bed_shrink_x = params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
-        if (print.belt_printer.value) {
-            const BeltRotationAxis axis = print.belt_slice_rotation.value;
-            const double angle = print.belt_slice_rotation_angle.value;
-            const bool tilted = (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && std::abs(angle) > EPSILON;
-            params.is_belt = true;
-            params.belt_axis = axis == BeltRotationAxis::Y ? 0 : 1;
-            params.belt_reversed = tilted && ((axis == BeltRotationAxis::Y) != (angle < 0.));
-            params.belt_tilt_slope = tilted ? float(1. / std::tan(Geometry::deg2rad(std::clamp(std::abs(angle), 5., 90.)))) : 0.f;
-        }
+        auto fixed = plate_arrange_obstacles(config);
+        auto params = plate_arrange_params(config, spacing_mm, allow_rotation, align_to_y);
 
         arrangement::update_arrange_items(items, fixed, &config, params);
         arrangement::arrange(items, fixed, arrangement::get_shrink_bedpts(&config, params), params);
@@ -3850,12 +3863,6 @@ int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_ro
 
         for (auto &item : items)
             item.apply();
-        s->has_explode_baseline = false;
-        s->explode_baseline_offsets.clear();
-        s->explode_factor_current = 0.f;
-        s->explode_saved = false;
-        s->explode_origin_offsets.clear();
-        invalidate_object_slice(s);
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(std::string("arrange: ") + ex.what());
@@ -3864,6 +3871,21 @@ int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_ro
         s->set_error(_u8L("Unable to arrange objects on the plate."));
         return -2;
     }
+}
+
+int orca_session_arrange_plate(orca_session_t *s, float spacing_mm, int allow_rotation, int align_to_y)
+{
+    if (!s) return -1;
+    const int rc = arrange_plate_model(s, s->model, spacing_mm, allow_rotation != 0, align_to_y != 0);
+    if (rc == 0) {
+        s->has_explode_baseline = false;
+        s->explode_baseline_offsets.clear();
+        s->explode_factor_current = 0.f;
+        s->explode_saved = false;
+        s->explode_origin_offsets.clear();
+        invalidate_object_slice(s);
+    }
+    return rc;
 }
 
 int orca_session_delete_object(orca_session_t *s, int index)
@@ -7836,6 +7858,224 @@ static void finish_clipboard_edit(orca_session_t *s, Model &&staged)
     invalidate_object_slice(s);
 }
 
+static void assign_new_print_label(ModelObject &object, size_t index, std::set<size_t> &used_ids)
+{
+    ModelInstance *instance = object.instances[index];
+    while (!used_ids.insert(instance->id().id).second) {
+        instance = object.add_instance(*instance);
+        std::swap(object.instances[index], object.instances.back());
+        object.delete_last_instance();
+    }
+    instance->loaded_id = 0;
+    instance->use_loaded_id_for_label = false;
+    instance->set_assemble_transformation(instance->get_transformation());
+}
+
+// Like desktop paste placement and the large FillBedJob fallback, look for
+// empty cells on the active plate, nearest the source first. A group uses one
+// cell so its relative positions and individual instance transforms stay intact.
+static std::vector<Vec2d> clone_empty_cells(const Model &model, const DynamicPrintConfig &config,
+    const BoundingBoxf3 &group, double spacing, size_t wanted)
+{
+    const Polygon bed{get_bed_shape(config)};
+    if (bed.size() < 3 || !group.defined || wanted == 0) return {};
+    const BoundingBox bed_bounds = bed.bounding_box();
+    const Vec2d low = unscale(bed_bounds.min), high = unscale(bed_bounds.max);
+    const Vec2d size = group.size().head<2>();
+    const Vec2d center = group.center().head<2>();
+    const Vec2d half = 0.5 * (size + Vec2d::Constant(spacing));
+    const Vec2d step = 2 * half;
+    std::vector<BoundingBoxf> occupied;
+    for (const ModelObject *object : model.objects)
+        for (size_t i = 0; i < object->instances.size(); ++i) {
+            const BoundingBoxf3 box = solid_instance_bounds(*object, i);
+            if (box.defined) occupied.emplace_back(box.min.head<2>(), box.max.head<2>());
+        }
+    for (const BedExcludeRegion &region : get_bed_excluded_regions(config)) {
+        if (region.polygon.size() < 3 || (region.has_z_range &&
+            (region.z_max <= group.min.z() || region.z_min >= group.max.z()))) continue;
+        const BoundingBox box = region.polygon.bounding_box();
+        occupied.emplace_back(unscale(box.min), unscale(box.max));
+    }
+    // Bound candidate work on unusually large beds or very small models.
+    const Vec2d origin = center.cwiseMax(low).cwiseMin(high);
+    const Vec2d first = (low + half - origin).cwiseQuotient(step).array().ceil();
+    const Vec2d last = (high - half - origin).cwiseQuotient(step).array().floor();
+    std::vector<Vec2d> offsets;
+    for (double col = std::max(first.x(), -64.); col <= std::min(last.x(), 64.); ++col)
+        for (double row = std::max(first.y(), -64.); row <= std::min(last.y(), 64.); ++row) {
+            const Vec2d point = origin + Vec2d(col, row).cwiseProduct(step);
+            const BoundingBoxf cell(point - half, point + half);
+            if (std::any_of(occupied.begin(), occupied.end(), [&cell](const auto &other) { return cell.overlap(other); }))
+                continue;
+            const Polygon footprint{Points{scaled<coord_t>(cell.min), scaled<coord_t>(Vec2d(cell.max.x(), cell.min.y())),
+                scaled<coord_t>(cell.max), scaled<coord_t>(Vec2d(cell.min.x(), cell.max.y()))}};
+            if (diff(Polygons{footprint}, Polygons{bed}).empty()) offsets.emplace_back(point - center);
+        }
+    std::stable_sort(offsets.begin(), offsets.end(), [](const Vec2d &a, const Vec2d &b) {
+        return a.squaredNorm() < b.squaredNorm();
+    });
+    if (offsets.size() > wanted) offsets.resize(wanted);
+    return offsets;
+}
+
+static size_t fill_clone_bed(Model &model, const DynamicPrintConfig &config, size_t object_index, size_t template_index,
+    float spacing, bool rotate, bool align, std::set<size_t> &instance_ids)
+{
+    ModelObject &object = *model.objects[object_index];
+    if (object.instances.size() >= 1000) return 0;
+    ModelInstance &source = *object.instances[template_index];
+    auto prototype = get_instance_arrange_poly(&source, config);
+    auto params = plate_arrange_params(config, spacing, rotate, align);
+    const Polygon bed{get_bed_shape(config)};
+    const ExPolygons inflated = offset_ex(prototype.poly, params.min_obj_distance / 2);
+    const double area = std::abs(inflated.empty() ? prototype.poly.area() : inflated.front().area());
+    if (bed.size() < 3 || area <= 0) return 0;
+    const auto count = size_t(std::clamp(std::floor(std::abs(bed.area()) / area), 0., double(1000 - object.instances.size())));
+    const auto initial = object.instances.size();
+    if (count + initial > 100) {
+        const auto box = solid_instance_bounds(object, template_index);
+        const auto offsets = clone_empty_cells(model, config, box, std::max(double(spacing), 1.), count);
+        for (const Vec2d &offset : offsets) {
+            auto *copy = object.add_instance(source);
+            copy->set_offset(copy->get_offset() + Vec3d(offset.x(), offset.y(), 0));
+            assign_new_print_label(object, object.instances.size() - 1, instance_ids);
+        }
+        return object.instances.size() - initial;
+    }
+
+    arrangement::ArrangePolygons items, fixed = plate_arrange_obstacles(config);
+    for (ModelObject *existing : model.objects)
+        for (ModelInstance *instance : existing->instances) {
+            auto item = get_instance_arrange_poly(instance, config);
+            if (item.poly.contour.size() < 3 || item.poly.contour.area() == 0) continue;
+            if (existing == &object && instance->printable) {
+                item.priority = 1;
+                item.itemid = int(items.size());
+                items.push_back(std::move(item));
+            } else {
+                item.bed_idx = 0;
+                fixed.push_back(std::move(item));
+            }
+        }
+    const size_t existing = items.size();
+    if (existing == 0 || count == 0) return 0;
+    prototype.setter = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        prototype.itemid = int(items.size());
+        items.push_back(prototype);
+    }
+    std::atomic<bool> full{false};
+    params.on_packed = [&full](const arrangement::ArrangePolygon &item) {
+        if (item.bed_idx > 0 && item.priority == 0) full.store(true);
+    };
+    params.stopcondition = [&full] { return full.load(); };
+    arrangement::update_arrange_items(items, fixed, &config, params);
+    arrangement::arrange(items, fixed, arrangement::get_shrink_bedpts(&config, params), params);
+    for (auto &item : items) {
+        if (item.priority != 0 && item.bed_idx != 0) return 0;
+    }
+    for (auto &item : items) {
+        if (item.bed_idx != 0 || item.priority != 0) continue;
+        auto *copy = object.add_instance(source);
+        copy->apply_arrange_result(item.translation.cast<double>(), item.rotation);
+        assign_new_print_label(object, object.instances.size() - 1, instance_ids);
+    }
+    if (object.instances.size() > initial)
+        for (auto &item : items)
+            if (item.priority != 0) item.apply();
+    return object.instances.size() - initial;
+}
+
+int orca_session_clone_selection(orca_session_t *s, int object, int instance, int copies,
+    int auto_arrange, int fill_bed, float spacing_mm, int allow_rotation, int align_to_y)
+{
+    if (!s) return -1;
+    s->clear_error();
+    if (!s->has_model || s->model.objects.empty() || object < -1 || object >= int(s->model.objects.size()) ||
+        instance < -1 || (object < 0 && (instance >= 0 || fill_bed)) ||
+        (fill_bed ? copies != 0 : (copies < 1 || copies > 1000)) ||
+        !std::isfinite(spacing_mm) || spacing_mm < 0 || spacing_mm > 100) {
+        s->set_error(_u8L("Select model geometry and choose 1 to 1000 additional copies, or Fill bed for one object."));
+        return -1;
+    }
+    try {
+        ensure_default_config(s);
+        Model staged = s->model;
+        std::set<size_t> instance_ids, cut_ids;
+        for (const ModelObject *original : staged.objects) {
+            if (original->is_cut()) cut_ids.insert(original->cut_id.id().id);
+            for (const ModelInstance *copy : original->instances) {
+                instance_ids.insert(copy->id().id);
+                if (copy->loaded_id > 0) instance_ids.insert(copy->loaded_id);
+            }
+        }
+        const size_t first = object < 0 ? 0 : size_t(object);
+        const size_t end = object < 0 ? s->model.objects.size() : first + 1;
+        const size_t instance_index = size_t(std::max(instance, 0));
+        BoundingBoxf3 group;
+        for (size_t i = first; i < end; ++i) {
+            const ModelObject &original = *s->model.objects[i];
+            if (instance_index >= original.instances.size())
+                throw std::runtime_error(_u8L("The selected copy is unavailable."));
+            if (instance >= 0) group.merge(solid_instance_bounds(original, instance_index));
+            else for (size_t index = 0; index < original.instances.size(); ++index)
+                group.merge(solid_instance_bounds(original, index));
+        }
+        if (!group.defined) throw std::runtime_error(_u8L("The selection has no solid geometry to clone."));
+        size_t added = 0;
+        if (fill_bed) {
+            if (!staged.objects[first]->instances[instance_index]->printable)
+                throw std::runtime_error(_u8L("Select a printable copy to fill the bed."));
+            added = fill_clone_bed(staged, s->config, first, instance_index, spacing_mm,
+                                   allow_rotation != 0, align_to_y != 0, instance_ids);
+        } else {
+            if (size_t(copies) > (size_t(std::numeric_limits<int>::max()) - staged.objects.size()) / (end - first))
+                throw std::runtime_error(_u8L("The resulting selection would contain too many objects."));
+            const auto offsets = auto_arrange ? std::vector<Vec2d>{} : clone_empty_cells(staged, s->config, group, 1., size_t(copies));
+            const Polygon bed{get_bed_shape(s->config)};
+            const double beyond_bed = bed.size() >= 3 ? unscale(bed.bounding_box().max).x() - group.min.x() : group.size().x();
+            for (size_t repeat = 0; repeat < size_t(copies); ++repeat) {
+                Vec2d offset = Vec2d::Zero();
+                if (repeat < offsets.size()) offset = offsets[repeat];
+                else if (!auto_arrange) offset.x() = std::max(beyond_bed, group.size().x()) + 1 +
+                    (repeat - offsets.size()) * (group.size().x() + 1);
+                std::map<size_t, CutObjectBase> cut_groups;
+                for (size_t i = first; i < end; ++i) {
+                    const ModelObject &source = *s->model.objects[i];
+                    ModelObject *copy = staged.add_object(source);
+                    copy->config.assign_config(source.config);
+                    copy->cut_connectors = source.cut_connectors;
+                    if (source.is_cut()) {
+                        auto [cut_group, inserted] = cut_groups.try_emplace(source.cut_id.id().id, source.cut_id);
+                        if (inserted) {
+                            do { cut_group->second.init(); } while (!cut_ids.insert(cut_group->second.id().id).second);
+                        }
+                        copy->cut_id.copy(cut_group->second);
+                    }
+                    if (instance >= 0)
+                        for (size_t index = copy->instances.size(); index-- > 0;)
+                            if (index != instance_index) copy->delete_instance(index);
+                    copy->translate_instances(Vec3d(offset.x(), offset.y(), 0));
+                    for (size_t index = 0; index < copy->instances.size(); ++index)
+                        assign_new_print_label(*copy, index, instance_ids);
+                    ++added;
+                }
+            }
+            if (auto_arrange && arrange_plate_model(s, staged, spacing_mm, allow_rotation != 0, align_to_y != 0) != 0)
+                return -2;
+        }
+        if (added > 0) finish_clipboard_edit(s, std::move(staged));
+        return int(added);
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not clone the model selection."));
+        return -2;
+    }
+}
+
 int orca_session_capture_model_selection(orca_session_t *s, int object, int copy, int part, int cut)
 {
     if (!s) return -1;
@@ -8004,17 +8244,9 @@ int orca_session_paste_model_selection(orca_session_t *s, int object)
                     target->volumes[i]->set_material_id(copy_clipboard_material(staged, *source->volumes[i], materials));
                 target->translate_instances(offset);
                 for (size_t i = 0; i < target->instances.size(); ++i) {
-                    ModelInstance *instance = target->instances[i];
                     // Imported print labels can overlap the range of newly
                     // allocated object IDs. Keep every new print label distinct.
-                    while (!instance_ids.insert(instance->id().id).second) {
-                        instance = target->add_instance(*instance);
-                        std::swap(target->instances[i], target->instances.back());
-                        target->delete_last_instance();
-                    }
-                    instance->loaded_id = 0;
-                    instance->use_loaded_id_for_label = false;
-                    instance->set_assemble_transformation(instance->get_transformation());
+                    assign_new_print_label(*target, i, instance_ids);
                 }
             }
         }

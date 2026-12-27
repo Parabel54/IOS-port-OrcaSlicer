@@ -5530,6 +5530,8 @@ final class OrcaEngine: ObservableObject {
         case arrange(spacing: Float, allowRotation: Bool, alignToY: Bool)
         case repair
         case duplicate(Int?)
+        case clone(object: Int, instance: Int, copies: Int, autoArrange: Bool, fill: Bool,
+                   spacing: Float, allowRotation: Bool, alignToY: Bool)
         case delete(Int)
         case clearPlate
         case split(toObjects: Bool, part: Int, dropToBed: Bool)
@@ -5548,6 +5550,8 @@ final class OrcaEngine: ObservableObject {
             case .arrange: return String(localized: "Arrange")
             case .repair: return String(localized: "Repair mesh")
             case .duplicate: return String(localized: "Duplicate objects")
+            case .clone(_, _, _, _, let fill, _, _, _):
+                return fill ? String(localized: "Fill bed with instances") : String(localized: "Clone selection")
             case .delete: return String(localized: "Delete object")
             case .clearPlate: return String(localized: "Clear plate")
             case .split(let objects, _, _): return objects ? String(localized: "Split to objects") : String(localized: "Split to parts")
@@ -5565,7 +5569,7 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
-            case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement, .cut: return true
+            case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement, .cut, .clone: return true
             default: return false
             }
         }
@@ -5594,6 +5598,8 @@ final class OrcaEngine: ObservableObject {
         let index: Int
         let wholePlate: Bool
         switch edit {
+        case .clone(let target, _, _, _, _, _, _, _):
+            index = target; wholePlate = target == -1 && allObjectsSelected
         case .duplicate(let target): index = target ?? -1; wholePlate = target == nil
         case .delete(let target): index = target; wholePlate = false
         case .arrange, .clearPlate: index = -1; wholePlate = true
@@ -5645,6 +5651,11 @@ final class OrcaEngine: ObservableObject {
             }
             if current.indices.contains(range), current[range] == bounds { return true }
         case .repair, .duplicate, .delete, .clearPlate: break
+        case .clone(_, let instance, let count, _, let fill, let spacing, _, _):
+            guard (fill ? count == 0 : (1...1000).contains(count)), (0...100).contains(spacing),
+                  Int32(exactly: instance) != nil, instance >= -1 else {
+                lastMessage = String(localized: "Choose a clone count between 1 and 1000."); return false
+            }
         case .split(_, let part, _):
             guard part >= 0 && part <= Int(Int32.max) else { lastMessage = "Choose a valid part"; return false }
         case .layOnFace(let point):
@@ -5652,6 +5663,8 @@ final class OrcaEngine: ObservableObject {
         }
         switch edit {
         case .arrange: sessionBusyMessage = String(localized: "Arranging objects…")
+        case .clone(_, _, _, _, let fill, _, _, _):
+            sessionBusyMessage = fill ? String(localized: "Filling bed with instances…") : String(localized: "Cloning selection…")
         case .textureDisplacement: sessionBusyMessage = String(localized: "Baking texture displacement…")
         default: sessionBusyMessage = "Updating model…"
         }
@@ -5670,6 +5683,9 @@ final class OrcaEngine: ObservableObject {
             switch edit {
             case .arrange(let spacing, let rotation, let align):
                 code = orca_session_arrange_plate(s, spacing, rotation ? 1 : 0, align ? 1 : 0)
+            case .clone(_, let instance, let count, let arrange, let fill, let spacing, let rotate, let align):
+                code = orca_session_clone_selection(s, Int32(index), Int32(instance), Int32(count),
+                    arrange ? 1 : 0, fill ? 1 : 0, spacing, rotate ? 1 : 0, align ? 1 : 0)
             case .duplicate(let target):
                 let targets = target.map { [$0] } ?? Array(0..<Int(orca_session_object_count(s)))
                 var last: Int32 = -1
@@ -5737,6 +5753,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = String(localized: "No layer heights changed in this band")
             return true
         }
+        if result.0 == 0, case .clone = edit {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = String(localized: "No additional instances fit on this plate.")
+            return true
+        }
         if result.0 >= 0 || result.2 { recordUndoSnapshot(snapshot, label: edit.undoLabel) }
         else { try? FileManager.default.removeItem(at: snapshot) }
         if result.0 < 0 && (!result.3 || edit.preservesModelOnFailure) { lastMessage = result.1; return false }
@@ -5787,6 +5808,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = String(localized: "Arranged objects on plate")
         }
         if case .copies = edit { lastMessage = String(localized: "Updated object copies") }
+        if case .clone(_, _, _, _, let fill, _, _, _) = edit {
+            explodeFactor = 0
+            clearPaintOverlay()
+            lastMessage = fill ? String(localized: "Added \(result.0) linked instances") : String(localized: "Cloned \(result.0) objects")
+        }
         if case .textureDisplacement = edit {
             clearPaintOverlay()
             lastMessage = String(localized: "Baked texture displacement")
