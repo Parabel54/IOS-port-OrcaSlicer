@@ -800,7 +800,7 @@ struct OrcaRootView: View {
 
     private func closePlaneCut() {
         planeCut = nil
-        if gizmoMode == .cut { gizmoMode = .select }
+        if gizmoMode == .cut { gizmoMode = .select; plateTouchMode = .select }
     }
 
     private func applyPlaneCut() {
@@ -7997,6 +7997,7 @@ private struct PlaneCutSetup {
 
 private struct PlaneCutControls: View {
     @Binding var setup: PlaneCutSetup
+    @State private var expanded = true
     let close: () -> Void
     let apply: () -> Void
 
@@ -8005,36 +8006,43 @@ private struct PlaneCutControls: View {
             HStack {
                 Text("Cut by plane").font(.headline)
                 Spacer()
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                }.accessibilityLabel(expanded ? "Collapse cut controls" : "Expand cut controls")
                 Button(action: close) { Image(systemName: "xmark.circle.fill") }
                     .accessibilityLabel("Close cut controls")
             }
-            Picker("Plane orientation", selection: $setup.axis) {
-                Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2); Text("Angled").tag(3)
-            }.pickerStyle(.segmented)
-            if setup.axis == 3 {
-                numberField("Azimuth (−180° to 180°)", hint: "0", text: $setup.azimuth, id: "cut-azimuth")
-                numberField("Elevation (−90° to 90°)", hint: "45", text: $setup.elevation, id: "cut-elevation")
-                Text("Angles set the normal direction. Offset moves the plane from the center along the normal.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            numberField(setup.axis == 3 ? "Offset (mm)" : "Position (mm)",
-                        hint: setup.defaultPosition, text: $setup.position, id: "cut-position")
-            Toggle("Keep upper half", isOn: $setup.keepUpper)
-                .accessibilityHint("The half in the direction of the plane normal")
-            Toggle("Keep lower half", isOn: $setup.keepLower)
-                .accessibilityHint("The half on the opposite side of the plane normal")
-            if setup.preview == nil {
-                Text("Enter valid angles and a plane position that crosses the object.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Button("Cut selected object", action: apply)
-                .buttonStyle(.borderedProminent)
-                .disabled(setup.preview == nil || (!setup.keepUpper && !setup.keepLower))
-                .accessibilityIdentifier("apply-plane-cut")
+            if expanded { fields }
         }
         .padding(12).frame(maxWidth: 300)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .onChange(of: setup.axis) { _ in setup.position = "" }
+    }
+
+    @ViewBuilder private var fields: some View {
+        Picker("Plane orientation", selection: $setup.axis) {
+            Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2); Text("Angled").tag(3)
+        }.pickerStyle(.segmented)
+        if setup.axis == 3 {
+            numberField("Azimuth (−180° to 180°)", hint: "0", text: $setup.azimuth, id: "cut-azimuth")
+            numberField("Elevation (−90° to 90°)", hint: "45", text: $setup.elevation, id: "cut-elevation")
+            Text("Angles set the normal direction. Offset moves the plane from the center along the normal.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        numberField(setup.axis == 3 ? "Offset (mm)" : "Position (mm)",
+                    hint: setup.defaultPosition, text: $setup.position, id: "cut-position")
+        Toggle("Keep upper half", isOn: $setup.keepUpper)
+            .accessibilityHint("The half in the direction of the plane normal")
+        Toggle("Keep lower half", isOn: $setup.keepLower)
+            .accessibilityHint("The half on the opposite side of the plane normal")
+        if setup.preview == nil {
+            Text("Enter valid angles and a plane position that crosses the object.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button("Cut selected object", action: apply)
+            .buttonStyle(.borderedProminent)
+            .disabled(setup.preview == nil || (!setup.keepUpper && !setup.keepLower))
+            .accessibilityIdentifier("apply-plane-cut")
     }
 
     private func numberField(_ title: LocalizedStringKey, hint: String, text: Binding<String>, id: String) -> some View {

@@ -162,7 +162,9 @@ class DesktopInventoryTests(unittest.TestCase):
             ('private var modelLibrary:', ('engine.addPrimitive(', 'engine.addText(', 'await engine.arrange(spacing:')),
             ('private struct MeshToolsPanel:', ('run(.copies(', 'run(.split(toObjects: true',
                                                 'run(.split(toObjects: false', 'run(.simplify(',
-                                                'run(.cut(', 'run(.boolean(')),
+                                                'action: openCut', 'run(.boolean(')),
+            ('private func chooseGizmo(', ('mode == .cut', 'engine.cutBounds(object:', 'planeCut = PlaneCutSetup(')),
+            ('private func applyPlaneCut(', ('engine.editMesh(.cut(', 'point: plane.point', 'normal: plane.normal')),
             ('private struct LayerHeightPanel:', ('engine.editMesh(.layerHeights(', 'run(.brush(')),
         ):
             body = code_body(app, entry)
