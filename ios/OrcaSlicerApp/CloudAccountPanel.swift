@@ -90,12 +90,14 @@ struct CloudAccountPanel: View {
     private var pluginSection: some View {
         DisclosureGroup("Cloud plugins") {
             VStack(alignment: .leading, spacing: 10) {
-                #if ORCA_BUNDLED_PLUGINS
-                Text("Run Dock Panel Demo from the Files menu. Configure G-code Stamp in Process. Downloaded cloud plugins still require desktop OrcaSlicer.")
-                #else
-                Text("Configure native G-code post-processing in Process. Cloud plugins still require desktop OrcaSlicer.")
-                #endif
-                    .font(.caption).foregroundStyle(.secondary)
+                Group {
+                    #if ORCA_BUNDLED_PLUGINS
+                    Text("Run Dock Panel Demo from the Files menu. Configure G-code Stamp in Process. Downloaded cloud plugins still require desktop OrcaSlicer.")
+                    #else
+                    Text("Configure native G-code post-processing in Process. Cloud plugins still require desktop OrcaSlicer.")
+                    #endif
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 Button {
                     pluginBrowser = PluginBrowser(url: OrcaCloudEndpoints.pluginHub)
                 } label: {

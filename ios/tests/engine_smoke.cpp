@@ -1598,10 +1598,11 @@ int main(int argc, char **argv)
         diagnostic_session = belt.get();
         if (!require(belt && orca_session_load_gcode(belt.get(), belt_path.c_str()) == 0,
                      "reopen the belt preview on a default printer")) return 16;
-        const std::string metadata = orca_session_preview_metadata_json(belt.get());
+        const char *json = orca_session_preview_metadata_json(belt.get());
+        const std::string metadata = json ? json : "";
         const std::string key = "\"machine_to_designed\":[";
         const auto matrix = metadata.find(key);
-        if (!require(matrix != std::string::npos && metadata.find("\"layer_heights\":{") != std::string::npos,
+        if (!require(matrix != std::string::npos && metadata.find("\"layer_heights\":{\"0\":") != std::string::npos,
                      "belt preview exposes the loaded file's inverse and layer labels")) return 16;
         const double expected[] = {-1, 0, 0, 220, 0, -std::sqrt(0.75), 1, -18, 0, 0.5, 0, 0};
         const char *entry = metadata.c_str() + matrix + key.size();

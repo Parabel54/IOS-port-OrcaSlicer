@@ -32,8 +32,8 @@ struct PreviewBeltFrame: Decodable, Sendable {
     }
 }
 
-/// Native layer IDs are one-based. One slider stop can span multiple layer
-/// IDs, and purge-only moves can leave gaps in the displayed Z levels.
+/// Native mass checkpoints are one-based. One slider stop can span multiple
+/// checkpoints, and purge-only moves can leave gaps in the displayed levels.
 struct PreviewMassTimeline {
     struct Sample: Decodable, Equatable {
         let layer: UInt32
@@ -46,7 +46,8 @@ struct PreviewMassTimeline {
     init(_ history: [Sample], heights: [UInt32: Float]) {
         var byHeight: [Float: Sample] = [:]
         for sample in history where sample.grams > 0 {
-            guard let z = heights[sample.layer] ?? (sample.layer == 1 ? heights[0] : nil), z.isFinite else { continue }
+            // GCodeProcessor uses zero-based move.layer_id for both Cartesian and belt jobs.
+            guard sample.layer > 0, let z = heights[sample.layer - 1], z.isFinite else { continue }
             if let newer = byHeight[z], newer.layer > sample.layer { continue }
             byHeight[z] = sample
         }
