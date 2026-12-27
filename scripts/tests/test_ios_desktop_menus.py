@@ -170,7 +170,8 @@ class DesktopMenusTests(unittest.TestCase):
         for source, declaration, anchors in (
             (app, 'private var fileProjectMenu:', (
                 'requestDocumentPicker(.model(append: false))', 'requestDocumentPicker(.model(append: true))',
-                'requestDocumentPicker(.settings(preset: nil))', 'engine.saveProject3MF(',
+                'requestDocumentPicker(.settings(preset: nil))',
+                'saveNamedProject()' if read is read_tree else 'engine.saveProject3MF(',
                 'ModelExportFormat.allCases', 'exportPreviewToolpaths(from: button)',
                 'exportSlicedProject(from: button)', 'exportSlicedProject(allPlates: true',
                 'exportUserPresetsZip(from: button)', 'engine.exportConfigJSON()', 'showDockPanel = true',
@@ -264,6 +265,16 @@ class DesktopMenusTests(unittest.TestCase):
                 self.assertIn(f'editModelClipboard(.{command},', app)
             self.assertIn('await engine.startNewProject()', app)
             self.assertIn('engine.saveProject3MF(allPlates: true)', app)
+            menu = code_body(app, 'private var fileProjectMenu:')
+            self.assertIn('promptProjectName()', menu)
+            self.assertIn('promptProjectName(chooseLocation: true)', menu)
+            self.assertIn('add("save-as",', dial)
+            save_as = code_body(app, 'private func saveNamedProject(')
+            self.assertIn('await engine.saveProject3MF(allPlates: true, title: projectName)', save_as)
+            self.assertIn('projectExport = ProjectExport(files: files)', save_as)
+            self.assertIn('exportingFiles: export.files', app)
+            picker = read('ios/OrcaSlicerApp/NativeDocumentPicker.swift')
+            self.assertIn('UIDocumentPickerViewController(forExporting: exportingFiles, asCopy: true)', picker)
             self.assertIn('Toggle("Show G-code Window", isOn: $showGCodeWindow)', app)
             overlay = code_body(app, 'private var previewCommandOverlay:')
             for anchor in ('source.location(at: engine.previewToolheadMove', 'PreviewGCodeWindow(source:', 'showGCodeWindow = false'):
