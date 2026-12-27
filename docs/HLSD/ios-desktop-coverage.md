@@ -1,0 +1,123 @@
+# Desktop toolbar, gizmo and device coverage on iOS
+
+The inventory compares iOS `850ff77c2` with desktop OrcaSlicer `v2.5.4` (`74449c731`). The desktop toolbar, canvas menu, gizmo registration, and print-host lists agree at these revisions. Rows describe paths reachable in the iOS source and their limits. A source path alone does not establish simulator, hardware, or service acceptance. Follow-up work on the Prepare display modes, Texture Displacement and Repetier is identified below with its outstanding checks.
+
+The inventory test reads the desktop registrations and iOS modes and routes from the working tree. It also checks the reference revisions when their Git objects are present. Top-level application commands, CAD, and vendor integrations below give context for the toolbar and Device tab without implying coverage of every desktop menu item. [Inventory test](../../scripts/tests/test_ios_desktop_inventory.py)
+
+## Main toolbar
+
+Desktop registers these actions in `GLCanvas3D::_init_main_toolbar`. The iOS actions are divided among Files, the plate selector, Objects and tools, and the viewport. Geometry-only additions and project replacement use the same staged import pipeline. [Desktop toolbar](../../src/slic3r/GUI/GLCanvas3D.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift) · [iOS engine](../../ios/OrcaSlicerApp/OrcaEngine.swift)
+
+| Desktop ID | iOS entry point and limits |
+| --- | --- |
+| `add` | `fileProjectMenu` opens or adds documents. `modelLibrary` adds primitives, handy models, and 3D text. `NativeDocumentPicker` and `DocumentInbox` handle Files providers. CAD import produces model geometry for slicing. |
+| `addplate` | `plateTabsRow` calls `OrcaEngine.addPlate`, `selectPlate`, and `removeCurrentPlate`. The active plate uses a native snapshot. The desktop thumbnail strip, simultaneous plate canvas, all-plates stats item and batch controls are separate workflows. |
+| `orient` | `plateToolsRow` → Orient → `OrcaEngine.autoOrient` → `orca_session_orient_object`. The iOS command targets selected or current-plate objects. Desktop exposes additional scope and keyboard behavior. |
+| `arrange` | `plateToolsRow` → Arrange → `OrcaEngine.arrange` → `orca_session_arrange`. Desktop arrangement popup and per-operation controls such as spacing and rotation are missing. |
+| `more` | `copiesMenu` and `MeshToolsPanel` add native object instances or set a total count through `OrcaEngine.editMesh(.copies)`. Copies retain one shared object and its configuration. Desktop per-instance tree and selection affordances are missing. |
+| `fewer` | The same Copies UI removes instances. A count of zero removes the object and is undoable. |
+| `splitobjects` | `MeshToolsPanel` → Split to objects → `OrcaEngine.editMesh(.split)` → `orca_session_split_model`. Uses native split and placement logic. |
+| `splitvolumes` | The same dispatcher handles Split to parts, including the chosen part when one is targeted. Desktop part-tree context and visual selection differ. |
+| `layersediting` | `LayerHeightPanel` → adaptive, smooth, reset or brush. The bridge shares the desktop slicing parameters and brush kernel. The iOS graph uses Z bands and a per-stroke undo entry. The desktop integrated 3D layer-band display is missing. |
+
+## Assembly toolbar
+
+Desktop opens a dedicated Assembly View canvas with its own return control. The iOS plate tools operate on the regular Prepare viewport. [Desktop assembly toolbar](../../src/slic3r/GUI/GLCanvas3D.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+| Desktop ID | iOS entry point and limits |
+| --- | --- |
+| `assembly_view` | `plateToolsRow` exposes Explode, Explode+ and Collapse through `OrcaEngine.explode`. These change the object layout on the active plate. The dedicated assembly canvas, assembled part transforms, connectors and the associated return workflow are missing. |
+
+The desktop settings sidebar collapse action maps to the adaptive sidebar and sheet in `OrcaRootView`. The iOS Object Settings, part settings, height ranges, Undo and Redo are separate native controls. Desktop bulk object-list gestures and the separate Design/CAD modelling page are absent. STEP import does not expose the Design feature tree or editable sketches on iOS. [Settings and document design](ios-native-import-and-cloud.md) · [Desktop Design](design-tab.md)
+
+## Canvas View menu
+
+This table follows `CanvasToolbarMenu` in `GLCanvas3D::_render_canvas_toolbar`. The iOS View controls share `cameraViewMenuItems` between the viewport and the header menu. [Desktop canvas](../../src/slic3r/GUI/GLCanvas3D.cpp) · [iOS controls](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift) · [SceneKit viewport](../../ios/OrcaSlicerApp/PlateSceneView.swift)
+
+| Desktop item | iOS entry point and limits |
+| --- | --- |
+| `3D Navigator` | `cameraViewMenuItems` persists `show3DNavigator`. `PlateSceneView.Coordinator` shows or hides the interactive navigation cube. |
+| `Zoom button` | `cameraViewMenuItems` persists `showZoomButton`. `viewportCameraControls` fits the selected object or the plate at the desktop plate angle. The menu also offers Fit plate, Fit model and Fit selection. |
+| `Overhangs` | Follow-up Prepare toggle in `cameraViewMenuItems`. `PrepareOverhangSettings` follows desktop threshold angle, overlap, wall nozzle and plate tilt rules. A cancellable render worker colors unsupported facets red and facets on the contact plane cyan. The iOS contact highlight covers whole qualifying triangles. Classification refreshes after a committed transform. Simulator visual checks are pending. |
+| `Outline` | Missing desktop selected-object outline mode. The current iOS selection changes model material appearance. |
+| `Wireframe` | Follow-up Prepare toggle in `cameraViewMenuItems`. SceneKit draws the original triangle edges in model color over the shaded surface, sharing its geometry sources. Simulator visual checks are pending. |
+| `X-Ray` | Follow-up Prepare toggle in `cameraViewMenuItems`. The SceneKit fragment modifier follows the desktop front-facing and edge-facing transparency with depth writes off. X-Ray pauses while painting. The camera smoke fixture checks compositing through two surfaces. Simulator execution is pending. Preview still has its own translucent mesh shell toggle. |
+| `Realistic View` | SceneKit renders lit meshes and bead geometry. Desktop Realistic View's switch, material transparency and shadow pipeline are missing. |
+| `Perspective` | `cameraViewMenuItems` and Preferences expose Perspective, Orthographic and Auto Perspective. Camera face presets and explicit projection use `CameraViewPolicy` and `PlateSceneView.Coordinator.setProjection`. |
+| `Axes` | `cameraViewMenuItems` persists `showPlateAxes`. `PlateSceneView.makeAxesNode` displays the desktop axis colors at the plate's origin. |
+| `Gridlines` | `cameraViewMenuItems` persists `showPlateGridlines`. `PlateSceneView.updateBedVisibility` toggles the grid independently of axes and plate surface. |
+| `Focus mode` | Missing desktop focus rendering that hides inactive plates. The mobile workspace already displays one active plate. |
+| `Labels` | Missing floating desktop object/plate labels. The inspector shows object names. |
+| `Center of mass` | `previewControlsPanel` offers a mass-weighted center-of-gravity marker for processed extrusion. Desktop Prepare mesh and per-object center-of-mass visualization are absent. |
+| `Show raw G-code (belt only)` | Missing desktop switch between designed and raw machine-frame toolpaths for belt printers. |
+
+Desktop Section View is a separate canvas toolbar action. iOS Preview uses layer bounds, feature/tool/filament visibility, color metrics, and a progressive move scrubber over native processed G-code. These controls do not provide an arbitrary clipping plane, the desktop G-code text window, or the native desktop legend with feature totals. The Renderer and Workspace tests cover selected cases, including compact beads and cursor visibility. [Desktop Section View](section-view.md) · [Renderer validation](ios-renderer-validation.md) · [iOS Preview controls](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+## Slice and print actions
+
+Desktop `MainFrame` offers Slice all and Slice plate. The iOS `sliceNow` command processes the active plate, and the user can switch plates between slices. The desktop print dropdown uses the stable keys below. Its legacy `eUploadGcode` value has no selectable entry. [Desktop action registry](../../src/slic3r/GUI/MainFrame.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+| Desktop key | iOS entry point and limits |
+| --- | --- |
+| `print_all` | Missing multi-plate slicing and print operation. |
+| `print_plate` | Device can upload and start the current G-code through an available host. The desktop printer-agent print flow with vendor device and material selection is missing. |
+| `export_sliced_file` | Missing sliced `.gcode.3mf` packaging. Files can save an editable project 3MF. |
+| `export_all_sliced_file` | Missing all-plates `.gcode.3mf` packaging. |
+| `export_gcode` | Preview shares the current G-code file. The session exports it using the native slicer and configured supported post-processing hooks. |
+| `send_gcode` | Device uses `uploadGCodeToHost` and `startHostPrint` for the selected address and protocol. The desktop host queue dialog workflow is missing. |
+| `send_to_printer` | Mobile Device has individual host upload actions. The desktop vendor Send dialog and its printer-managed workflow are missing. |
+| `send_to_printer_all` | Missing bulk send across plates. |
+| `print_multi_machine` | Missing vendor fleet dispatch. |
+
+## Gizmos
+
+The rows follow active constructors in `GLGizmosManager::init`. Selection, orbit and pan are mobile viewport modes outside the desktop gizmo registry. The commented-out SLA supports, face detection, and hollowing registrations do not appear in the desktop toolbar. [Desktop gizmo registry](../../src/slic3r/GUI/Gizmos/GLGizmosManager.cpp) · [Native bridge](../../src/ios/orca_slice_c_api.h)
+
+| Desktop class | iOS mode | iOS entry point and limits |
+| --- | --- | --- |
+| `GLGizmoMove3D` | `move` | `PlateSceneView` drags on the bed plane. The transform inspector accepts numeric translation. Desktop 3D handles and per-instance/part transforms are missing. |
+| `GLGizmoRotate3D` | `rotate` | Viewport rotation uses a chosen axis. The inspector accepts angle and axis values. Desktop rings, free multi-axis interaction and fine alignment aids are missing. |
+| `GLGizmoScale3D` | `scale` | Touch scaling, uniform and local-axis percentages in the transform inspector, and Fit bed through `OrcaEngine.scaleToFit`. Desktop individual handles and selection-box interaction are missing. |
+| `GLGizmoFlatten` | `layOnFace` | A face tap calls `OrcaEngine.editMesh(.layOnFace)` and the native hull-plane operation. Desktop candidate-face highlighting is missing. |
+| `GLGizmoCut3D` | — | `MeshToolsPanel` → Cut → `orca_session_cut_object_plane`. Axis-aligned cuts retain chosen halves. Desktop interactive plane manipulation, connector creation and dovetail workflow are missing. |
+| `GLGizmoMeshBoolean` | — | `MeshToolsPanel` → Boolean offers two-object union, difference or intersection through `OrcaEngine.editMesh`. Desktop volume-level operand picking and interactive editing are missing. |
+| `GLGizmoFdmSupports` | `paintSupport` | `plateToolsRow` invokes the shared annotation bridge through brush/fill/clear painting. Desktop brush variants, clipping, smart-fill selection details and support gizmo interaction are incomplete. |
+| `GLGizmoSeam` | `paintSeam` | `plateToolsRow` paints native seam annotations with mobile brush/fill/clear controls. Desktop clipping and additional selection tools are missing. |
+| `GLGizmoFuzzySkin` | `paintFuzzy` | `plateToolsRow` paints native fuzzy-skin facets. Desktop paint-selection and clipping options differ. |
+| `GLGizmoMmuSegmentation` | `paintMMU` | `plateToolsRow` assigns native filament annotations, with per-facet geometry overlays and brush/fill/clear actions. Desktop clipping and full color-gizmo interactions are missing. |
+| `GLGizmoTextureDisplacement` | — | Unverified. The audited build offers no texture displacement control. The follow-up exposes a PNG mesh bake through `MeshToolsPanel` and `orca_session_bake_texture_displacement`. Desktop interactive texture painting and preview are separate, and the follow-up still needs geometry, project-transfer, and simulator evidence. |
+| `GLGizmoEmboss` | — | `modelLibrary` → 3D text → `OrcaEngine.addText` → `orca_session_add_text` builds a solid from the bundled font using native Emboss geometry. Desktop font/style controls, projection onto surfaces and re-editing the text are missing. |
+| `GLGizmoSVG` | — | Files accepts SVG and the C bridge imports a planar solid from printable outlines. Desktop editing, face placement and conformal projection are missing. |
+| `GLGizmoMeasure` | `measure` | `handleMeasurePick` displays the distance between two 3D taps. Desktop edge/face feature recognition, snapping and angles are missing. |
+| `GLGizmoAssembly` | — | iOS exposes native layout explode/collapse. Desktop assembly relationship selection and constraints are missing. |
+| `GLGizmoSimplify` | — | `MeshToolsPanel` → Simplify through `orca_session_simplify_mesh` sets a target triangle count. Desktop live error/quality controls and visualization are missing. |
+| `GLGizmoBrimEars` | `paintBrimEars` | `plateToolsRow` adds, erases and clears native brim-ear points using a plate tap and adjustable radius. Desktop automatic and interactive placement workflow differs. |
+
+## Printer hosts
+
+The desktop factory `PrintHost::get_print_host` and the `PrintHostType` option registry define this list. The mobile Device host picker (`PrinterHostType`) exposes its own Swift adapters. A printer profile or web URL does not establish adapter support. [Desktop factory](../../src/slic3r/Utils/PrintHost.cpp) · [Desktop option registry](../../src/libslic3r/PrintConfig.cpp) · [iOS Device workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+| Desktop type | Host key | Factory class | iOS routes | iOS entry point and limits |
+| --- | --- | --- | --- | --- |
+| `htOctoPrint` | `octoprint` | `OctoPrint` | `octoprint` | `connectOctoPrint`, `uploadGCodeToOctoPrint`, and the OctoPrint job/temperature endpoints. At the audited revision a failed automatic upload can still lead to a start command for the remote selection. Hardware acceptance remains open. |
+| `htDuet` | `duet` | `Duet` | `duet` | `DuetClient` detects RepRapFirmware and Duet Software Framework, reads status and uploads, and binds explicit start/simulate to the selected endpoint and upload. Cancel and live heater controls are missing. Protocol fixtures do not exercise Duet hardware. |
+| `htUltiMaker` | `ultimaker` | `UltiMaker` | — | Missing native adapter. |
+| `htFlashAir` | `flashair` | `FlashAir` | — | Missing native adapter. |
+| `htAstroBox` | `astrobox` | `AstroBox` | — | Missing native adapter. |
+| `htRepetier` | `repetier` | `Repetier` | `repetier` | Unverified follow-up. The route was absent at `850ff77c2`. Queue discovery, upload, queue-specific job control and hardware acceptance need separate evidence. |
+| `htPrusaLink` | `prusalink` | `PrusaLink` | `prusalink` | The mobile picker dispatches OctoPrint-compatible handshake, upload and job methods. Dedicated desktop PrusaLink authentication and API behavior are missing. Works only with compatible endpoints and needs hardware acceptance. |
+| `htPrusaConnect` | `prusaconnect` | `PrusaConnect` | — | Missing native adapter and Prusa Connect service authentication. |
+| `htMKS` | `mks` | `MKS` | — | Missing native adapter. |
+| `htESP3D` | `esp3d` | `ESP3D` | — | Missing native adapter. |
+| `htCrealityPrint` | `crealityprint` | `CrealityPrint` | — | Missing native adapter, distinct from a reachable Klipper/Moonraker endpoint. |
+| `htObico` | `obico` | `Obico` | — | Missing native adapter and Obico service integration. |
+| `htFlashforge` | `flashforge` | `Flashforge` | `flashforge`, `flashforgeTCP` | `FlashforgeClient` handles AD5X/5M HTTP status/upload, mapped slots, and start/cancel. `FlashforgeTCPClient` is the legacy transport with connect/upload/start and no verified cancel. Test fixtures include a loopback TCP peer. Hardware/model acceptance remains open. |
+| `htSimplyPrint` | `simplyprint` | `SimplyPrint` | — | Missing native adapter and account integration. |
+| `htElegooLink` | `elegoolink` | `ElegooLink` | — | Missing native adapter. |
+| `ht3DPrinterOS` | `3dprinteros` | `C3DPrinterOS` | — | Missing native adapter and account integration. |
+| `htMoonraker` | `moonraker` | `Moonraker` | `moonraker` | `connectMoonraker` and the Moonraker upload, print, status and heater actions. At the audited revision a failed automatic upload can still trigger a start using the local basename on the server. Hardware acceptance remains open. |
+| `ptSLA` | — | `SL1Host` | — | Desktop selects a separate factory route for resin printers. Mobile SLA slicing and SL1 host delivery are missing. |
+
+`PrinterConnectionsPanel` adds saved printers, device-only Keychain credentials, and alternate local/VPN/relay addresses. Bonjour discovery covers advertised services. The web interface opens in Safari with its own browser session. `OrcaCloudAccount` covers Orca preset sync, cloud printer inventory, and plugin inventory. A saved link to a cloud printer does not provide native job dispatch, tunneling, or arbitrary plugin execution. [Connections panel](../../ios/OrcaSlicerApp/ConnectionsPanel.swift) · [Connection storage and adapters](../../ios/OrcaSlicerApp/PrinterConnections.swift) · [Native cloud boundaries](ios-native-import-and-cloud.md)
+
+Desktop vendor monitoring and fleet paths are outside the `PrintHost` switch. The mobile workspace has no equivalent of the Bambu vendor session and Device/Multi-device pages for live monitoring, cameras, AMS management, or queueing jobs across a fleet. The desktop app also has a print-host queue dialog and multi-plate send workflow. Mobile exposes individual host operations and a job history. [Desktop tab and send actions](../../src/slic3r/GUI/MainFrame.cpp) · [Desktop fleet page](../../src/slic3r/GUI/MultiMachinePage.cpp)

@@ -140,6 +140,9 @@ struct OrcaRootView: View {
     @AppStorage("orca.showPlateAxes") private var showPlateAxes = true
     @AppStorage("orca.showPlateGridlines") private var showPlateGridlines = true
     @AppStorage("orca.showZoomButton") private var showZoomButton = true
+    @AppStorage("orca.showPrepareOverhangs") private var showPrepareOverhangs = false
+    @State private var showPrepareWireframe = false
+    @State private var showPrepareXRay = false
     @State private var cameraViewPolicy = CameraViewPolicy()
     @State private var gizmoMode: GizmoMode = .select
     @State private var showPreferences = false
@@ -2609,6 +2612,10 @@ struct OrcaRootView: View {
                 show3DNavigator: show3DNavigator,
                 showAxes: showPlateAxes,
                 showGridlines: showPlateGridlines,
+                showWireframe: mainTab == .prepare && showPrepareWireframe,
+                showXRay: mainTab == .prepare && showPrepareXRay,
+                overhangSettings: mainTab == .prepare && showPrepareOverhangs
+                    ? PrepareOverhangSettings(option: engine.getOption) : nil,
                 bedTexturePath: mainTab == .preview && engine.previewFromFile ? nil : engine.bedTexturePath,
                 accent: UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1),
                 touchMode: activePlateTouchMode,
@@ -2809,6 +2816,12 @@ struct OrcaRootView: View {
             Toggle("Axes", isOn: $showPlateAxes)
             Toggle("Gridlines", isOn: $showPlateGridlines)
         }
+        Section {
+            Toggle("Overhangs", isOn: $showPrepareOverhangs)
+            Toggle("Wireframe", isOn: $showPrepareWireframe)
+            Toggle("X-Ray", isOn: $showPrepareXRay)
+        }
+        .disabled(mainTab != .prepare)
         Section {
             Button("Fit plate") { fitCameraRequest = .init(.plate) }
             Button("Fit model") { fitCameraRequest = .init(.content) }

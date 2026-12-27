@@ -132,8 +132,9 @@ struct PrepareOverhangSettings: Equatable, Sendable {
         } else if option("support_type")?.hasPrefix("tree") == true {
             angle = .pi / 6
         } else {
-            let diameters = option("nozzle_diameter")?.split(separator: ",").map {
-                Double($0.trimmingCharacters(in: .whitespaces)) ?? 0.4
+            let diameters: [Double] = option("nozzle_diameter")?.split(separator: ",").map {
+                let diameter = Double($0.trimmingCharacters(in: .whitespaces)) ?? 0.4
+                return diameter.isFinite && diameter > 0 ? diameter : 0.4
             } ?? []
             let wallTool = max(1, option("outer_wall_filament_id").flatMap(Int.init) ?? 1) - 1
             let diameter = diameters.indices.contains(wallTool) ? diameters[wallTool] : (diameters.first ?? 0.4)
@@ -615,8 +616,83 @@ struct PlateSceneView: UIViewRepresentable {
             let actual = view.defaultCameraController.target
             guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
         }
+        guard prepareModesSmokeTest() else { return fail("Prepare surface analysis, wireframe or X-Ray") }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
+    }
+
+    private static func prepareModesSmokeTest() -> Bool {
+        let settings = PrepareOverhangSettings { _ in nil }
+        let overlap = PrepareOverhangSettings { key in
+            ["support_threshold_angle": "0", "nozzle_diameter": "0.8,0.4", "outer_wall_filament_id": "2"][key]
+        }
+        let tree = PrepareOverhangSettings { key in ["support_threshold_angle": "0", "support_type": "tree(auto)"][key] }
+        guard abs(settings.normalLimit + cos(Float.pi * 31 / 180)) < 0.0001,
+              abs(overlap.normalLimit + sqrt(0.5)) < 0.0001,
+              abs(tree.normalLimit + cos(Float.pi / 6)) < 0.0001 else { return false }
+        let mesh = MeshGeometry(positions: [0,0,1, 1,0,1, 0,1,1, 0,0,0, 1,0,0, 0,1,0, 0,0,2],
+            indices: [0,1,2, 0,2,1, 3,4,5, 0,1,6], min: .zero, max: SIMD3(1, 1, 2))
+        let faces = settings.facets(in: mesh)
+        guard faces.overhangs == [0,2,1], faces.contacts == [3,4,5] else { return false }
+        let object = mesh.makeNode(color: .systemTeal)
+        guard let geometry = object.geometry else { return false }
+        let analysis = Coordinator.overhangNode(geometry, faces: faces, color: .systemTeal)
+        guard analysis.childNodes.count == 2,
+              analysis.childNodes.allSatisfy({ $0.geometry?.elements.first?.primitiveCount == 1 }) else { return false }
+        let viewport = Coordinator()
+        let model = SCNNode()
+        model.addChildNode(object)
+        var prefs = PlateSceneView()
+        prefs.showWireframe = true
+        prefs.showXRay = true
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: true)
+        guard let wire = object.childNode(withName: "prepare-wireframe", recursively: false), !wire.isHidden,
+              wire.geometry?.firstMaterial?.fillMode == .lines,
+              wire.geometry?.elements.first?.primitiveCount == geometry.elements.first?.primitiveCount,
+              geometry.firstMaterial?.writesToDepthBuffer == false else { return false }
+        prefs.paintMode = true
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard geometry.firstMaterial?.writesToDepthBuffer == true, !wire.isHidden else { return false }
+        prefs.paintMode = false
+        prefs.showGCode = true
+        viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
+        guard geometry.firstMaterial?.writesToDepthBuffer == true, wire.isHidden else { return false }
+
+        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+        let scene = SCNScene()
+        scene.background.contents = UIColor.black
+        for (z, color) in [(Float(0), UIColor.green), (Float(0.5), UIColor.red)] {
+            let plane = SCNPlane(width: 1.5, height: 1.5)
+            let material = SCNMaterial()
+            material.diffuse.contents = color
+            Coordinator.setXRay(true, on: material)
+            plane.materials = [material]
+            let node = SCNNode(geometry: plane)
+            node.position.z = z
+            scene.rootNode.addChildNode(node)
+        }
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.camera?.usesOrthographicProjection = true
+        camera.camera?.orthographicScale = 1
+        camera.position = SCNVector3(0, 0, 4)
+        scene.rootNode.addChildNode(camera)
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = camera
+        let size = 32
+        guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .none).cgImage else { return false }
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        return pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
+                bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+            let center = (size * size / 2 + size / 2) * 4
+            let r = Int(bytes[center]), g = Int(bytes[center + 1]), b = Int(bytes[center + 2])
+            NSLog("Prepare X-Ray GPU center: %ld, %ld, %ld", r, g, b)
+            return (20...205).contains(r) && (20...205).contains(g) && b < 20
+        }
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -1146,6 +1222,9 @@ struct PlateSceneView: UIViewRepresentable {
         var parent: PlateSceneView?
         var lastMeshKey: String = ""
         var lastFilamentPaintRevision = -1
+        var overhangTask: Task<Void, Never>?
+        private var lastOverhangSettings: PrepareOverhangSettings?
+        private var hadPrepareModes = false
         private var toolheadTimer: Timer?
         private var displayedToolheadMove: Double?
         private var requestedToolheadMove: Double?
@@ -1208,6 +1287,119 @@ struct PlateSceneView: UIViewRepresentable {
         private var lastBedXY: SIMD2<Float>?
         private var paintStrokeActive = false
         private var lastPaintScreen: CGPoint?
+
+        func updatePrepareModes(_ model: SCNNode, view: PlateSceneView, rebuilt: Bool) {
+            let xRay = view.showXRay && !view.paintMode && !view.showGCode
+            let showWireframe = view.showWireframe && !view.showGCode
+            let hideAnalysis = xRay || view.paintMode || view.showGCode
+            let active = xRay || showWireframe || view.overhangSettings != nil
+            guard active || hadPrepareModes else { return }
+            hadPrepareModes = active
+            for object in model.childNodes {
+                guard let geometry = object.geometry, let material = geometry.firstMaterial else { continue }
+                Self.setXRay(xRay, on: material)
+                if let paint = object.childNode(withName: "filamentPaint", recursively: false) {
+                    for region in paint.childNodes {
+                        if let material = region.geometry?.firstMaterial { Self.setXRay(xRay, on: material) }
+                    }
+                }
+                let color = material.diffuse.contents as? UIColor ?? view.accent
+                var lines = object.childNode(withName: "prepare-wireframe", recursively: false)
+                if lines == nil, showWireframe {
+                    let overlay = SCNGeometry(sources: geometry.sources, elements: geometry.elements)
+                    let stroke = SCNMaterial()
+                    stroke.fillMode = .lines
+                    stroke.lightingModel = .constant
+                    stroke.writesToDepthBuffer = false
+                    overlay.materials = [stroke]
+                    overlay.shaderModifiers = [.geometry: "_geometry.position.xyz += _geometry.normal * 0.02;"]
+                    let node = SCNNode(geometry: overlay)
+                    node.name = "prepare-wireframe"
+                    node.renderingOrder = 3
+                    object.addChildNode(node)
+                    lines = node
+                }
+                if let lines {
+                    if lines.isHidden == showWireframe { lines.isHidden = !showWireframe }
+                    let stroke = lines.geometry?.firstMaterial
+                    if stroke?.diffuse.contents as? UIColor != color { stroke?.diffuse.contents = color }
+                }
+                if let analysis = object.childNode(withName: "prepare-overhangs", recursively: false) {
+                    if analysis.isHidden != hideAnalysis { analysis.isHidden = hideAnalysis }
+                    let fill = analysis.childNode(withName: "unsupported", recursively: false)?.geometry?.firstMaterial
+                    let tint = Self.overhangColor(color)
+                    if fill?.diffuse.contents as? UIColor != tint { fill?.diffuse.contents = tint }
+                }
+            }
+
+            guard rebuilt || lastOverhangSettings != view.overhangSettings else { return }
+            lastOverhangSettings = view.overhangSettings
+            overhangTask?.cancel()
+            overhangTask = nil
+            for object in model.childNodes {
+                object.childNode(withName: "prepare-overhangs", recursively: false)?.removeFromParentNode()
+            }
+            guard let settings = view.overhangSettings else { return }
+            let meshes = view.objectMeshes.isEmpty ? [view.mesh].compactMap { $0 } : view.objectMeshes
+            let work = Task.detached(priority: .userInitiated) {
+                meshes.map { settings.facets(in: $0, cancelled: { Task.isCancelled }) }
+            }
+            overhangTask = Task { @MainActor [weak model, weak self] in
+                let facets = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                guard !Task.isCancelled, let model, let view = self?.parent, model.parent != nil else { return }
+                for (index, mesh) in facets.enumerated() {
+                    guard let object = model.childNode(withName: "object_\(index)", recursively: false),
+                          let geometry = object.geometry else { continue }
+                    let color = geometry.firstMaterial?.diffuse.contents as? UIColor ?? view.accent
+                    let node = Self.overhangNode(geometry, faces: mesh, color: color)
+                    node.isHidden = view.showXRay || view.paintMode || view.showGCode
+                    object.addChildNode(node)
+                }
+                self?.overhangTask = nil
+            }
+        }
+
+        static func setXRay(_ enabled: Bool, on material: SCNMaterial) {
+            guard material.isDoubleSided != enabled else { return }
+            material.isDoubleSided = enabled
+            material.writesToDepthBuffer = !enabled
+            material.lightingModel = enabled ? .constant : .blinn
+            material.transparency = enabled ? 0.99 : 1
+            material.shaderModifiers = enabled ? [.fragment: """
+                #pragma transparent
+                #pragma body
+                float orcaXRayFacing = abs(dot(normalize(_surface.normal), normalize(_surface.view)));
+                _output.color.a *= 0.65 - 0.53 * orcaXRayFacing * orcaXRayFacing;
+                """] : nil
+        }
+
+        private static func overhangColor(_ base: UIColor) -> UIColor {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+            base.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return UIColor(red: (r + 0.78) / 2, green: g / 2, blue: b / 2, alpha: 1)
+        }
+
+        static func overhangNode(_ source: SCNGeometry, faces: (overhangs: [UInt32], contacts: [UInt32]), color: UIColor) -> SCNNode {
+            let root = SCNNode()
+            root.name = "prepare-overhangs"
+            let groups = [(faces.overhangs, "unsupported", overhangColor(color)),
+                          (faces.contacts, "contact", UIColor(red: 0.73, green: 1, blue: 1, alpha: 1))]
+            for (indices, name, color) in groups where !indices.isEmpty {
+                let element = SCNGeometryElement(data: indices.withUnsafeBytes { Data($0) }, primitiveType: .triangles,
+                    primitiveCount: indices.count / 3, bytesPerIndex: MemoryLayout<UInt32>.size)
+                let geometry = SCNGeometry(sources: source.sources, elements: [element])
+                let material = SCNMaterial()
+                material.diffuse.contents = color
+                material.writesToDepthBuffer = false
+                geometry.materials = [material]
+                geometry.shaderModifiers = [.geometry: "_geometry.position.xyz += _geometry.normal * 0.015;"]
+                let node = SCNNode(geometry: geometry)
+                node.name = name
+                node.renderingOrder = 1
+                root.addChildNode(node)
+            }
+            return root
+        }
 
         func installGestures(on view: SCNView) {
             if panGesture == nil {
