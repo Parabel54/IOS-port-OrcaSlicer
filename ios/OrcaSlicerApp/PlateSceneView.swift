@@ -104,6 +104,15 @@ enum CameraProjection {
     case perspective, orthographic
 }
 
+struct CameraFitRequest: Equatable {
+    enum Target: Equatable { case content, plate, selection }
+
+    let target: Target
+    private let id = UUID()
+
+    init(_ target: Target = .content) { self.target = target }
+}
+
 /// Desktop Camera::auto_type only returns to perspective after an automatic
 /// face view. A manual projection choice cancels that automatic transition.
 struct CameraViewPolicy {
@@ -273,6 +282,9 @@ struct ManualToolpathScrubber: View {
 
 /// Interactive build plate with official-engine mesh geometry + optional G-code paths.
 struct PlateSceneView: UIViewRepresentable {
+    static let cameraControlsBottomInset: CGFloat = 112
+    static let navigationCubeSize: CGFloat = 84
+
     var mesh: MeshGeometry?
     var framingBounds: (min: SIMD3<Float>, max: SIMD3<Float>)? = nil
     var meshRevision: Int = 0
@@ -292,12 +304,15 @@ struct PlateSceneView: UIViewRepresentable {
     var smoothToolhead = true
     var showShell: Bool = false
     var bedSize: SIMD2<Float> = SIMD2(220, 220)
+    var show3DNavigator = true
+    var showAxes = true
+    var showGridlines = true
     /// Optional machine bed texture / cover PNG path (from system profiles)
     var bedTexturePath: String? = nil
     var accent: UIColor = UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1)
     /// Prepare tab: pan on bed plane moves selected object(s) in mm (slic3r XY).
     var touchMode: PlateTouchMode = .orbit
-    var fitRequest = UUID()
+    var fitRequest = CameraFitRequest()
     var cameraView: CameraPreset = .home
     var projection: CameraProjection = .perspective
     var onCameraView: ((CameraPreset) -> Void)? = nil
@@ -500,6 +515,40 @@ struct PlateSceneView: UIViewRepresentable {
                 }
             }
         }
+        var plate = PlateSceneView(framingBounds: (SIMD3(0, 0, 0), SIMD3(20, 40, 60)))
+        let bed = plate.makeBedNode(size: plate.bedSize, accent: plate.accent)
+        guard let axes = bed.childNode(withName: "bed-axes", recursively: false), axes.childNodes.count == 3,
+              let grid = bed.childNode(withName: "bed-gridlines", recursively: false), grid.childNodes.count == 2,
+              !axes.isHidden, !grid.isHidden else { return fail("default plate decoration visibility") }
+        plate.showAxes = false
+        plate.updateBedVisibility(bed)
+        guard axes.isHidden, !grid.isHidden else { return fail("axes visibility does not affect gridlines") }
+        plate.showGridlines = false
+        plate.showAxes = true
+        plate.updateBedVisibility(bed)
+        guard !axes.isHidden, grid.isHidden, !bed.isHidden else { return fail("gridline visibility leaves axes and plate available") }
+
+        coordinator.view = view
+        coordinator.setNavigationCubeVisible(false, on: view)
+        guard coordinator.navigationCube == nil else { return fail("hidden navigator is built eagerly") }
+        coordinator.setNavigationCubeVisible(true, on: view)
+        guard let cube = coordinator.navigationCube, !cube.isHidden else { return fail("navigator is visible") }
+        coordinator.setNavigationCubeVisible(false, on: view)
+        guard cube.isHidden else { return fail("navigator is hidden") }
+        coordinator.setNavigationCubeVisible(true, on: view)
+        guard coordinator.navigationCube === cube, !cube.isHidden else { return fail("navigator reuses its scene") }
+
+        let selected = MeshGeometry(positions: [], indices: [], min: SIMD3(1, 2, 3), max: SIMD3(3, 6, 9))
+        plate.objectMeshes = [selected]
+        plate.selectedObjectIndex = 0
+        let targets: [(CameraFitRequest.Target, SIMD3<Float>)] = [(.content, SIMD3(10, 30, -20)),
+            (.plate, SIMD3(110, 0, -110)), (.selection, SIMD3(2, 6, -4))]
+        for (target, center) in targets {
+            let bounds = plate.fitBounds(for: target)
+            coordinator.frameCamera(view: view, minimum: bounds.min, maximum: bounds.max)
+            let actual = view.defaultCameraController.target
+            guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
+        }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
     }
@@ -523,7 +572,7 @@ struct PlateSceneView: UIViewRepresentable {
         context.coordinator.lastBed = bedSize
         context.coordinator.lastTexture = bedTexturePath ?? ""
         context.coordinator.installGestures(on: view)
-        context.coordinator.installNavigationCube(on: view)
+        context.coordinator.setNavigationCubeVisible(show3DNavigator, on: view)
         return view
     }
 
@@ -550,6 +599,7 @@ struct PlateSceneView: UIViewRepresentable {
               let content = scene.rootNode.childNode(withName: "content", recursively: false)
         else { return }
         context.coordinator.setProjection(projection, view: view)
+        context.coordinator.setNavigationCubeVisible(show3DNavigator, on: view)
 
         // One recognizer owns one-finger gestures. SceneKit's built-in
         // recognizers otherwise compete with object dragging and pinch zoom.
@@ -577,6 +627,7 @@ struct PlateSceneView: UIViewRepresentable {
                 context.coordinator.frameCameraOnBed(view: view, bedSize: bedSize)
             }
         }
+        if let bed = content.childNode(withName: "bed", recursively: false) { updateBedVisibility(bed) }
 
         // Mesh model(s) — per-object nodes for hit-test/select; skip rebuild while dragging.
         // Include full AABB so instance translate always invalidates the SceneKit nodes.
@@ -648,10 +699,8 @@ struct PlateSceneView: UIViewRepresentable {
         }
 
         if context.coordinator.lastFitRequest != fitRequest {
-            if let bounds = framingBounds {
-                context.coordinator.frameCamera(view: view, minimum: bounds.min, maximum: bounds.max, preset: cameraView)
-            } else if let mesh { context.coordinator.frameCamera(view: view, minimum: mesh.min, maximum: mesh.max, preset: cameraView) }
-            else { context.coordinator.frameCamera(view: view, minimum: .zero, maximum: SIMD3(bedSize.x, bedSize.y, 0), preset: cameraView) }
+            let bounds = fitBounds(for: fitRequest.target)
+            context.coordinator.frameCamera(view: view, minimum: bounds.min, maximum: bounds.max, preset: cameraView)
             context.coordinator.lastFitRequest = fitRequest
         }
 
@@ -874,8 +923,11 @@ struct PlateSceneView: UIViewRepresentable {
 
         // Grid over plate (lighter when textured so logo stays readable)
         let hasTex = texturePath != nil && !(texturePath ?? "").isEmpty
-        let grid = makeGridNode(size: size, accent: accent, muted: hasTex)
+        let grid = makeGridNode(size: size, muted: hasTex)
+        grid.name = "bed-gridlines"
         node.addChildNode(grid)
+        node.addChildNode(makeAxesNode(size: size))
+        updateBedVisibility(node)
 
         // Teal rim slightly larger, behind plate surface
         let rim = SCNPlane(width: w + 2.0, height: h + 2.0)
@@ -902,7 +954,50 @@ struct PlateSceneView: UIViewRepresentable {
         return node
     }
 
-    private func makeGridNode(size: SIMD2<Float>, accent: UIColor, muted: Bool = false) -> SCNNode {
+    private func updateBedVisibility(_ bed: SCNNode) {
+        if let grid = bed.childNode(withName: "bed-gridlines", recursively: false), grid.isHidden == showGridlines {
+            grid.isHidden = !showGridlines
+        }
+        if let axes = bed.childNode(withName: "bed-axes", recursively: false), axes.isHidden == showAxes {
+            axes.isHidden = !showAxes
+        }
+    }
+
+    private func makeAxesNode(size: SIMD2<Float>) -> SCNNode {
+        let axes = SCNNode()
+        axes.name = "bed-axes"
+        axes.position = SCNVector3(-size.x / 2, -size.y / 2, 0.04)
+        let length = max(size.x, size.y) * 0.1
+        let directions: [SIMD3<Float>] = [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
+        let colors = [FilamentColor.uiColor("ff3c5b"), FilamentColor.uiColor("64c818"), FilamentColor.uiColor("2f88e9")]
+        for (direction, color) in zip(directions, colors) {
+            let cylinder = SCNCylinder(radius: CGFloat(length / 75), height: CGFloat(length))
+            cylinder.radialSegmentCount = 16
+            let material = SCNMaterial()
+            material.diffuse.contents = color
+            material.lightingModel = .constant
+            cylinder.materials = [material]
+            let axis = SCNNode(geometry: cylinder)
+            axis.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: direction)
+            axis.simdPosition = direction * (length / 2)
+            axes.addChildNode(axis)
+        }
+        return axes
+    }
+
+    private func fitBounds(for target: CameraFitRequest.Target) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
+        if target == .selection, objectMeshes.indices.contains(selectedObjectIndex) {
+            let selected = objectMeshes[selectedObjectIndex]
+            return (selected.min, selected.max)
+        }
+        if target == .content {
+            if let framingBounds { return framingBounds }
+            if let mesh { return (mesh.min, mesh.max) }
+        }
+        return (.zero, SIMD3(bedSize.x, bedSize.y, 0))
+    }
+
+    private func makeGridNode(size: SIMD2<Float>, muted: Bool = false) -> SCNNode {
         let parent = SCNNode()
         let step: Float = 10
         var verts: [SCNVector3] = []
@@ -1025,7 +1120,7 @@ struct PlateSceneView: UIViewRepresentable {
         var lastShowGCode = false
         var lastBed: SIMD2<Float> = SIMD2(0, 0)
         var lastTexture: String = ""
-        var lastFitRequest: UUID?
+        var lastFitRequest: CameraFitRequest?
         var pinchGesture: UIPinchGestureRecognizer?
         private var rotateDegrees: Float = 0
         private var rotationNode: SCNNode?
@@ -1140,7 +1235,14 @@ struct PlateSceneView: UIViewRepresentable {
             return !touched.isDescendant(of: cube)
         }
 
-        func installNavigationCube(on view: SCNView) {
+        func setNavigationCubeVisible(_ visible: Bool, on view: SCNView) {
+            if visible, navigationCube == nil { installNavigationCube(on: view) }
+            guard let cube = navigationCube, cube.isHidden == visible else { return }
+            cube.isHidden = !visible
+            if visible { updateNavigationCube() }
+        }
+
+        private func installNavigationCube(on view: SCNView) {
             let cube = PlateSCNView(frame: .zero)
             cube.scene = SCNScene()
             cube.backgroundColor = .clear
@@ -1181,8 +1283,9 @@ struct PlateSceneView: UIViewRepresentable {
             NSLayoutConstraint.activate([
                 // Match desktop's lower-left navigator and leave iOS/Metal HUDs clear.
                 cube.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-                cube.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -112),
-                cube.widthAnchor.constraint(equalToConstant: 84), cube.heightAnchor.constraint(equalToConstant: 84)
+                cube.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -PlateSceneView.cameraControlsBottomInset),
+                cube.widthAnchor.constraint(equalToConstant: PlateSceneView.navigationCubeSize),
+                cube.heightAnchor.constraint(equalToConstant: PlateSceneView.navigationCubeSize)
             ])
             navigationCube = cube
             updateNavigationCube()
@@ -1199,16 +1302,15 @@ struct PlateSceneView: UIViewRepresentable {
         func selectCamera(_ preset: CameraPreset) {
             guard let view, let parent else { return }
             if let select = parent.onCameraView { select(preset); return }
-            let low = parent.framingBounds?.min ?? parent.mesh?.min ?? SIMD3<Float>(0, 0, 0)
-            let high = parent.framingBounds?.max ?? parent.mesh?.max ?? SIMD3<Float>(parent.bedSize.x, parent.bedSize.y, 0)
-            frameCamera(view: view, minimum: low, maximum: high, preset: preset)
+            let bounds = parent.fitBounds(for: .content)
+            frameCamera(view: view, minimum: bounds.min, maximum: bounds.max, preset: preset)
         }
 
         private func updateNavigationCube() {
-            guard let source = view?.pointOfView, let camera = navigationCube?.pointOfView else { return }
+            guard let source = view?.pointOfView, let cube = navigationCube, !cube.isHidden, let camera = cube.pointOfView else { return }
             camera.simdOrientation = source.simdOrientation
             camera.simdPosition = source.simdOrientation.act(SIMD3<Float>(0, 0, 3))
-            navigationCube?.setNeedsDisplay()
+            cube.setNeedsDisplay()
         }
 
         private func cameraPan(_ gesture: UIPanGestureRecognizer, view: SCNView, mode: PlateTouchMode) {

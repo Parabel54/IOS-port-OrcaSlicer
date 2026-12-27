@@ -35,6 +35,33 @@ int main(int argc, char **argv)
         return condition;
     };
     {
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            drawing(orca_session_create(argv[2]), orca_session_destroy);
+        diagnostic_session = drawing.get();
+        const std::string svg = directory + "/frame.SVG";
+        std::ofstream(svg) << R"(<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">
+            <path fill-rule="evenodd" d="M0 0H20V20H0Z M5 5H15V15H5Z"/>
+            </svg>)";
+        int facets = 0, edges = 0, parts = 0;
+        float volume = 0, box[6]{};
+        if (!require(drawing && orca_session_load_model(drawing.get(), svg.c_str()) == 0, "load SVG") ||
+            !require(orca_session_model_bounds(drawing.get(), box, box+1, box+2, box+3, box+4, box+5) == 0 &&
+                     std::abs(box[2]) < 0.01 && std::abs(box[5] - 10) < 0.01, "SVG on bed at desktop depth") ||
+            !require(orca_session_mesh_stats(drawing.get(), 0, &facets, &edges, &parts, &volume) == 0 &&
+                     edges == 0 && std::abs(volume - 3000) < 2, "SVG cutout must stay open through the solid")) return 4;
+        std::ofstream(svg) << "<svg/>";
+        if (!require(orca_session_load_model(drawing.get(), svg.c_str()) != 0 &&
+                     orca_session_object_count(drawing.get()) == 1, "invalid SVG must leave the plate intact") ||
+            !require(orca_session_add_model(drawing.get(), (directory + "/part-names.STP").c_str()) == 0 &&
+                     orca_session_model_part_count(drawing.get(), 1) == 3, "append STEP assembly as three named parts")) return 4;
+        const char *name = orca_session_model_part_name(drawing.get(), 1, 0);
+        if (!require(name && std::string(name) == u8"pièce", "preserve STEP part names") ||
+            !require(orca_session_load_model(drawing.get(), (directory + "/textured.glb").c_str()) == 0 &&
+                     orca_session_object_count(drawing.get()) == 1, "load binary glTF geometry")) return 4;
+        std::printf("PASS: SVG solid with hole, STEP parts and GLB geometry\n");
+        diagnostic_session = session.get();
+    }
+    {
         const double automatic = std::numeric_limits<double>::quiet_NaN();
         orca_gradient_anchor_t points[]{{0, 0.1, automatic, 0}, {1, 0.9, 0, automatic}};
         const char *encoded = orca_gradient_curve_encode(points, 2);
@@ -913,6 +940,76 @@ int main(int argc, char **argv)
     }
     if (!require(has_metrics, "preview includes desktop speed, flow and layer time") || !require(has_height, "preview includes processed bead height") || !require(max_z > 19.f, "preview reaches the top of the cube"))
         return 11;
+    {
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            text(orca_session_create(argv[2]), orca_session_destroy);
+        if (!text) return 3;
+        diagnostic_session = text.get();
+        constexpr float font_height = 12.f, thickness = 1.8f;
+        if (!require(orca_session_set_option(text.get(), "printable_area", "10x20,250x20,250x240,10x240") == 0 &&
+                     orca_session_load_gcode(text.get(), output.c_str()) == 0 &&
+                     orca_session_last_slice_stats(text.get(), nullptr, nullptr, nullptr) == 0,
+                     "text fixture starts with a shifted bed and an open preview")) return 11;
+        if (!require(orca_session_add_text(text.get(), " \t\n ", font_height, thickness) < 0 &&
+                     orca_session_add_text(text.get(), "O", std::numeric_limits<float>::infinity(), thickness) < 0 &&
+                     orca_session_add_text(text.get(), "O", font_height, 0) < 0 &&
+                     orca_session_add_text(text.get(), "\xFF", font_height, thickness) < 0 &&
+                     orca_session_add_text(text.get(), u8"O\U0001F600", font_height, thickness) < 0 &&
+                     orca_session_object_count(text.get()) == 0 &&
+                     orca_session_last_slice_stats(text.get(), nullptr, nullptr, nullptr) == 0,
+                     "invalid dimensions, blank text and unsupported UTF-8 preserve the preview")) return 11;
+        if (!require(orca_session_add_text(text.get(), "O O", font_height, thickness) == 0 &&
+                     orca_session_object_count(text.get()) == 1 &&
+                     orca_session_last_slice_stats(text.get(), nullptr, nullptr, nullptr) != 0 &&
+                     orca_session_preview_metadata_json(text.get()) == nullptr,
+                     "adding text creates one object and clears stale preview and statistics")) return 11;
+        auto read_text_bounds = [&](std::array<float, 6> &bounds) {
+            float *b = bounds.data();
+            return orca_session_model_bounds(text.get(), b, b+1, b+2, b+3, b+4, b+5) == 0;
+        };
+        std::array<float, 6> spaced{}, current{};
+        if (!require(read_text_bounds(spaced) && std::fabs((spaced[0] + spaced[3]) * 0.5f - 130.f) < 0.002f &&
+                     std::fabs((spaced[1] + spaced[4]) * 0.5f - 130.f) < 0.002f &&
+                     std::fabs(spaced[2]) < 0.002f && std::fabs(spaced[5] - thickness) < 0.002f,
+                     "text is centered on the configured bed at the requested thickness")) return 11;
+        auto has_two_counters = [&]() {
+            int facets = 0, open_edges = 0, parts = 0;
+            float volume = 0;
+            if (orca_session_mesh_stats(text.get(), 0, &facets, &open_edges, &parts, &volume) != 0 ||
+                facets <= 0 || open_edges != 0 || parts != 2 || volume <= 0) return false;
+            float *positions = nullptr;
+            uint32_t *indices = nullptr;
+            size_t vertices = 0, index_count = 0;
+            const int code = orca_session_export_object_mesh(text.get(), 0, &positions, &vertices, &indices, &index_count);
+            orca_free(positions);
+            orca_free(indices);
+            // A closed triangulated O has Euler characteristic zero because of its counter (through-hole).
+            return code == 0 && index_count == size_t(facets) * 3 && vertices * 2 == size_t(facets);
+        };
+        const std::string snapshot = directory + "/embossed-text.3mf";
+        if (!require(has_two_counters(), "each O is a real closed ring with a through-hole") ||
+            !require(orca_session_snapshot(text.get(), snapshot.c_str()) == 0 &&
+                     orca_session_clear_model(text.get()) == 0 &&
+                     orca_session_add_text(text.get(), "OO", font_height, thickness) == 0 && read_text_bounds(current) &&
+                     current[3] - current[0] < spaced[3] - spaced[0] - 0.5f,
+                     "an internal space increases the glyph spacing") ||
+            !require(orca_session_clear_model(text.get()) == 0 &&
+                     orca_session_add_text(text.get(), "O O", font_height * 0.5f, thickness) == 0 && read_text_bounds(current) &&
+                     std::fabs((current[3] - current[0]) * 2 - (spaced[3] - spaced[0])) < 0.05f,
+                     "font height scales the letter outlines") ||
+            !require(orca_session_add_text(text.get(), u8"\uD55C", font_height, thickness) == 1,
+                     "bundled font accepts supported non-ASCII text") ||
+            !require(orca_session_restore_snapshot(text.get(), snapshot.c_str()) == 0 &&
+                     orca_session_object_count(text.get()) == 1 && has_two_counters(),
+                     "3MF snapshots preserve the text mesh and its counters")) return 11;
+        if (!require(orca_session_set_option(text.get(), "use_relative_e_distances", "1") == 0 &&
+                     orca_session_set_option(text.get(), "layer_change_gcode", "G92 E0") == 0 &&
+                     orca_session_slice_to_gcode(text.get(), (directory + "/embossed-text.gcode").c_str()) == 0 &&
+                     orca_session_last_slice_stats(text.get(), nullptr, nullptr, nullptr) == 0,
+                     "restored text slices through the normal G-code export")) return 11;
+        std::printf("PASS: native extruded 3D text, spacing, counters, font scaling, bed placement, history and slicing\n");
+    }
+    diagnostic_session = session.get();
     {
         orca_preview_segment_t *retained = nullptr;
         size_t retained_count = 0, retained_total = 0;

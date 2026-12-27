@@ -95,6 +95,19 @@ for folder in ("info", "flush", "filament_mixing", "handy_models"):
     elif args.require_engine:
         parser.error(f"Missing required engine resources: {source}")
 
+text_font_source = REPO / "resources" / "fonts"
+text_font_destination = ROOT / "OrcaSlicerApp" / "Resources" / "fonts"
+text_font_files = ("NanumGothic-Regular.ttf", "OFL.txt")
+if all((text_font_source / name).is_file() for name in text_font_files):
+    if text_font_destination.exists():
+        shutil.rmtree(text_font_destination)
+    text_font_destination.mkdir(parents=True)
+    for name in text_font_files:
+        shutil.copy2(text_font_source / name, text_font_destination / name)
+    engine_resource_folders.append("fonts")
+elif args.require_engine:
+    parser.error(f"Missing Nanum Gothic font or OFL license in {text_font_source}")
+
 # Third-party notices travel with the app binary.
 license_destination = ROOT / "OrcaSlicerApp" / "Resources" / "licenses"
 if license_destination.exists():

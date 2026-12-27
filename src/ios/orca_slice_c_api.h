@@ -28,9 +28,9 @@ ORCA_API orca_session_t *orca_session_create(const char *resources_path);
 ORCA_API void orca_session_destroy(orca_session_t *s);
 
 /**
- * Load model (STL/3MF path).
- * Implementation: Slic3r::Model::read_from_file
- * @param append 0 = replace plate; nonzero = add objects onto existing plate
+ * Replace the plate with a model or project, including STEP via read_from_step,
+ * SVG via the native emboss path and supported meshes via read_from_file.
+ * A reader failure leaves the existing plate intact.
  */
 ORCA_API int orca_session_load_model(orca_session_t *s, const char *path);
 
@@ -238,6 +238,9 @@ ORCA_API int orca_session_scale_object_axes(orca_session_t *s, int index, float 
  * x/y/z are cube dimensions; x is diameter, z height; torus x is hole diameter, y tube diameter.
  * Returns the appended object index, or a negative error. */
 ORCA_API int orca_session_add_primitive(orca_session_t *s, int kind, float x, float y, float z);
+/** Extrude UTF-8 text in the bundled font, centered on the bed. Font height and Z thickness
+ *  use the desktop emboss units (mm). Returns the new object index or a negative error. */
+ORCA_API int orca_session_add_text(orca_session_t *s, const char *utf8, float font_height, float thickness);
 /** Preset scope: process=0, filament=1, printer=2. Origin: system=0, local=1, cloud=2. */
 ORCA_API int orca_session_preset_origin(orca_session_t *s, int scope, const char *name);
 

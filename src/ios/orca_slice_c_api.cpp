@@ -31,15 +31,18 @@
 #include <utility>
 
 #include "libslic3r/Config.hpp"
+#include "libslic3r/Emboss.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/NSVGUtils.hpp"
 #include "libslic3r/ObjectID.hpp"
 #include "libslic3r/I18N.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Slicing.hpp"
+#include "libslic3r/TextConfiguration.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -74,6 +77,7 @@
 #include <algorithm>
 #include <limits>
 #include <boost/filesystem.hpp>
+#include <boost/nowide/convert.hpp>
 
 using namespace Slic3r;
 namespace fs = boost::filesystem;
@@ -431,6 +435,65 @@ void orca_session_destroy(orca_session_t *s)
     delete s;
 }
 
+static void bed_center_xy(orca_session_t *s, double &bed_cx, double &bed_cy);
+
+// Use the desktop SVG gizmo's filled and stroked outlines. Each path may
+// contain holes, and overlapping paths must form one watertight extrusion.
+static void import_svg_solid(orca_session_t *s, Model &incoming, const char *path)
+{
+    EmbossShape shape;
+    shape.projection.depth = 10.;
+    shape.projection.use_surface = false;
+    EmbossShape::SvgFile svg;
+    svg.path = path;
+    const NSVGimage *image = init_image(svg);
+    if (!image || !image->shapes)
+        throw std::runtime_error(_u8L("The SVG contains no vector paths"));
+
+    // NanoSVG returns mm. Reject invalid values before converting to scaled
+    // integer coordinates, including subsequent centering and stroke offsets.
+    const double limit = std::numeric_limits<coord_t>::max() * SCALING_FACTOR / 4.;
+    for (const NSVGshape *item = image->shapes; item; item = item->next) {
+        if (!(item->flags & NSVG_FLAGS_VISIBLE)) continue;
+        if (!std::isfinite(item->strokeWidth) || std::abs(item->strokeWidth) > limit)
+            throw std::runtime_error(_u8L("Invalid SVG stroke width"));
+        for (const NSVGpath *curve = item->paths; curve; curve = curve->next) {
+            for (int i = 0; i < curve->npts; ++i)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const float value = curve->pts[2 * i + axis];
+                    if (!std::isfinite(value) || std::abs(value) > limit)
+                        throw std::runtime_error(_u8L("SVG coordinates exceed the printable range"));
+                }
+        }
+    }
+
+    // GLGizmoSVG uses squared tolerance in scaled units.
+    const double tolerance = 0.1 / SCALING_FACTOR;
+    shape.shapes_with_ids = create_shape_with_ids(*image, NSVGLineParams(tolerance * tolerance));
+    if (shape.shapes_with_ids.empty())
+        throw std::runtime_error(_u8L("The SVG has no visible fills or strokes"));
+    const auto paths = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
+    if (paths.empty())
+        throw std::runtime_error(_u8L("The SVG has no printable outlines"));
+    const Emboss::ProjectScale projection(std::make_unique<Emboss::ProjectZ>(shape.projection.depth / shape.scale), shape.scale);
+    TriangleMesh mesh(Emboss::polygons2model(paths, projection));
+    const float volume = mesh.volume();
+    if (mesh.empty() || !std::isfinite(volume) || volume == 0 || mesh.stats().open_edges != 0)
+        throw std::runtime_error(_u8L("The SVG could not be made into a closed solid"));
+    if (volume < 0) mesh.flip_triangles();
+
+    const std::string name = fs::path(path).filename().string();
+    ModelObject *object = incoming.add_object(name.c_str(), path, std::move(mesh));
+    shape.svg_file = std::move(svg);
+    object->volumes.front()->emboss_shape = std::move(shape);
+    auto *instance = object->add_instance();
+    const BoundingBoxf3 bounds = object->instance_bounding_box(0);
+    double cx, cy;
+    bed_center_xy(s, cx, cy);
+    instance->set_offset(Vec3d(cx - bounds.center().x(), cy - bounds.center().y(), -bounds.min.z()));
+    object->invalidate_bounding_box();
+}
+
 static int load_model_impl(orca_session_t *s, const char *path, bool append, bool include_settings = true, bool restore_placement = false)
 {
     if (!s || !path)
@@ -459,7 +522,14 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
                 close_zip_reader(&archive);
             }
         }
-        if (slic3r_archive) {
+        if (extension == ".step" || extension == ".stp") {
+            // Match desktop AppConfig defaults. Keep one solid part per CAD
+            // component, including its name, rather than flattening to STL.
+            incoming = Model::read_from_step(path, LoadStrategy::AddDefaultInstances,
+                                             nullptr, nullptr, nullptr, 0.003, 0.5, false);
+        } else if (extension == ".svg") {
+            import_svg_solid(s, incoming, path);
+        } else if (slic3r_archive) {
             const bool loaded = include_settings
                 ? restore_3mf(path, file_config, substitutions, &incoming)
                 : load_3mf(path, file_config, substitutions, &incoming, true);
@@ -3416,7 +3486,7 @@ int orca_session_clone_grid(orca_session_t *s, int index, int nx, int ny, float 
 }
 
 // ---------------------------------------------------------------------------
-// W2: Assembly explode / collapse + emboss-lite text plate (box)
+// Assembly explode / collapse and model creation
 // ---------------------------------------------------------------------------
 
 static void bed_center_xy(orca_session_t *s, double &bed_cx, double &bed_cy)
@@ -3637,6 +3707,91 @@ int orca_session_add_primitive(orca_session_t *s, int kind, float x, float y, fl
         return -2;
     } catch (...) {
         s->set_error("add_primitive: unknown error");
+        return -2;
+    }
+}
+
+int orca_session_add_text(orca_session_t *s, const char *utf8, float font_height, float thickness)
+{
+    if (!s) return -1;
+    s->clear_error();
+    // Use the same font height and extrusion depth limits as the desktop emboss gizmo.
+    if (!std::isfinite(font_height) || font_height < 0.1f || font_height > 1000.f ||
+        !std::isfinite(thickness) || thickness < 0.01f || thickness > 10000.f) {
+        s->set_error(_u8L("Enter a font height from 0.1 to 1000 mm and a thickness from 0.01 to 10000 mm"));
+        return -1;
+    }
+    try {
+        const std::string text = utf8 ? utf8 : "";
+        if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+            s->set_error(_u8L("Enter text to add to the plate"));
+            return -1;
+        }
+        if (boost::nowide::narrow(boost::nowide::widen(text)) != text) {
+            s->set_error(_u8L("The text is not valid UTF-8"));
+            return -1;
+        }
+
+        const fs::path font_path = fs::path(s->resources_path) / "fonts" / "NanumGothic-Regular.ttf";
+        if (s->resources_path.empty() || !fs::is_regular_file(font_path) || fs::file_size(font_path) == 0) {
+            s->set_error(_u8L("The bundled text font is unavailable"));
+            return -2;
+        }
+        Emboss::FontFileWithCache font(Emboss::create_font_file(font_path.string().c_str()));
+        if (!font.has_value()) {
+            s->set_error(_u8L("The bundled text font could not be loaded"));
+            return -2;
+        }
+        bool unsupported_character = false;
+        Emboss::create_range_text(text, *font.font_file, 0, &unsupported_character);
+        if (unsupported_character) {
+            s->set_error(_u8L("The bundled font does not support one or more characters in the text"));
+            return -1;
+        }
+
+        const FontProp properties(font_height);
+        const auto shape = Emboss::text2shapes(font, text.c_str(), properties);
+        if (shape.expolygons.empty()) {
+            s->set_error(_u8L("The text has no printable outlines"));
+            return -1;
+        }
+        const double scale = Emboss::get_text_shape_scale(properties, *font.font_file);
+        const Emboss::ProjectScale projection(std::make_unique<Emboss::ProjectZ>(thickness / scale), scale);
+        TriangleMesh mesh(Emboss::polygons2model(shape.expolygons, projection));
+        const float volume = mesh.volume();
+        if (mesh.empty() || !std::isfinite(volume) || volume == 0 || mesh.stats().open_edges != 0) {
+            s->set_error(_u8L("The text could not be made into a solid mesh"));
+            return -2;
+        }
+        if (volume < 0) mesh.flip_triangles();
+
+        double cx, cy;
+        bed_center_xy(s, cx, cy);
+        std::string name = text;
+        std::replace_if(name.begin(), name.end(), [](char ch) { return ch == '\n' || ch == '\r' || ch == '\t'; }, ' ');
+        const size_t index = s->model.objects.size();
+        ScopeGuard rollback([&]() {
+            if (s->model.objects.size() > index) s->model.delete_object(index);
+        });
+        ModelObject *object = s->model.add_object(name.c_str(), "", std::move(mesh));
+        ModelInstance *instance = object->add_instance();
+        const BoundingBoxf3 bounds = object->instance_bounding_box(0);
+        const Vec3d center = bounds.center();
+        instance->set_offset(Vec3d(cx - center.x(), cy - center.y(), -bounds.min.z()));
+        object->invalidate_bounding_box();
+        rollback.reset();
+
+        s->has_model = true;
+        s->has_explode_baseline = false;
+        s->explode_baseline_offsets.clear();
+        s->explode_factor_current = 0.f;
+        invalidate_object_slice(s);
+        return int(index);
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("add_text: ") + ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error("add_text: unknown error");
         return -2;
     }
 }

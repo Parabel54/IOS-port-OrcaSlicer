@@ -34,6 +34,7 @@
 		D62E77C8C01F55FB919CF57A /* flush in Resources */ = {isa = PBXBuildFile; fileRef = 68C7ACB2D8F2527EBB4ED22B; };
 		A4416E6D82995B6082ED6F0C /* filament_mixing in Resources */ = {isa = PBXBuildFile; fileRef = C2CFDCAFE7B55B48BAFD400F; };
 		F02FB83F01EE57A896BEAA37 /* handy_models in Resources */ = {isa = PBXBuildFile; fileRef = 6CC0C24D26455DA1982FFD77; };
+		71E21C3F8A825AF18DC01EE8 /* fonts in Resources */ = {isa = PBXBuildFile; fileRef = 795CEEDCB57F5555975C6DA5; };
 		49552B07D4E95ABC906D836D /* licenses in Resources */ = {isa = PBXBuildFile; fileRef = 2DF800010BC6557EB8CE905A; };
 1627F11B422F5C3DA578B8CA = {isa = PBXBuildFile; fileRef = 0B93148EC7DD51248EEE31BE; };
 /* End PBXBuildFile section */
@@ -70,6 +71,7 @@
 		68C7ACB2D8F2527EBB4ED22B /* flush */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/flush; sourceTree = "<group>"; };
 		C2CFDCAFE7B55B48BAFD400F /* filament_mixing */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/filament_mixing; sourceTree = "<group>"; };
 		6CC0C24D26455DA1982FFD77 /* handy_models */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/handy_models; sourceTree = "<group>"; };
+		795CEEDCB57F5555975C6DA5 /* fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/fonts; sourceTree = "<group>"; };
 		2DF800010BC6557EB8CE905A /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/licenses; sourceTree = "<group>"; };
 0B93148EC7DD51248EEE31BE /* WorkspaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tests/WorkspaceUITests.swift; sourceTree = "<group>"; };
 448C872151DA52B0A65287EC /* OrcaSlicerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = OrcaSlicerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -93,6 +95,7 @@
 				A10000000000000000000008 /* PlateSceneView.swift */,
 				A1000000000000000000000C /* ProcessOptions.swift */,
 				2DF800010BC6557EB8CE905A /* licenses */,
+				795CEEDCB57F5555975C6DA5 /* fonts */,
 				6CC0C24D26455DA1982FFD77 /* handy_models */,
 				C2CFDCAFE7B55B48BAFD400F /* filament_mixing */,
 				68C7ACB2D8F2527EBB4ED22B /* flush */,
@@ -202,6 +205,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				E139BDA632985B149A95D282 /* OrcaSlicerLogo.png in Resources */,
 				E5AEA0B284CF5918B322CF85 /* Assets.xcassets in Resources */,
 				49552B07D4E95ABC906D836D /* licenses in Resources */,
+				71E21C3F8A825AF18DC01EE8 /* fonts in Resources */,
 				F02FB83F01EE57A896BEAA37 /* handy_models in Resources */,
 				A4416E6D82995B6082ED6F0C /* filament_mixing in Resources */,
 				D62E77C8C01F55FB919CF57A /* flush in Resources */,

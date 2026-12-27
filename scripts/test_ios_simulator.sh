@@ -13,6 +13,8 @@ SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 TEST_DIR="$ROOT/build_logs/simulator-smoke"
 mkdir -p "$TEST_DIR"
 python3 "$ROOT/scripts/make_ios_3mf_fixture.py" "$TEST_DIR/orca-project.3mf" --padding-mib 100
+cp "$ROOT/tests/data/utf8_part_names.step" "$TEST_DIR/part-names.STP"
+cp "$ROOT/tests/data/texture_import/two_color_png.glb" "$TEST_DIR/textured.glb"
 # Use a runtime from the selected Xcode SDK family. Hosted runners can also
 # contain several runtime families; keep the build and test toolchains aligned.
 SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"

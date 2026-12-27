@@ -285,6 +285,7 @@ final class OrcaEngine: ObservableObject {
             ("clear", { self.clearPlate() }),
             ("clear with undo", { _ = await self.clearPlateWithUndo() }),
             ("primitive", { _ = self.addPrimitive(kind: 0, x: 10, y: 10, z: 10) }),
+            ("text", { _ = await self.addText("Orca", fontHeight: 10, thickness: 2) }),
             ("grid", { _ = self.cloneGrid(nx: 2, ny: 2) }),
             ("config", { _ = self.applyConfigOption(key: "layer_height", value: "0.6") }),
             ("option", { self.setOption("layer_height", value: "0.6") }),
@@ -2979,6 +2980,20 @@ final class OrcaEngine: ObservableObject {
         redo()
         guard hasModel, objectInstanceCounts == [1] else { return "FAIL: first primitive Redo" }
         undo()
+        let textUndoDepth = undoDepth
+        let textRedoDepth = redoDepth
+        guard !(await addText("   ", fontHeight: 10, thickness: 2)),
+              !hasModel, undoDepth == textUndoDepth, redoDepth == textRedoDepth else {
+            return "FAIL: invalid text changed empty-plate history"
+        }
+        guard await addText("O O", fontHeight: 10, thickness: 2), objectCount == 1, !canRedo else {
+            return "FAIL: add text on an empty plate"
+        }
+        undo()
+        guard !hasModel, canRedo, getOption("layer_height") == "0.31" else { return "FAIL: Undo first text" }
+        redo()
+        guard hasModel, objectNames == ["O O"] else { return "FAIL: Redo first text" }
+        undo()
         undo()
         guard hasModel, objectInstanceCounts == [originalCopies], getOption("layer_height") == originalHeight else {
             return "FAIL: history did not return to the imported model"
@@ -3048,7 +3063,7 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: failed restore changed the model/settings/history"
         }
         undoStack.removeAll(); refreshUndoFlags()
-        return "PASS: native copies, empty-plate config/first primitive Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        return "PASS: native copies, empty-plate config/first primitive and text Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif
@@ -3771,7 +3786,7 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    // MARK: - wx-parity W2: assembly explode + text plate (box)
+    // MARK: - Assembly explode and 3D text
 
     /// Explode objects radially from bed center. factor 0 = collapse to saved layout.
     @discardableResult
@@ -3803,38 +3818,52 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    /// Emboss-lite: add a flat box volume named as a text plate (optional dimensions).
+    @MainActor
     @discardableResult
-    func addTextPlate(
-        name: String = "Text plate",
-        sizeX: Float = 40,
-        sizeY: Float = 10,
-        sizeZ: Float = 2
-    ) -> Bool {
+    func addText(_ text: String, fontHeight: Float, thickness: Float) async -> Bool {
         guard requireIdleSession() else { return false }
-        #if ORCA_LINKED
-        guard let s = session else { return false }
-        pushUndoSnapshot(label: "add-text-plate")
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmed.isEmpty ? "Text plate" : trimmed
-        let rc = label.withCString {
-            orca_session_add_box(s, $0, sizeX, sizeY, sizeZ)
-        }
-        if rc < 0 {
-            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "add_box failed"
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !text.utf8.contains(0) else {
+            lastMessage = String(localized: "Enter text to add to the plate")
             return false
         }
-        selectedObjectIndex = Int(rc)
+        guard fontHeight.isFinite, fontHeight > 0, thickness.isFinite, thickness > 0 else {
+            lastMessage = String(localized: "Enter a positive font height and thickness")
+            return false
+        }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        guard let snapshot = writeSnapshotFile(session: session, prefix: "text") else {
+            lastMessage = String(localized: "Could not save the plate for Undo")
+            return false
+        }
+        sessionBusyMessage = String(localized: "Creating 3D text…")
+        sessionBusy = true
+        let bits = UInt(bitPattern: session)
+        let (index, error) = await Task.detached(priority: .userInitiated) {
+            let s = OpaquePointer(bitPattern: bits)!
+            let index = text.withCString { orca_session_add_text(s, $0, fontHeight, thickness) }
+            let error = index < 0 ? orca_session_last_error(s).map { String(cString: $0) } : nil
+            return (index, error)
+        }.value
+        sessionBusy = false
+        guard index >= 0 else {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = error ?? String(localized: "Could not add the text")
+            return false
+        }
+        recordUndoSnapshot(snapshot, label: String(localized: "Add text"))
+        invalidateSlice()
+        hasModel = true
+        selectedObjectIndex = Int(index)
         explodeFactor = 0
         refreshObjectList()
         refreshMesh()
         refreshBounds()
         refreshModelInfo()
-        hasModel = objectCount > 0
-        lastMessage = "Added text plate \"\(label)\" \(String(format: "%.0f×%.0f×%.0f", sizeX, sizeY, sizeZ)) mm"
+        lastMessage = String(localized: "Added 3D text")
         return true
         #else
-        lastMessage = "Engine not linked"
+        lastMessage = String(localized: "Engine not linked")
         return false
         #endif
     }

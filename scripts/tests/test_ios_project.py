@@ -29,6 +29,25 @@ class DocumentAssociationTests(unittest.TestCase):
             self.assertEqual(item['LSHandlerRank'], 'Alternate')
         self.assertNotIn('NSAllowsArbitraryLoadsInLocalNetwork', info['NSAppTransportSecurity'])
 
+    def test_imported_models_are_alternate_handlers_for_readable_types(self):
+        import re
+        app = SOURCE.parent / "OrcaSlicerApp"
+        info = plistlib.loads((app / "Info.plist").read_bytes())
+        model_types = (app / "DocumentImport.swift").read_text().split("static let modelExtensions:", 1)[1].split("]", 1)[0]
+        models = set(re.findall(r'"([a-z0-9]+)"', model_types))
+        expected = {"stl", "obj", "3mf", "amf", "step", "stp", "svg", "drc",
+                    "glb", "gltf", "fbx", "usd", "usda", "usdc", "usdz", "abc", "ply"}
+        self.assertEqual(models, expected)
+        handlers = {uti: item for item in info["CFBundleDocumentTypes"] for uti in item["LSItemContentTypes"]}
+        declared = {ext: item["UTTypeIdentifier"] for item in info["UTImportedTypeDeclarations"]
+                    for ext in item["UTTypeTagSpecification"]["public.filename-extension"]}
+        for ext in models - {"stl", "obj", "3mf", "amf"}:
+            uti = "public.svg-image" if ext == "svg" else declared[ext]
+            self.assertEqual(handlers[uti]["CFBundleTypeRole"], "Viewer")
+            self.assertEqual(handlers[uti]["LSHandlerRank"], "Alternate")
+        self.assertNotIn("public.data", handlers)
+        self.assertNotIn("public.image", handlers)
+
     def test_gcode_is_a_viewer_document(self):
         info = plistlib.loads((SOURCE.parent / 'OrcaSlicerApp/Info.plist').read_bytes())
         declaration = next(item for item in info['UTImportedTypeDeclarations'] if item['UTTypeIdentifier'] == 'com.orcaslicer.ios.gcode')
@@ -54,6 +73,10 @@ class ProjectGenerationTests(unittest.TestCase):
             resource = self.root / 'resources' / folder
             resource.mkdir()
             (resource / 'table.json').write_text('{}')
+        fonts = self.root / 'resources/fonts'
+        fonts.mkdir()
+        (fonts / 'NanumGothic-Regular.ttf').write_bytes(b'fixture font')
+        (fonts / 'OFL.txt').write_text('fixture font license')
 
     def generate(self, sdk, arch="arm64"):
         return subprocess.run([sys.executable, str(self.root / 'ios/generate_xcodeproj.py'),
@@ -157,6 +180,25 @@ class ProjectGenerationTests(unittest.TestCase):
         (vendor / 'printer.json').write_text('{"version":"2"}')
         self.assertEqual(self.generate('iphoneos').returncode, 0)
         self.assertNotEqual(first, project.read_text())
+
+    def test_bundles_only_the_text_font_and_its_license(self):
+        self.engine('iphoneos')
+        source = self.root / 'resources/fonts'
+        (source / 'NanumGothic-Bold.ttf').write_bytes(b'unused font')
+        staged = self.root / 'ios/OrcaSlicerApp/Resources/fonts'
+        staged.mkdir(parents=True)
+        (staged / 'stale.ttf').write_bytes(b'stale font')
+        result = self.generate('iphoneos')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({entry.name for entry in staged.iterdir()}, {'NanumGothic-Regular.ttf', 'OFL.txt'})
+        for entry in staged.iterdir():
+            self.assertEqual(entry.read_bytes(), (source / entry.name).read_bytes())
+        project = (self.root / 'ios/OrcaSlicer.xcodeproj/project.pbxproj').read_text()
+        self.assertIn('path = Resources/fonts;', project)
+        (source / 'OFL.txt').unlink()
+        result = self.generate('iphoneos')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing Nanum Gothic font or OFL license', result.stderr)
 
     def test_requires_profiles(self):
         self.engine('iphoneos')

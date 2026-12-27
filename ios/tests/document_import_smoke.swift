@@ -39,6 +39,20 @@ struct DocumentImportSmoke {
         let filament = try DocumentImportStore.isPresetCatalog(settings)
         precondition(filament)
         let inbox = DocumentInbox()
+        for ext in DocumentImportStore.modelExtensions.sorted() {
+            let source = root.appendingPathComponent("model." + ext.uppercased())
+            try bytes.write(to: source)
+            for append in [false, true] {
+                inbox.receive(source, kind: append ? .model(append: true) : .automatic)
+                for _ in 0..<2000 where inbox.receiving > 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+                guard let imported = inbox.takeNext(), case .model(let actual) = imported.kind,
+                      actual == append, imported.url.lastPathComponent == source.lastPathComponent else {
+                    preconditionFailure("Incorrect model routing for \(ext)")
+                }
+                try fm.removeItem(at: imported.url.deletingLastPathComponent())
+            }
+        }
+        print("PASS: direct and append model routing for \(DocumentImportStore.modelExtensions.count) file extensions")
         for ext in ["orca_printer", "orca_filament", "orca_bundle", "zip", "json"] {
             let source = root.appendingPathComponent("presets." + ext)
             try bytes.write(to: source)

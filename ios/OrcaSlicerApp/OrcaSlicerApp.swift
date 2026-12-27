@@ -132,10 +132,14 @@ struct OrcaRootView: View {
 
     @State private var rotationAxis = 2
     @State private var plateTouchMode: PlateTouchMode = .orbit
-    @State private var fitCameraRequest = UUID()
+    @State private var fitCameraRequest = CameraFitRequest()
     @State private var cameraView: CameraPreset = .home
     @AppStorage("orca.usePerspectiveCamera") private var usePerspectiveCamera = true
     @AppStorage("orca.autoPerspective") private var autoPerspective = false
+    @AppStorage("orca.show3DNavigator") private var show3DNavigator = true
+    @AppStorage("orca.showPlateAxes") private var showPlateAxes = true
+    @AppStorage("orca.showPlateGridlines") private var showPlateGridlines = true
+    @AppStorage("orca.showZoomButton") private var showZoomButton = true
     @State private var cameraViewPolicy = CameraViewPolicy()
     @State private var gizmoMode: GizmoMode = .select
     @State private var showPreferences = false
@@ -144,10 +148,10 @@ struct OrcaRootView: View {
     @State private var showLayerHeights = false
     @State private var showObjectSettings = false
     @State private var presetBundleShareURL: URL?
-    @State private var textPlateName = "Text plate"
-    @State private var textPlateX = "40"
-    @State private var textPlateY = "10"
-    @State private var textPlateZ = "2"
+    @State private var embossText = ""
+    @State private var embossFontHeight = "10"
+    @State private var embossThickness = "2"
+    @State private var embossError = ""
     @State private var explodeSpacing = "20"
     @State private var showWizard = !OrcaEngine.wizardCompleted
     @State private var wizardVendors: Set<String> = Set(OrcaEngine.preferredVendors)
@@ -580,7 +584,7 @@ struct OrcaRootView: View {
             ForEach(MainTab.allCases, id: \.self) { tab in
                 Button {
                     mainTab = tab
-                    if engine.previewFromFile { fitCameraRequest = UUID() }
+                    if engine.previewFromFile { fitCameraRequest = .init() }
                     if tab != .preview { showPreviewControls = false }
                     if tab != .prepare { moveMode = false }
                     if tab == .preview && engine.gcodeURL == nil {
@@ -2165,7 +2169,7 @@ struct OrcaRootView: View {
             let models = UIMenu(options: .displayInline, children: [
                 UIAction(title: "Open model…") { _ in requestDocumentPicker(.model(append: false)) },
                 UIAction(title: "Add model…") { _ in requestDocumentPicker(.model(append: true)) },
-                UIAction(title: "Add primitive or handy model…") { _ in showModelLibrary = true }
+                UIAction(title: "Add from model library…") { _ in showModelLibrary = true }
             ])
             var presets: [UIMenuElement] = [
                 UIAction(title: "Import process preset…") { _ in requestDocumentPicker(.settings(preset: 0)) },
@@ -2254,9 +2258,36 @@ struct OrcaRootView: View {
                             documents.errorMessage = "Enter dimensions between 0 and 10000 mm."; return
                         }
                         if engine.addPrimitive(kind: primitiveKind, x: x, y: y, z: z) {
-                            mainTab = .prepare; fitCameraRequest = UUID(); showModelLibrary = false
+                            mainTab = .prepare; fitCameraRequest = .init(); showModelLibrary = false
                         } else { documents.errorMessage = engine.lastMessage }
                     }.accessibilityIdentifier("add-primitive")
+                }
+                Section("3D text") {
+                    TextField("Text", text: $embossText, axis: .vertical)
+                        .lineLimit(2...5)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    numericField("Font height (mm)", text: $embossFontHeight)
+                    numericField("Thickness (mm)", text: $embossThickness)
+                    if !embossError.isEmpty { Text(embossError).font(.caption).foregroundStyle(.red) }
+                    Button("Add text") {
+                        guard let height = Float(embossFontHeight.replacingOccurrences(of: ",", with: ".")),
+                              let thickness = Float(embossThickness.replacingOccurrences(of: ",", with: ".")) else {
+                            embossError = String(localized: "Enter a positive font height and thickness")
+                            return
+                        }
+                        embossError = ""
+                        Task { @MainActor in
+                            if await engine.addText(embossText, fontHeight: height, thickness: thickness) {
+                                mainTab = .prepare
+                                fitCameraRequest = .init()
+                                status = engine.lastMessage
+                                showModelLibrary = false
+                            } else {
+                                embossError = engine.lastMessage
+                            }
+                        }
+                    }.accessibilityIdentifier("add-3d-text")
                 }
                 Section("Handy models") {
                     ForEach(Array(handyModels.enumerated()), id: \.offset) { _, model in
@@ -2271,14 +2302,20 @@ struct OrcaRootView: View {
                                     }
                                 }
                                 engine.arrange()
-                                mainTab = .prepare; fitCameraRequest = UUID(); status = engine.lastMessage
+                                mainTab = .prepare; fitCameraRequest = .init(); status = engine.lastMessage
                             }
                         }
                     }
                 }
             }
+            .disabled(engine.sessionBusy)
+            .interactiveDismissDisabled(engine.sessionBusy)
             .navigationTitle("Add model").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showModelLibrary = false } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { showModelLibrary = false }.disabled(engine.sessionBusy)
+                }
+            }
         })
     }
 
@@ -2584,13 +2621,6 @@ struct OrcaRootView: View {
                         status = engine.lastMessage
                     }
                 }
-                toolChip("Text plate", "textformat") {
-                    let sx = Float(textPlateX) ?? 40
-                    let sy = Float(textPlateY) ?? 10
-                    let sz = Float(textPlateZ) ?? 2
-                    _ = engine.addTextPlate(name: textPlateName, sizeX: sx, sizeY: sy, sizeZ: sz)
-                    status = engine.lastMessage
-                }
                 toolChip("Orient", "arrow.up.and.down.and.arrow.left.and.right") {
                     engine.autoOrient(); status = engine.lastMessage
                 }
@@ -2642,13 +2672,16 @@ struct OrcaRootView: View {
                 smoothToolhead: engine.smoothToolheadMovement,
                 showShell: engine.previewShowShell,
                 bedSize: mainTab == .preview && engine.previewFromFile ? (engine.previewBedSize ?? engine.bedSize) : engine.bedSize,
+                show3DNavigator: show3DNavigator,
+                showAxes: showPlateAxes,
+                showGridlines: showPlateGridlines,
                 bedTexturePath: mainTab == .preview && engine.previewFromFile ? nil : engine.bedTexturePath,
                 accent: UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1),
                 touchMode: activePlateTouchMode,
                 fitRequest: fitCameraRequest,
                 cameraView: cameraView,
                 projection: usePerspectiveCamera ? .perspective : .orthographic,
-                onCameraView: selectCameraView,
+                onCameraView: { selectCameraView($0) },
                 onOrbitBegin: {
                     usePerspectiveCamera = cameraViewPolicy.orbit(automatic: autoPerspective,
                         current: usePerspectiveCamera ? .perspective : .orthographic) == .perspective
@@ -2695,6 +2728,9 @@ struct OrcaRootView: View {
                     }
                 }
             )
+            .overlay(alignment: .bottomLeading) {
+                if mainTab != .device { viewportCameraControls }
+            }
             .overlay(alignment: .bottom) {
                 if mainTab != .device {
                     VStack(spacing: 4) {
@@ -2770,17 +2806,21 @@ struct OrcaRootView: View {
             }
             if !status.isEmpty { Text(status) }
             Text(engine.lastSliceStatsText)
-            Button("Fit model") { fitCameraRequest = UUID() }
+            Button("Fit model") { fitCameraRequest = .init() }
         } label: {
             Image(systemName: "info.circle").frame(width: 44, height: 44)
         }.accessibilityLabel(Text("Model and slice information"))
     }
 
-    private func selectCameraView(_ view: CameraPreset) {
+    private var canFitSelection: Bool {
+        !(mainTab == .preview && engine.previewFromFile) && engine.objectMeshes.indices.contains(engine.selectedObjectIndex)
+    }
+
+    private func selectCameraView(_ view: CameraPreset, fitting target: CameraFitRequest.Target = .content) {
         usePerspectiveCamera = cameraViewPolicy.select(view, automatic: autoPerspective,
             current: usePerspectiveCamera ? .perspective : .orthographic) == .perspective
         cameraView = view
-        fitCameraRequest = UUID()
+        fitCameraRequest = .init(target)
     }
 
     private var projectionSelection: Binding<Bool> {
@@ -2798,18 +2838,62 @@ struct OrcaRootView: View {
     }
 
     private var cameraViewMenu: some View {
-        Menu("View") {
-            Button { selectCameraView(.home) } label: { Label("Home view", systemImage: "house") }
-            ForEach(CameraPreset.allCases.filter { $0 != .home }, id: \.rawValue) { view in
-                Button("\(view.rawValue) view") { selectCameraView(view) }
+        Menu("View") { cameraViewMenuItems }.accessibilityIdentifier("camera-view-menu")
+    }
+
+    private var viewportCameraControls: some View {
+        VStack(spacing: 6) {
+            Menu { cameraViewMenuItems } label: { viewportCameraIcon("eye") }
+                .accessibilityLabel("View controls")
+                .accessibilityIdentifier("viewport-view-menu")
+            if showZoomButton {
+                Button { selectCameraView(.home, fitting: canFitSelection ? .selection : .plate) } label: {
+                    viewportCameraIcon("magnifyingglass")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fit view")
+                .accessibilityIdentifier("camera-fit-view")
             }
-            Divider()
+        }
+        .padding(.leading, show3DNavigator ? PlateSceneView.navigationCubeSize + 12 : 8)
+        .padding(.bottom, PlateSceneView.cameraControlsBottomInset)
+    }
+
+    private func viewportCameraIcon(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(OrcaTheme.text)
+            .frame(width: 44, height: 44)
+            .background(.ultraThinMaterial, in: Circle())
+    }
+
+    @ViewBuilder
+    private var cameraViewMenuItems: some View {
+        Section {
+            Toggle("3D Navigator", isOn: $show3DNavigator)
+            Toggle("Zoom button", isOn: $showZoomButton)
+            Toggle("Axes", isOn: $showPlateAxes)
+            Toggle("Gridlines", isOn: $showPlateGridlines)
+        }
+        Section {
+            Button("Fit plate") { fitCameraRequest = .init(.plate) }
+            Button("Fit model") { fitCameraRequest = .init(.content) }
+            Button("Fit selection") { fitCameraRequest = .init(.selection) }
+                .disabled(!canFitSelection)
+            Menu("Camera angle") {
+                Button { selectCameraView(.home) } label: { Label("Home view", systemImage: "house") }
+                ForEach(CameraPreset.allCases.filter { $0 != .home }, id: \.rawValue) { view in
+                    Button("\(view.rawValue) view") { selectCameraView(view) }
+                }
+            }
+        }
+        Section {
             Picker("Projection", selection: projectionSelection) {
                 Text("Perspective").tag(true)
                 Text("Orthographic").tag(false)
             }
             Toggle("Auto Perspective", isOn: automaticPerspectiveSelection)
-        }.accessibilityIdentifier("camera-view-menu")
+        }
     }
 
     @ViewBuilder
@@ -3944,10 +4028,10 @@ struct OrcaRootView: View {
             case .toolpath:
                 success = await engine.loadGCode(url: document.url)
                 status = engine.lastMessage
-                if success { fitCameraRequest = UUID(); engine.rememberRecent(url: document.url) }
+                if success { fitCameraRequest = .init(); engine.rememberRecent(url: document.url) }
             case .model(let append):
                 success = await engine.loadDocumentModel(url: document.url, append: append)
-                if success { fitCameraRequest = UUID() }
+                if success { fitCameraRequest = .init() }
                 status = engine.lastMessage
                 if success { engine.rememberRecent(url: document.url) }
             case .settings(let preset):

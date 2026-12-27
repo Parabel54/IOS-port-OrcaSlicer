@@ -209,6 +209,154 @@
 				<string>text/x-gcode</string>
 			</dict>
 		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.step</string>
+			<key>UTTypeDescription</key>
+			<string>STEP CAD model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>step</string>
+					<string>stp</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>model/step</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.draco</string>
+			<key>UTTypeDescription</key>
+			<string>Draco mesh</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>drc</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>model/vnd.google.draco</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.glb</string>
+			<key>UTTypeDescription</key>
+			<string>Binary glTF model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>glb</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>model/gltf-binary</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.gltf</string>
+			<key>UTTypeDescription</key>
+			<string>glTF model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>gltf</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>model/gltf+json</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.fbx</string>
+			<key>UTTypeDescription</key>
+			<string>FBX model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fbx</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.alembic</string>
+			<key>UTTypeDescription</key>
+			<string>Alembic model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>abc</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.ply</string>
+			<key>UTTypeDescription</key>
+			<string>Polygon mesh</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ply</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.orcaslicer.ios.usd</string>
+			<key>UTTypeDescription</key>
+			<string>Universal Scene Description model</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>usd</string>
+					<string>usda</string>
+					<string>usdc</string>
+					<string>usdz</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
@@ -289,6 +437,28 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.orcaslicer.ios.gcode</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Import CAD, vector and scene models</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.svg-image</string>
+				<string>com.pixar.universal-scene-description</string>
+				<string>com.pixar.universal-scene-description-mobile</string>
+				<string>com.orcaslicer.ios.step</string>
+				<string>com.orcaslicer.ios.draco</string>
+				<string>com.orcaslicer.ios.glb</string>
+				<string>com.orcaslicer.ios.gltf</string>
+				<string>com.orcaslicer.ios.fbx</string>
+				<string>com.orcaslicer.ios.alembic</string>
+				<string>com.orcaslicer.ios.ply</string>
+				<string>com.orcaslicer.ios.usd</string>
 			</array>
 		</dict>
 	</array>

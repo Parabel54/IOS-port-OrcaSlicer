@@ -25,6 +25,13 @@ struct ImportedDocument: Identifiable {
 
 struct DocumentImportStore {
     let directory: URL
+    // Files may report a dynamic UTI. Keep the final check on the staged file
+    // extension, matching the readers in Model::read_from_file and read_from_step.
+    static let modelExtensions: Set<String> = [
+        "stl", "obj", "3mf", "amf", "step", "stp", "svg", "drc",
+        "glb", "gltf", "fbx", "usd", "usda", "usdc", "usdz", "abc", "ply"
+    ]
+    static let settingsExtensions: Set<String> = ["json", "orca_printer", "orca_filament", "orca_bundle", "zip"]
     static let toolpathExtensions: Set<String> = ["gcode", "gco", "g"]
     static let models = DocumentImportStore(directory: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("OrcaSlicer/Imports", isDirectory: true))
@@ -91,11 +98,13 @@ final class DocumentInbox: ObservableObject {
             }
             do {
                 let extensionName = url.pathExtension.lowercased()
-                guard ["stl", "obj", "3mf", "amf", "json", "orca_printer", "orca_filament", "orca_bundle", "zip"].contains(extensionName) || DocumentImportStore.toolpathExtensions.contains(extensionName) else {
+                let isSettings = DocumentImportStore.settingsExtensions.contains(extensionName)
+                guard DocumentImportStore.modelExtensions.contains(extensionName) || isSettings ||
+                        DocumentImportStore.toolpathExtensions.contains(extensionName) else {
                     errorMessage = String(localized: "Choose a model, G-code, JSON settings file, or Orca preset bundle.")
                     return
                 }
-                if case .settings = kind, !["json", "orca_printer", "orca_filament", "orca_bundle", "zip"].contains(extensionName) {
+                if case .settings = kind, !isSettings {
                     errorMessage = String(localized: "Choose JSON settings or an Orca preset bundle.")
                     return
                 }
@@ -103,8 +112,8 @@ final class DocumentInbox: ObservableObject {
                 switch kind {
                 case .automatic where DocumentImportStore.toolpathExtensions.contains(extensionName): resolved = .toolpath
                 case .model where DocumentImportStore.toolpathExtensions.contains(extensionName): resolved = .toolpath
-                case .automatic: resolved = ["json", "orca_printer", "orca_filament", "orca_bundle", "zip"].contains(extensionName) ? .settings(preset: nil) : .model(append: false)
-                case .model where ["json", "orca_printer", "orca_filament", "orca_bundle", "zip"].contains(extensionName): resolved = .settings(preset: nil)
+                case .automatic: resolved = isSettings ? .settings(preset: nil) : .model(append: false)
+                case .model where isSettings: resolved = .settings(preset: nil)
                 default: resolved = kind
                 }
                 let local = try await Task.detached(priority: .userInitiated) {
