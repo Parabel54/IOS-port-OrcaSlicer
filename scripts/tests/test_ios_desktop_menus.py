@@ -183,8 +183,9 @@ class DesktopMenusTests(unittest.TestCase):
             (app, 'private var compactControls:', ('ShareLink(item: gcode)', 'Export G-code')),
             (app, 'private var objectPickerRow:', (
                 'engine.duplicateSelected()', 'engine.deleteSelected()', 'engine.clearPlateWithUndo()',
-                'objectChip(title: "All"', 'engine.selectedObjectIndex = -1',
-            )),
+                'objectChip(title: "All"',
+            ) + (('engine.allObjectsSelected', 'engine.selectAllObjects()', 'engine.hasObjectSelection')
+                 if read is read_tree else ('engine.selectedObjectIndex = -1',))),
             (app, 'private var plateTabsRow:', ('engine.duplicateCurrentPlate()',)),
             (app, 'private var cameraViewMenuItems:', (
                 '"Fit plate"', 'CameraPreset.allCases', 'selectCameraView(view)', '"Perspective"',
