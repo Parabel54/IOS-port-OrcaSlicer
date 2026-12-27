@@ -23,6 +23,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/SceneBenchmark.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
+  "$ROOT/ios/OrcaSlicerApp/PrinterSetup.swift" \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
   "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/ElegooLinkClient.swift" \
@@ -68,6 +69,11 @@ bash "$ROOT/scripts/test_ios_sliced_archive.sh"
 # Run storage and credential-isolation checks with injected secrets on the Mac host.
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterSetup.swift" \
+  "$ROOT/ios/tests/printer_setup_smoke.swift" -o "$TEST_DIR/printer-setup"
+"$TEST_DIR/printer-setup"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NetworkDiagnostics.swift" \

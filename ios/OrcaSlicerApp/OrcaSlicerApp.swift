@@ -186,9 +186,7 @@ struct OrcaRootView: View {
     @State private var embossError = ""
     @State private var explodeSpacing = "20"
     @State private var showWizard = !OrcaEngine.wizardCompleted
-    @State private var wizardVendors: Set<String> = Set(OrcaEngine.preferredVendors)
-    @State private var wizardLanguage: String = OrcaEngine.appLanguage
-    @State private var wizardRegion: String = OrcaEngine.appRegion
+    @State private var wizardRequestedFromPreferences = false
     @State private var measurement = PlateMeasurement()
     @AppStorage("orca.inspectorInches") private var measurementInches = false
     /// Paint tool: 1 = enforcer / extruder / fuzzy, 2 = blocker (support/seam), 0 = erase
@@ -438,7 +436,10 @@ struct OrcaRootView: View {
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showWizard) {
-            configWizardSheet
+            PrinterSetupWizard(engine: engine, finish: {
+                showWizard = false
+                status = String(localized: "Setup saved")
+            }, cancel: { showWizard = false })
                 .presentationDetents([.large])
                 .interactiveDismissDisabled(!OrcaEngine.wizardCompleted)
                 .preferredColorScheme(.dark)
@@ -448,7 +449,12 @@ struct OrcaRootView: View {
 
     private var auxiliaryPresentations: AnyView {
         AnyView(primaryPresentations
-        .sheet(isPresented: $showPreferences) {
+        .sheet(isPresented: $showPreferences, onDismiss: {
+            if wizardRequestedFromPreferences {
+                showWizard = true
+                wizardRequestedFromPreferences = false
+            }
+        }) {
             preferencesSheet
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(.dark)
@@ -538,10 +544,6 @@ struct OrcaRootView: View {
         .onAppear {
             if !OrcaEngine.wizardCompleted {
                 showWizard = true
-            }
-            // Restore preferred vendors into wizard multi-select when reopening
-            if wizardVendors.isEmpty {
-                wizardVendors = Set(OrcaEngine.preferredVendors)
             }
         }
         .sheet(item: $documentPicker) { request in
@@ -4725,93 +4727,6 @@ struct OrcaRootView: View {
         }
     }
 
-    private var configWizardSheet: AnyView {
-        AnyView(NavigationStack {
-            List {
-                Section("Welcome") {
-                    Text("First-run setup (desktop ConfigWizard lite). Language, region, preferred vendors, and last printer are stored in UserDefaults.")
-                        .font(.footnote)
-                        .foregroundStyle(OrcaTheme.muted)
-                        .listRowBackground(OrcaTheme.panel)
-                }
-                Section("Language") {
-                    Picker("Language", selection: $wizardLanguage) {
-                        Text("English").tag("en")
-                        Text("中文").tag("zh")
-                        Text("Deutsch").tag("de")
-                        Text("Français").tag("fr")
-                        Text("Español").tag("es")
-                        Text("日本語").tag("ja")
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                }
-                Section("Region") {
-                    Picker("Region", selection: $wizardRegion) {
-                        Text("International").tag("International")
-                        Text("North America").tag("North America")
-                        Text("Europe").tag("Europe")
-                        Text("China").tag("China")
-                        Text("Japan").tag("Japan")
-                        Text("Other").tag("Other")
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                }
-                Section("Preferred vendors (multi-select)") {
-                    if engine.vendorList.isEmpty {
-                        Text(engine.presetsLoading ? "Loading profiles…" : "Profiles load after Continue — you can re-open Setup anytime.")
-                            .foregroundStyle(OrcaTheme.muted)
-                            .listRowBackground(OrcaTheme.panel)
-                    } else {
-                        ForEach(engine.vendorList.prefix(60), id: \.self) { v in
-                            Button {
-                                if wizardVendors.contains(v) { wizardVendors.remove(v) }
-                                else { wizardVendors.insert(v) }
-                            } label: {
-                                HStack {
-                                    Text(v).foregroundStyle(OrcaTheme.text)
-                                    Spacer()
-                                    if wizardVendors.contains(v) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(OrcaTheme.accent)
-                                    }
-                                }
-                            }
-                            .listRowBackground(OrcaTheme.panel)
-                        }
-                    }
-                }
-                if !engine.selectedPrinter.isEmpty {
-                    Section("Last printer") {
-                        labeled("Restored", engine.selectedPrinter)
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(OrcaTheme.bg)
-            .navigationTitle("Setup wizard")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Continue") {
-                        OrcaEngine.appLanguage = wizardLanguage
-                        OrcaEngine.appRegion = wizardRegion
-                        OrcaEngine.preferredVendors = Array(wizardVendors).sorted()
-                        OrcaEngine.wizardCompleted = true
-                        showWizard = false
-                        status = "Setup saved · \(wizardVendors.count) vendor(s) preferred"
-                    }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(OrcaTheme.accent)
-                }
-            }
-            .task {
-                if engine.automaticProfileLoading && engine.vendorList.isEmpty && !engine.presetsLoading {
-                    await engine.loadAllSystemPresets()
-                }
-            }
-        })
-    }
-
     private var preferencesSheet: AnyView {
         AnyView(NavigationStack {
             List {
@@ -4835,9 +4750,8 @@ struct OrcaRootView: View {
                 }
                 Section("Setup") {
                     Button("Show setup wizard again") {
-                        OrcaEngine.wizardCompleted = false
+                        wizardRequestedFromPreferences = true
                         showPreferences = false
-                        showWizard = true
                     }
                     .foregroundStyle(OrcaTheme.accent)
                     .listRowBackground(OrcaTheme.panel)
@@ -6235,7 +6149,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {

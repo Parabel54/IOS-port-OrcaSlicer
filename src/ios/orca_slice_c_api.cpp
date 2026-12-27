@@ -174,6 +174,7 @@ struct orca_session {
     std::vector<std::string> process_names;
     std::vector<std::string> filament_names;
     std::vector<std::string> printer_vendors; // parallel to printer_names
+    std::string printer_variants_json;
     std::string cover_path_cache;
     std::string bed_texture_cache;
     std::string selected_printer_cache;
@@ -4514,6 +4515,32 @@ const char *orca_session_printer_vendor(orca_session_t *s, int index)
     if (!s || index < 0 || index >= int(s->printer_vendors.size()))
         return nullptr;
     return s->printer_vendors[size_t(index)].c_str();
+}
+
+const char *orca_session_printer_variants_json(orca_session_t *s)
+{
+    if (!s || !s->preset_bundle || !s->presets_loaded)
+        return nullptr;
+    try {
+        auto rows = nlohmann::json::array();
+        for (const Preset &preset : s->preset_bundle->printers) {
+            if (!preset.is_system || preset.is_default || preset.is_external ||
+                preset.is_project_embedded || preset.is_from_bundle() || !preset.vendor)
+                continue;
+            const auto *model = PresetUtils::system_printer_model(preset);
+            const auto *variant = preset.config.opt<ConfigOptionString>("printer_variant");
+            if (!model || model->technology != ptFFF || !variant || !model->variant(variant->value))
+                continue;
+            rows.push_back({{"vendorID", preset.vendor->id},
+                            {"vendorName", preset.vendor->name.empty() ? preset.vendor->id : preset.vendor->name},
+                            {"modelID", model->id}, {"modelName", model->name.empty() ? model->id : model->name},
+                            {"variant", variant->value}, {"presetName", preset.name}});
+        }
+        s->printer_variants_json = rows.dump();
+        return s->printer_variants_json.c_str();
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 int orca_session_process_count(orca_session_t *s)

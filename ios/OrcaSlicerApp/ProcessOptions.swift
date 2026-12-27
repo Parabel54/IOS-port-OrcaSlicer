@@ -186,58 +186,112 @@ private struct PresetSelectionList: View {
         return scope == 2 ? engine.selectedPrinter : scope == 1 ? engine.selectedFilament : engine.selectedProcess
     }
     private func origin(_ name: String) -> Int { engine.presetOrigins[scope]?[name] ?? 0 }
+
+    private var pinned: [String] {
+        scope == 2 ? PrinterSetupCatalog.pinnedNames(current: selected, saved: engine.savedPrinterName) : []
+    }
+
+    private func matchesSearch(_ name: String) -> Bool {
+        if scope != 2 { return search.isEmpty || name.localizedCaseInsensitiveContains(search) }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || name.localizedStandardContains(query)
+    }
+
     private func matching(_ group: Int) -> [String] {
-        names.filter { origin($0) == group && (search.isEmpty || $0.localizedCaseInsensitiveContains(search)) }
+        let pinnedNames = Set(pinned)
+        return names.filter { name in
+            guard origin(name) == group && !pinnedNames.contains(name) && matchesSearch(name) else { return false }
+            if scope == 2 && group == 0 && source == 1 && engine.showsInstalledPrinterVariants {
+                return engine.printerSetupCatalog.isInstalled(preset: name, variants: engine.installedPrinterVariants)
+            }
+            return true
+        }
     }
 
     var body: some View {
         List {
             Picker("Preset source", selection: $source) {
                 Text("My presets").tag(0)
-                Text("System").tag(1)
+                if scope == 2 && engine.showsInstalledPrinterVariants {
+                    Text("Installed").tag(1)
+                } else {
+                    Text("System").tag(1)
+                }
                 Text("All").tag(2)
             }.pickerStyle(.segmented)
             if scope != 2 {
                 Toggle("Compatible with selected printer", isOn: Binding(
                     get: { engine.compatibleOnly }, set: { engine.setCompatibleOnly($0) }))
             }
+            let visiblePinned = pinned.filter(matchesSearch)
+            if !visiblePinned.isEmpty {
+                Section("Current and saved printers") {
+                    ForEach(visiblePinned, id: \.self) { name in
+                        presetRow(name, enabled: names.contains(name))
+                    }
+                }
+            }
             ForEach([2, 1, 0], id: \.self) { group in
                 if source == 2 || (source == 0 && group > 0) || (source == 1 && group == 0) {
                     let rows = matching(group)
                     if !rows.isEmpty {
                         Section(group == 2 ? "Orca Cloud" : group == 1 ? "User presets" : "System presets") {
-                            ForEach(rows, id: \.self) { name in
-                                Button {
-                                    let ok: Bool
-                                    if let filamentSlot { ok = engine.setFilamentSlot(filamentSlot, name: name) }
-                                    else if scope == 2 { ok = engine.selectPrinter(name) }
-                                    else if scope == 1 { ok = engine.selectFilament(name) }
-                                    else { ok = engine.selectProcess(name) }
-                                    if ok { onChanged(); dismiss() } else { selectionFailed = true }
-                                } label: {
-                                    HStack {
-                                        Text(name)
-                                        Spacer()
-                                        if name == selected { Image(systemName: "checkmark") }
-                                    }
-                                }
-                            }
+                            ForEach(rows, id: \.self) { name in presetRow(name) }
                         }
                     }
                 }
             }
             if source == 0 && !names.contains(where: { origin($0) > 0 }) {
-                Text("No personal presets match this printer. Choose System or turn off compatibility filtering.")
+                if scope == 2 {
+                    Text("No personal printer presets. Browse system printers in All.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No personal presets match this printer. Choose System or turn off compatibility filtering.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if scope == 2 && source == 1 && engine.showsInstalledPrinterVariants && matching(0).isEmpty {
+                Text("Choose printer variants in Setup Wizard or use All to browse the full catalog.")
                     .foregroundStyle(.secondary)
             }
         }
         .searchable(text: $search, prompt: "Search presets")
         .navigationTitle("Select preset")
-        .onAppear { source = names.contains(where: { origin($0) > 0 }) ? 0 : 1 }
+        .onAppear {
+            if scope == 2, !selected.isEmpty {
+                source = origin(selected) > 0 ? 0 : 1
+            } else {
+                source = names.contains(where: { origin($0) > 0 }) ? 0 : 1
+            }
+        }
         .alert("Preset selection failed", isPresented: Binding(get: { selectionFailed }, set: { selectionFailed = $0 })) {
             Button("OK", role: .cancel) {}
         } message: { Text(engine.lastMessage) }
     }
+
+    private func presetRow(_ name: String, enabled: Bool = true) -> some View {
+        Button {
+            if scope == 2 && name == selected {
+                dismiss()
+                return
+            }
+            let ok: Bool
+            if let filamentSlot { ok = engine.setFilamentSlot(filamentSlot, name: name) }
+            else if scope == 2 { ok = engine.selectPrinter(name) }
+            else if scope == 1 { ok = engine.selectFilament(name) }
+            else { ok = engine.selectProcess(name) }
+            if ok { onChanged(); dismiss() } else { selectionFailed = true }
+        } label: {
+            HStack {
+                Text(name)
+                Spacer()
+                if name == selected { Image(systemName: "checkmark") }
+                else if !enabled { Text("Unavailable").foregroundStyle(.secondary) }
+            }
+        }
+        .disabled(!enabled)
+    }
+
     @State private var selectionFailed = false
 }
 

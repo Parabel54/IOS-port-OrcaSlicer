@@ -242,6 +242,8 @@ final class OrcaEngine: ObservableObject {
     @Published var presetsLoading = false
     @Published var presetOrigins: [Int: [String: Int]] = [:]
     @Published var printerNames: [String] = []
+    @Published private(set) var printerSetupCatalog = PrinterSetupCatalog()
+    @Published private(set) var installedPrinterVariants = InstalledPrinterVariants.read()
     @Published var processNames: [String] = []
     @Published var filamentNames: [String] = []
     /// Parallel to printerNames
@@ -347,11 +349,6 @@ final class OrcaEngine: ObservableObject {
         ("process_0.20mm_Standard", "0.20 mm Standard"),
         ("process_0.16mm_Fine", "0.16 mm Fine"),
     ]
-
-    /// Unique vendor labels (sorted) from loaded printers
-    var vendorList: [String] {
-        Array(Set(printerVendors.filter { !$0.isEmpty })).sorted()
-    }
 
     private var session: OpaquePointer?
 
@@ -723,6 +720,10 @@ final class OrcaEngine: ObservableObject {
             presetsLoading = false
             loadBundledProfileIfAvailable()
             return
+        }
+        if let variants = orca_session_printer_variants_json(s),
+           let rows = try? JSONDecoder().decode([PrinterSetupCatalog.Record].self, from: Data(String(cString: variants).utf8)) {
+            printerSetupCatalog = PrinterSetupCatalog(records: rows)
         }
         refreshPresetLists()
         presetsLoaded = orca_session_presets_loaded(s) != 0
@@ -1259,6 +1260,17 @@ final class OrcaEngine: ObservableObject {
         #else
         return false
         #endif
+    }
+
+    var showsInstalledPrinterVariants: Bool {
+        installedPrinterVariants != nil && !printerSetupCatalog.vendors.isEmpty
+    }
+
+    var savedPrinterName: String? { UserDefaults.standard.string(forKey: prefsPrinterKey) }
+
+    func saveInstalledPrinterVariants(_ keys: Set<PrinterVariantKey>?) {
+        InstalledPrinterVariants.write(keys)
+        installedPrinterVariants = keys
     }
 
     private func persistSelection() {

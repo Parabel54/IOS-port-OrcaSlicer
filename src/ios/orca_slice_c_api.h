@@ -608,6 +608,10 @@ ORCA_API int orca_session_load_all_presets(orca_session_t *s);
 /** Number of system printer (machine) presets after load_all_presets. */
 ORCA_API int orca_session_printer_count(orca_session_t *s);
 ORCA_API const char *orca_session_printer_name(orca_session_t *s, int index);
+/** Official FFF printer variants registered by their vendor profiles. Each JSON row
+ * identifies a variant and the system preset that implements it. The returned
+ * string is valid until the next call on this session or session destruction. */
+ORCA_API const char *orca_session_printer_variants_json(orca_session_t *s);
 
 ORCA_API int orca_session_process_count(orca_session_t *s);
 ORCA_API const char *orca_session_process_name(orca_session_t *s, int index);

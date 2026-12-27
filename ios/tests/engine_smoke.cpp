@@ -2599,6 +2599,17 @@ int main(int argc, char **argv)
         !require(orca_session_preset_origin(session.get(), 1, "iOS cloud PLA") == 2, "cloud filament ownership") ||
         !require(orca_session_preset_origin(session.get(), 0, "iOS cloud process") == 2, "cloud process ownership") ||
         !require(orca_session_preset_origin(session.get(), 2, "iOS imported printer") == 1, "local printer ownership")) return 16;
+    const char *native_variants = orca_session_printer_variants_json(session.get());
+    const std::string variants = native_variants ? native_variants : "";
+    if (!require(variants.find(R"("modelID":"Flashforge AD5X")") != std::string::npos &&
+                 variants.find(R"("presetName":"Flashforge AD5X 0.4 nozzle")") != std::string::npos &&
+                 variants.find(R"("presetName":"Flashforge AD5X 0.6 nozzle")") != std::string::npos &&
+                 variants.find("iOS cloud printer") == std::string::npos &&
+                 variants.find("iOS imported printer") == std::string::npos,
+                 "setup exposes registered vendor variants and excludes personal and cloud presets") ||
+        !require(std::string(orca_session_selected_printer(session.get())) == "iOS cloud printer",
+                 "reading wizard variants preserves the selected cloud printer"))
+        return 16;
     const int recovered = orca_session_import_cloud_presets(session.get(),
         (directory + "/cloud-presets-recovery.json").c_str(), "fixture-owner");
     const std::string recovery_diagnostic = orca_session_last_error(session.get());
