@@ -7,6 +7,7 @@
 
 import SwiftUI
 import SceneKit
+import simd
 import ObjectiveC
 import Metal
 import UIKit
@@ -511,6 +512,12 @@ struct ManualToolpathScrubber: View {
 }
 
 /// Interactive build plate with official-engine mesh geometry + optional G-code paths.
+struct PlaneCutPreview: Equatable, Sendable {
+    let point: SIMD3<Float>
+    let normal: SIMD3<Float>
+    let sideLength: Float
+}
+
 struct PlateSceneView: UIViewRepresentable {
     static let cameraControlsBottomInset: CGFloat = 112
     static let navigationCubeSize: CGFloat = 84
@@ -528,6 +535,7 @@ struct PlateSceneView: UIViewRepresentable {
     var collisionVolumeRevision = 0
     private static let collisionVolumeCategory = 1 << 2
     private static let imexToolheadCategory = 1 << 3
+    private static let cutPlaneCategory = 1 << 4
 
     var selectedObjectIndex: Int = -1
     var allowsWholePlateGestures: Bool = true
@@ -579,6 +587,7 @@ struct PlateSceneView: UIViewRepresentable {
     var paintOverlay: MeshGeometry? = nil
     /// Overlay color for current paint kind
     var paintOverlayColor: UIColor = UIColor(red: 0.2, green: 0.85, blue: 0.35, alpha: 0.85)
+    var cutPlane: PlaneCutPreview? = nil
     /// Called when a drag ends: Δx, Δy mm and the object index that was dragged (-1 = all).
     var onDragCommit: ((Float, Float, Int) -> Void)? = nil
     /// Live visual feedback during drag (optional status text).
@@ -801,6 +810,7 @@ struct PlateSceneView: UIViewRepresentable {
         guard prepareModesSmokeTest(fail: fail) else { return false }
         guard prepareLabelsSmokeTest(fail: fail) else { return false }
         guard prepareOutlineSmokeTest() else { return fail("Prepare selection outline") }
+        guard cutPlaneSmokeTest() else { return fail("Prepare cut overlay orientation and hit-test isolation") }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
     }
@@ -1160,6 +1170,13 @@ struct PlateSceneView: UIViewRepresentable {
         }
         if let bed = content.childNode(withName: "bed", recursively: false) { updateBedVisibility(bed) }
 
+        let visibleCutPlane = showGCode ? nil : cutPlane
+        if context.coordinator.lastCutPlane != visibleCutPlane {
+            content.childNode(withName: "cut-plane", recursively: false)?.removeFromParentNode()
+            if let visibleCutPlane { content.addChildNode(Self.makeCutPlane(visibleCutPlane)) }
+            context.coordinator.lastCutPlane = visibleCutPlane
+        }
+
         let collisionRevision = collisionVolumePreview == nil || showGCode ? nil : collisionVolumeRevision
         if context.coordinator.lastCollisionVolumeRevision != collisionRevision {
             content.childNode(withName: "collision-volumes", recursively: false)?.removeFromParentNode()
@@ -1325,6 +1342,54 @@ struct PlateSceneView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private static func makeCutPlane(_ preview: PlaneCutPreview) -> SCNNode {
+        let plane = SCNPlane(width: CGFloat(preview.sideLength), height: CGFloat(preview.sideLength))
+        let fill = SCNMaterial()
+        fill.diffuse.contents = UIColor.systemOrange.withAlphaComponent(0.32)
+        fill.isDoubleSided = true
+        fill.lightingModel = .constant
+        fill.writesToDepthBuffer = false
+        plane.materials = [fill]
+        let node = SCNNode(geometry: plane)
+        node.name = "cut-plane"
+        node.categoryBitMask = cutPlaneCategory
+        node.castsShadow = false
+        node.renderingOrder = 8
+        node.simdPosition = preview.point
+        node.simdOrientation = simd_quatf(from: SIMD3(0, 0, 1), to: simd_normalize(preview.normal))
+
+        let half = preview.sideLength * 0.5
+        let corners = [SCNVector3(-half, -half, 0), SCNVector3(half, -half, 0),
+                       SCNVector3(half, half, 0), SCNVector3(-half, half, 0)]
+        let edges = SCNGeometryElement(indices: [UInt16(0), 1, 1, 2, 2, 3, 3, 0], primitiveType: .line)
+        let outline = SCNGeometry(sources: [SCNGeometrySource(vertices: corners)], elements: [edges])
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor.systemOrange
+        material.lightingModel = .constant
+        material.writesToDepthBuffer = false
+        outline.materials = [material]
+        let border = SCNNode(geometry: outline)
+        border.categoryBitMask = cutPlaneCategory
+        border.castsShadow = false
+        border.renderingOrder = 9
+        node.addChildNode(border)
+        return node
+    }
+
+    private static func cutPlaneSmokeTest() -> Bool {
+        let point = SIMD3<Float>(4, 7, 12)
+        let normal = simd_normalize(SIMD3<Float>(1, -2, 3))
+        let overlay = makeCutPlane(PlaneCutPreview(point: point, normal: normal, sideLength: 20))
+        guard overlay.simdPosition == point,
+              simd_distance(overlay.simdOrientation.act(SIMD3(0, 0, 1)), normal) < 0.001,
+              let plane = overlay.geometry as? SCNPlane, plane.width == 20, plane.height == 20,
+              plane.firstMaterial?.isDoubleSided == true, plane.firstMaterial?.writesToDepthBuffer == false,
+              overlay.categoryBitMask & Coordinator.selectableCategories == 0,
+              let border = overlay.childNodes.first,
+              border.geometry?.elements.first?.primitiveCount == 4 else { return false }
+        return border.categoryBitMask & Coordinator.selectableCategories == 0
+    }
 
     fileprivate final class IMEXToolheadRenderer {
         private struct Head {
@@ -1859,9 +1924,10 @@ struct PlateSceneView: UIViewRepresentable {
         }
         var lastFilamentPaintRevision = -1
         var lastCollisionVolumeRevision: Int?
+        var lastCutPlane: PlaneCutPreview?
         private static let outlineCategory = 1 << 1
         fileprivate static let selectableCategories = ~(outlineCategory | PlateSceneView.collisionVolumeCategory
-            | PlateSceneView.imexToolheadCategory)
+            | PlateSceneView.imexToolheadCategory | PlateSceneView.cutPlaneCategory)
         private weak var selectionOutline: SCNNode?
         var overhangTask: Task<Void, Never>?
         private var lastOverhangSettings: PrepareOverhangSettings?

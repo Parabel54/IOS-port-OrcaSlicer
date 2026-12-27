@@ -5513,7 +5513,7 @@ final class OrcaEngine: ObservableObject {
         case copies(Int)
         case simplify(Int)
         case textureDisplacement(part: Int, png: Data, depth: Float, tileSize: Float, refinement: Float, projection: TextureProjection, invert: Bool)
-        case cut(position: Float, axis: Int, upper: Bool, lower: Bool)
+        case cut(object: Int, point: SIMD3<Float>, normal: SIMD3<Float>, upper: Bool, lower: Bool)
         case boolean(other: Int, operation: Int, removeOther: Bool)
 
         var undoLabel: String {
@@ -5538,10 +5538,22 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
-            case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement: return true
+            case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement, .cut: return true
             default: return false
             }
         }
+    }
+
+    func cutBounds(object: Int) -> (min: SIMD3<Float>, max: SIMD3<Float>)? {
+        #if ORCA_LINKED
+        guard let session, !sessionBusy, !sliceRunning, !presetsLoading, objectNames.indices.contains(object) else { return nil }
+        var low = [Float](repeating: 0, count: 3), high = low
+        guard orca_session_object_instance_bounds(session, Int32(object), 0, &low, &high) == 0 else { return nil }
+        return (SIMD3(low[0], low[1], low[2]), SIMD3(high[0], high[1], high[2]))
+        #else
+        guard objectMeshes.indices.contains(object) else { return nil }
+        return (objectMeshes[object].min, objectMeshes[object].max)
+        #endif
     }
 
     /// The same session gate used by imports excludes slicing, preset imports
@@ -5559,7 +5571,7 @@ final class OrcaEngine: ObservableObject {
         case .delete(let target): index = target; wholePlate = false
         case .arrange, .clearPlate: index = -1; wholePlate = true
         case .repair: index = selectedObjectIndex; wholePlate = allObjectsSelected
-        case .layerHeights(let target, _), .overrideValue(let target, _, _, _), .heightRange(let target, _, _):
+        case .layerHeights(let target, _), .overrideValue(let target, _, _, _), .heightRange(let target, _, _), .cut(let target, _, _, _, _):
             index = target; wholePlate = false
         default: index = selectedObjectIndex; wholePlate = false
         }
@@ -5584,8 +5596,8 @@ final class OrcaEngine: ObservableObject {
                 lastMessage = String(localized: "Choose a PNG, depth from 0.01 to 10 mm, tile size from 0.2 to 200 mm, and refinement from 0.02 to 2 mm or 0 for automatic")
                 return false
             }
-        case .cut(let position, let axis, let upper, let lower):
-            guard position.isFinite, (0...2).contains(axis), upper || lower else { lastMessage = "Choose a valid cut plane and at least one half"; return false }
+        case .cut(_, _, _, let upper, let lower):
+            guard upper || lower else { lastMessage = String(localized: "Keep at least one half"); return false }
         case .boolean(let other, let operation, _):
             guard objectNames.indices.contains(other), other != index, (0...2).contains(operation) else {
                 lastMessage = "Choose two different objects and a valid operation"; return false
@@ -5679,9 +5691,7 @@ final class OrcaEngine: ObservableObject {
                         bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, depth, tileSize,
                         refinement, projection.rawValue, invert ? 1 : 0)
                 }
-            case .cut(let position, let axis, let upper, let lower):
-                var point = SIMD3<Float>(repeating: 0), normal = SIMD3<Float>(repeating: 0)
-                point[axis] = position; normal[axis] = 1
+            case .cut(_, let point, let normal, let upper, let lower):
                 code = orca_session_cut_object_plane(s, Int32(index), point.x, point.y, point.z,
                     normal.x, normal.y, normal.z, upper ? 1 : 0, lower ? 1 : 0)
             case .boolean(let other, let operation, let removeOther):

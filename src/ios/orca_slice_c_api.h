@@ -524,6 +524,11 @@ ORCA_API int orca_session_object_instance_count(orca_session_t *s, int index);
 ORCA_API int orca_session_object_instance_center(
     orca_session_t *s, int object_index, int instance_index, float *out_center_xyz);
 
+/** One copy's transformed solid volume bounds in viewport (Z-up) coordinates.
+ * Each output has room for three floats. Uses cached mesh bounds. */
+ORCA_API int orca_session_object_instance_bounds(
+    orca_session_t *s, int object_index, int instance_index, float *out_min_xyz, float *out_max_xyz);
+
 /**
  * Set the selected object's total instances (desktop Copies, 0..1000).
  * Zero removes the object. Added instances share its mesh, settings and paint,
@@ -1199,8 +1204,9 @@ ORCA_API int orca_session_simplify_mesh(
 
 /**
  * Advanced plane cut: plane point (px,py,pz) + unit normal (nx,ny,nz) in world mm.
+ * The plane is applied in the first instance's frame. Copies share the cut geometry.
  * keep_upper/keep_lower: which half-spaces to keep (normal side = upper).
- * @return new object count, or <0
+ * @return new object count, or <0 with the original model retained.
  */
 ORCA_API int orca_session_cut_object_plane(
     orca_session_t *s, int index,

@@ -2000,6 +2000,46 @@ int main(int argc, char **argv)
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
             edited(orca_session_create(argv[2]), orca_session_destroy);
+        auto *s = edited.get();
+        diagnostic_session = s;
+        const std::string undo = directory + "/angled-cut-undo.3mf";
+        float low[3]{}, high[3]{};
+        if (!require(s && orca_session_add_primitive(s, 0, 20, 20, 20) == 0 &&
+                     orca_session_translate_object(s, 0, 14, 23, 0) == 0 &&
+                     orca_session_set_object_instances(s, 0, 2) == 0 &&
+                     orca_session_object_instance_bounds(s, 0, 0, low, high) == 0 &&
+                     orca_session_paint_fill(s, 0, 0, 1) > 0 && orca_session_snapshot(s, undo.c_str()) == 0,
+                     "painted and translated angled-cut fixture with a linked copy")) return 4;
+        const float x = (low[0] + high[0]) * 0.5f + 5.f, y = (low[1] + high[1]) * 0.5f;
+        const float z = (low[2] + high[2]) * 0.5f;
+        if (!require(orca_session_cut_object_plane(s, 0, x, y, z, 0, 0, 0, 1, 1) < 0 &&
+                     orca_session_cut_object_plane(s, 0, x, y, z, 1, 0, std::numeric_limits<float>::quiet_NaN(), 1, 1) < 0 &&
+                     orca_session_cut_object_plane(s, 0, x + 100, y, z, 1, 0, 1, 1, 0) < 0 &&
+                     orca_session_object_count(s) == 1 && orca_session_object_instance_count(s, 0) == 2,
+                     "invalid planes leave the original and its instances intact") ||
+            !require(orca_session_cut_object_plane(s, 0, x, y, z, 1, 0, 1, 1, 1) == 2,
+                     "angled cut crosses the translated first copy")) return 4;
+        const auto check_piece = [s](int index, float expected) {
+            int open_edges = 0, painted = 0;
+            float volume = 0;
+            return orca_session_mesh_stats(s, index, nullptr, &open_edges, nullptr, &volume) == 0 &&
+                open_edges == 0 && std::abs(volume - expected) < 1.f &&
+                orca_session_object_instance_count(s, index) == 2 &&
+                orca_session_paint_stats(s, index, 0, 1, &painted) == 0 && painted > 0;
+        };
+        // Normal (1,0,1) with an offset of 5 in X leaves an upper triangular
+        // prism with 15 mm legs, and the rest of the cube as the lower half.
+        if (!require(check_piece(0, 2250.f) && check_piece(1, 5750.f),
+                     "angled pieces conserve volume, retain painting and keep both copies") ||
+            !require(orca_session_restore_snapshot(s, undo.c_str()) == 0 && orca_session_object_count(s) == 1 &&
+                     check_piece(0, 8000.f), "undo snapshot restores the intact painted object") ||
+            !require(orca_session_cut_object_plane(s, 0, x, y, z, 1, 0, 1, 0, 1) == 1 && check_piece(0, 5750.f),
+                     "keeping only the lower half follows the supplied normal")) return 4;
+        std::puts("PASS: angled cut, half-space selection, linked instances, paint and undo");
+    }
+    {
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            edited(orca_session_create(argv[2]), orca_session_destroy);
         diagnostic_session = edited.get();
         if (!require(orca_session_add_primitive(edited.get(), 0, 20, 20, 20) == 0, "boolean A") ||
             !require(orca_session_add_primitive(edited.get(), 0, 20, 20, 20) == 1, "boolean B") ||

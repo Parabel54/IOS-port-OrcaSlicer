@@ -4199,27 +4199,48 @@ int orca_session_set_object_instances(orca_session_t *s, int index, int count)
     }
 }
 
-int orca_session_object_instance_center(
-    orca_session_t *s, int object_index, int instance_index, float *out_center_xyz)
+static BoundingBoxf3 solid_instance_bounds(const ModelObject &object, size_t instance_index)
 {
-    if (!s || !s->has_model || !out_center_xyz || object_index < 0 ||
+    BoundingBoxf3 bounds;
+    const Transform3d instance = object.instances[instance_index]->get_matrix();
+    for (const ModelVolume *volume : object.volumes) {
+        if (volume && volume->is_model_part() && !volume->mesh().empty())
+            bounds.merge(volume->mesh().bounding_box().transformed(instance * volume->get_matrix()));
+    }
+    return bounds;
+}
+
+int orca_session_object_instance_bounds(
+    orca_session_t *s, int object_index, int instance_index, float *out_min_xyz, float *out_max_xyz)
+{
+    if (!s || !s->has_model || !out_min_xyz || !out_max_xyz || object_index < 0 ||
         size_t(object_index) >= s->model.objects.size() || instance_index < 0)
         return -1;
     const ModelObject *object = s->model.objects[size_t(object_index)];
     if (!object || size_t(instance_index) >= object->instances.size() || !object->instances[size_t(instance_index)])
         return -1;
-    const Transform3d instance = object->instances[size_t(instance_index)]->get_matrix();
-    BoundingBoxf3 bounds;
-    for (const ModelVolume *volume : object->volumes) {
-        if (volume && volume->is_model_part() && !volume->mesh().empty())
-            bounds.merge(volume->mesh().bounding_box().transformed(instance * volume->get_matrix()));
-    }
+    const BoundingBoxf3 bounds = solid_instance_bounds(*object, size_t(instance_index));
     if (!bounds.defined)
         return -2;
-    const Vec3f center = bounds.center().cast<float>();
-    if (!center.allFinite())
+    const Vec3f min = bounds.min.cast<float>(), max = bounds.max.cast<float>();
+    if (!min.allFinite() || !max.allFinite())
         return -2;
-    std::copy_n(center.data(), 3, out_center_xyz);
+    std::copy_n(min.data(), 3, out_min_xyz);
+    std::copy_n(max.data(), 3, out_max_xyz);
+    return 0;
+}
+
+int orca_session_object_instance_center(
+    orca_session_t *s, int object_index, int instance_index, float *out_center_xyz)
+{
+    if (!out_center_xyz)
+        return -1;
+    float min[3], max[3];
+    const int rc = orca_session_object_instance_bounds(s, object_index, instance_index, min, max);
+    if (rc != 0)
+        return rc;
+    for (size_t i = 0; i < 3; ++i)
+        out_center_xyz[i] = float(0.5 * (double(min[i]) + double(max[i])));
     return 0;
 }
 
@@ -9458,23 +9479,31 @@ int orca_session_cut_object_plane(
 {
     if (!s || !s->has_model || index < 0 || index >= int(s->model.objects.size()))
         return -1;
+    s->clear_error();
     if (!keep_upper && !keep_lower) {
         s->set_error("cut_plane: keep_upper and/or keep_lower required");
         return -2;
     }
     try {
         ModelObject *object = s->model.objects[size_t(index)];
-        if (!object || object->instances.empty()) {
+        if (!object || object->instances.empty() || !object->instances.front()) {
             s->set_error("cut_plane: invalid object");
             return -3;
         }
-        Vec3d n = Vec3d(double(nx), double(ny), double(nz));
+        const Vec3d point(px, py, pz);
+        Vec3d n(nx, ny, nz);
         const double nlen = n.norm();
-        if (nlen < 1e-9) {
-            s->set_error("cut_plane: zero normal");
+        if (!point.allFinite() || !n.allFinite() || nlen < 1e-9) {
+            s->set_error(_u8L("Choose a valid cut plane."));
             return -4;
         }
         n /= nlen;
+        constexpr size_t instance_idx = 0;
+        const BoundingBoxf3 bounds = solid_instance_bounds(*object, instance_idx);
+        if (!bounds.defined || std::abs(n.dot(point - bounds.center())) >= 0.5 * n.cwiseAbs().dot(bounds.size())) {
+            s->set_error(_u8L("The cut plane must pass through the selected object."));
+            return -4;
+        }
         // Build cut matrix: rotation that maps +Z to n, then translate so origin is on plane.
         // Cut expects transform of the cut plane (local XY plane → world cut plane).
         Matrix3d rot_m = Matrix3d::Identity();
@@ -9483,29 +9512,30 @@ int orca_session_cut_object_plane(
         Geometry::rotation_from_two_vectors(Vec3d::UnitZ(), n, axis, phi, &rot_m);
         Transform3d rot = Transform3d::Identity();
         rot.linear() = rot_m;
-        const Vec3d point = Vec3d(double(px), double(py), double(pz));
-        const size_t instance_idx = 0;
         const Vec3d instance_offset = object->instances[instance_idx]->get_offset();
         // Plane point relative to instance offset (same convention as cut_object_z)
         Transform3d cut_matrix = Geometry::translation_transform(point - instance_offset) * rot;
 
-        ModelObjectCutAttributes attrs =
-            (keep_upper ? ModelObjectCutAttribute::KeepUpper : ModelObjectCutAttributes{}) |
-            (keep_lower ? ModelObjectCutAttribute::KeepLower : ModelObjectCutAttributes{});
-        Cut cut(object, int(instance_idx), cut_matrix, attrs);
-        const ModelObjectPtrs new_objects = cut.perform_with_plane();
-        s->sliced_plate.reset();
-        s->model.delete_object(size_t(index));
-        for (ModelObject *mo : new_objects) {
-            if (!mo)
-                continue;
-            ModelObject *added = s->model.add_object(*mo);
-            if (added) {
-                added->sort_volumes(true);
-                added->ensure_on_bed();
-            }
+        Cut cut(object, int(instance_idx), cut_matrix, ModelObjectCutAttribute::KeepUpper |
+            ModelObjectCutAttribute::KeepLower | ModelObjectCutAttribute::KeepPaint);
+        const ModelObjectPtrs &pieces = cut.perform_with_plane();
+        if (pieces.size() != 2 || !pieces[0] || !pieces[1] ||
+            pieces[0]->facets_count() == 0 || pieces[1]->facets_count() == 0) {
+            s->set_error(_u8L("The cut plane did not separate the selected object."));
+            return -4;
         }
-        s->has_model = !s->model.objects.empty();
+        Model staged = s->model;
+        staged.delete_object(size_t(index));
+        // Desktop Cut emits the normal-facing half first, then the opposite half.
+        for (size_t side = 0; side < pieces.size(); ++side) {
+            if (!(side == 0 ? keep_upper : keep_lower))
+                continue;
+            ModelObject *added = staged.add_object(*pieces[side]);
+            added->sort_volumes(true);
+            added->ensure_on_bed();
+        }
+        s->model = std::move(staged);
+        invalidate_object_slice(s);
         return int(s->model.objects.size());
     } catch (const std::exception &ex) {
         s->set_error(std::string("cut_object_plane: ") + ex.what());

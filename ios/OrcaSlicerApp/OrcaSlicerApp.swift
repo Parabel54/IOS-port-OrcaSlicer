@@ -4,6 +4,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import SceneKit
+import simd
 import Network
 #if canImport(UIKit)
 import UIKit
@@ -150,6 +151,7 @@ struct OrcaRootView: View {
         case rotate = "Rotate"
         case scale = "Scale"
         case layOnFace = "Lay on face"
+        case cut = "Cut"
         case measure = "Measure"
         case paintSupport = "Support paint"
         case paintSeam = "Seam paint"
@@ -159,6 +161,7 @@ struct OrcaRootView: View {
     }
 
     @State private var rotationAxis = 2
+    @State private var planeCut: PlaneCutSetup?
     @State private var plateTouchMode: PlateTouchMode = .orbit
     @State private var fitCameraRequest = CameraFitRequest()
     @State private var cameraView: CameraPreset = .home
@@ -391,7 +394,7 @@ struct OrcaRootView: View {
                         plateTabsRow
                         objectPickerRow
                         NavigationLink("Mesh tools") {
-                            MeshToolsPanel(engine: engine) {
+                            MeshToolsPanel(engine: engine, openCut: { chooseGizmo(.cut) }) {
                                 status = engine.lastMessage
                                 showPlateInspector = false
                             }
@@ -451,7 +454,9 @@ struct OrcaRootView: View {
             presentPendingDocumentPicker(); importPendingDocuments(); importCloudPresetsIfReady()
         }) {
             NavigationStack {
-                MeshToolsPanel(engine: engine) { status = engine.lastMessage; showMeshTools = false }
+                MeshToolsPanel(engine: engine, openCut: { chooseGizmo(.cut) }) {
+                    status = engine.lastMessage; showMeshTools = false
+                }
                     .toolbar { ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { showMeshTools = false }.disabled(engine.sessionBusy)
                     } }
@@ -631,6 +636,7 @@ struct OrcaRootView: View {
         .onChange(of: glossyPreview) { engine.previewGlossyToolpaths = $0 }
         .onChange(of: mainTab) { tab in
             if tab != .preview { engine.pauseToolheadPlayback() }
+            if tab != .prepare { closePlaneCut() }
             engine.setCollisionVolumesRequested(showCollisionVolumes && tab == .prepare)
         }
         .onChange(of: showCollisionVolumes) { enabled in
@@ -751,6 +757,19 @@ struct OrcaRootView: View {
     }
 
     private func chooseGizmo(_ mode: GizmoMode) {
+        if mode == .cut {
+            let object = engine.selectedObjectIndex
+            guard let bounds = engine.cutBounds(object: object) else {
+                status = String(localized: "Select an object to cut")
+                return
+            }
+            selectWorkspace(.prepare)
+            planeCut = PlaneCutSetup(object: object, revision: engine.meshRevision, min: bounds.min, max: bounds.max)
+            plateTouchMode = .orbit
+            showMeshTools = false
+        } else {
+            planeCut = nil
+        }
         gizmoMode = mode
         showPlateInspector = false
         moveMode = (mode == .move)
@@ -776,6 +795,26 @@ struct OrcaRootView: View {
         } else {
             engine.clearPaintOverlay()
             status = "Gizmo: \(mode.rawValue)"
+        }
+    }
+
+    private func closePlaneCut() {
+        planeCut = nil
+        if gizmoMode == .cut { gizmoMode = .select }
+    }
+
+    private func applyPlaneCut() {
+        guard let setup = planeCut, let plane = setup.preview else { return }
+        Task { @MainActor in
+            guard gizmoMode == .cut, engine.selectedObjectIndex == setup.object,
+                  engine.meshRevision == setup.revision else { return }
+            if await engine.editMesh(.cut(object: setup.object, point: plane.point, normal: plane.normal,
+                                          upper: setup.keepUpper, lower: setup.keepLower)) {
+                closePlaneCut()
+                status = engine.lastMessage
+            } else {
+                operationError = engine.lastMessage
+            }
         }
     }
 
@@ -4591,6 +4630,7 @@ struct OrcaRootView: View {
                     "hand.draw",
                     selected: moveMode
                 ) {
+                    closePlaneCut()
                     moveMode.toggle()
                     plateTouchMode = moveMode ? .move : .orbit
                     status = moveMode
@@ -4601,7 +4641,7 @@ struct OrcaRootView: View {
                 ForEach(GizmoMode.allCases, id: \.self) { mode in
                     toolChip(mode.rawValue, gizmoIcon(mode), selected: gizmoMode == mode) {
                         chooseGizmo(mode)
-                    }
+                    }.disabled(mode == .cut && !engine.objectNames.indices.contains(engine.selectedObjectIndex))
                 }
                 if gizmoMode == .rotate {
                     toolChip("↺ Z45", "rotate.left") {
@@ -4757,6 +4797,7 @@ struct OrcaRootView: View {
                 paintMode: isPaintGizmo && mainTab == .prepare && engine.hasModel,
                 paintOverlay: isPaintGizmo && mainTab == .prepare ? engine.paintOverlayMesh : nil,
                 paintOverlayColor: paintOverlayUIColor,
+                cutPlane: gizmoMode == .cut && mainTab == .prepare ? planeCut?.preview : nil,
                 onDragCommit: { dx, dy, objIdx in
                     // Use index captured at drag start — never rely on post-tap selection
                     let idx = objIdx >= 0 ? objIdx : nil
@@ -4790,6 +4831,13 @@ struct OrcaRootView: View {
             .overlay(alignment: .bottomLeading) {
                 if mainTab != .device { viewportCameraControls }
             }
+            .overlay(alignment: .topLeading) {
+                if mainTab == .prepare, gizmoMode == .cut, let setup = Binding($planeCut) {
+                    PlaneCutControls(setup: setup, close: closePlaneCut, apply: applyPlaneCut)
+                        .disabled(engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+                        .padding(8)
+                }
+            }
             .overlay(alignment: .bottom) {
                 if mainTab != .device {
                     VStack(spacing: 4) {
@@ -4799,6 +4847,7 @@ struct OrcaRootView: View {
                             ForEach(PlateTouchMode.allCases) { mode in
                                 if mainTab == .prepare || mode == .orbit || mode == .pan {
                                     toolChip(mode.rawValue, mode.icon, selected: activePlateTouchMode == mode) {
+                                        closePlaneCut()
                                         plateTouchMode = mode
                                         gizmoMode = mode == .move ? .move : mode == .rotate ? .rotate : mode == .scale ? .scale : mode == .layOnFace ? .layOnFace : .select
                                         moveMode = mode == .move
@@ -4810,6 +4859,9 @@ struct OrcaRootView: View {
                                 toolChip("Add", "plus") { showModelLibrary = true }.accessibilityIdentifier("model-library-shortcut")
                                 toolChip("Transform", "slider.horizontal.3") { showPlateInspector = true }
                                 copiesMenu
+                                toolChip("Cut", "scissors", selected: gizmoMode == .cut) { chooseGizmo(.cut) }
+                                    .disabled(!engine.objectNames.indices.contains(engine.selectedObjectIndex))
+                                    .accessibilityIdentifier("plane-cut-shortcut")
                                 toolChip("Mesh tools", "cube.transparent") { showMeshTools = true }
                                     .disabled(!engine.hasModel).accessibilityIdentifier("mesh-tools-shortcut")
                                 toolChip("Layer height", "slider.vertical.3") { showLayerHeights = true }
@@ -4844,8 +4896,12 @@ struct OrcaRootView: View {
             }
             .overlay(alignment: .topTrailing) {
                 gizmoStatusBadges.padding(12)
-                    .onChange(of: engine.meshRevision) { _ in measurement.clear() }
-                    .onChange(of: gizmoMode) { _ in measurement.clear() }
+                    .onChange(of: engine.meshRevision) { _ in measurement.clear(); closePlaneCut() }
+                    .onChange(of: engine.selectedObjectIndex) { _ in closePlaneCut() }
+                    .onChange(of: gizmoMode) { mode in
+                        measurement.clear()
+                        if mode != .cut { planeCut = nil }
+                    }
             }
             .overlay {
                 if mainTab == .device {
@@ -5213,6 +5269,7 @@ struct OrcaRootView: View {
         case .rotate: return "rotate.3d"
         case .scale: return "arrow.up.left.and.arrow.down.right"
         case .layOnFace: return "cube.transparent"
+        case .cut: return "scissors"
         case .measure: return "ruler"
         case .paintSupport: return "paintbrush.pointed"
         case .paintSeam: return "line.diagonal"
@@ -7898,14 +7955,102 @@ private struct SelectionMeasurementsPanel: View {
 
 }
 
+private struct PlaneCutSetup {
+    let object: Int
+    let revision: Int
+    let min: SIMD3<Float>
+    let max: SIMD3<Float>
+    var axis = 2
+    var position = ""
+    var azimuth = "0"
+    var elevation = "45"
+    var keepUpper = true
+    var keepLower = true
+
+    private var center: SIMD3<Float> { (min + max) * 0.5 }
+    var defaultPosition: String { axis == 3 ? "0" : String(format: "%.3f", center[axis]) }
+
+    var preview: PlaneCutPreview? {
+        let parse = { (text: String) in Float(text.replacingOccurrences(of: ",", with: ".")) }
+        let normal: SIMD3<Float>
+        var point = center
+        if axis == 3 {
+            guard let a = parse(azimuth), (-180...180).contains(a),
+                  let e = parse(elevation), (-90...90).contains(e),
+                  let offset = parse(position.isEmpty ? "0" : position), offset.isFinite else { return nil }
+            let azimuth = a * .pi / 180, elevation = e * .pi / 180
+            normal = SIMD3(cos(elevation) * cos(azimuth), cos(elevation) * sin(azimuth), sin(elevation))
+            point += offset * normal
+        } else {
+            guard let coord = position.isEmpty ? center[axis] : parse(position), coord.isFinite else { return nil }
+            var axisNormal = SIMD3<Float>.zero
+            axisNormal[axis] = 1
+            normal = axisNormal
+            point[axis] = coord
+        }
+        let size = max - min
+        let halfSpan = simd_dot(SIMD3(abs(normal.x), abs(normal.y), abs(normal.z)), size) * 0.5
+        guard abs(simd_dot(normal, point - center)) < halfSpan else { return nil }
+        return PlaneCutPreview(point: point, normal: normal, sideLength: simd_length(size) * 1.05)
+    }
+}
+
+private struct PlaneCutControls: View {
+    @Binding var setup: PlaneCutSetup
+    let close: () -> Void
+    let apply: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Cut by plane").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark.circle.fill") }
+                    .accessibilityLabel("Close cut controls")
+            }
+            Picker("Plane orientation", selection: $setup.axis) {
+                Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2); Text("Angled").tag(3)
+            }.pickerStyle(.segmented)
+            if setup.axis == 3 {
+                numberField("Azimuth (−180° to 180°)", hint: "0", text: $setup.azimuth, id: "cut-azimuth")
+                numberField("Elevation (−90° to 90°)", hint: "45", text: $setup.elevation, id: "cut-elevation")
+                Text("Angles set the normal direction. Offset moves the plane from the center along the normal.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            numberField(setup.axis == 3 ? "Offset (mm)" : "Position (mm)",
+                        hint: setup.defaultPosition, text: $setup.position, id: "cut-position")
+            Toggle("Keep upper half", isOn: $setup.keepUpper)
+                .accessibilityHint("The half in the direction of the plane normal")
+            Toggle("Keep lower half", isOn: $setup.keepLower)
+                .accessibilityHint("The half on the opposite side of the plane normal")
+            if setup.preview == nil {
+                Text("Enter valid angles and a plane position that crosses the object.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button("Cut selected object", action: apply)
+                .buttonStyle(.borderedProminent)
+                .disabled(setup.preview == nil || (!setup.keepUpper && !setup.keepLower))
+                .accessibilityIdentifier("apply-plane-cut")
+        }
+        .padding(12).frame(maxWidth: 300)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .onChange(of: setup.axis) { _ in setup.position = "" }
+    }
+
+    private func numberField(_ title: LocalizedStringKey, hint: String, text: Binding<String>, id: String) -> some View {
+        LabeledContent(title) {
+            TextField(title, text: text, prompt: Text(verbatim: hint))
+                .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+                .accessibilityIdentifier(id)
+        }
+    }
+}
+
 private struct MeshToolsPanel: View {
     @ObservedObject var engine: OrcaEngine
+    var openCut: () -> Void
     var onComplete: () -> Void
     @State private var targetFaces = "0"
-    @State private var cutAxis = 2
-    @State private var cutPosition = "0"
-    @State private var keepUpper = true
-    @State private var keepLower = true
     @State private var otherObject = -1
     @State private var booleanOperation = 0
     @State private var removeOther = true
@@ -8007,15 +8152,7 @@ private struct MeshToolsPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(!hasSelection)
             Section("Cut") {
-                Picker("Plane axis", selection: $cutAxis) { Text("X").tag(0); Text("Y").tag(1); Text("Z").tag(2) }
-                    .pickerStyle(.segmented)
-                TextField("Plane position (mm)", text: $cutPosition).keyboardType(.numbersAndPunctuation)
-                Toggle("Keep upper half", isOn: $keepUpper)
-                Toggle("Keep lower half", isOn: $keepLower)
-                Button("Cut selected object") {
-                    guard let position = Float(cutPosition), position.isFinite else { failure = "Enter a valid plane position."; return }
-                    run(.cut(position: position, axis: cutAxis, upper: keepUpper, lower: keepLower))
-                }.disabled(!keepUpper && !keepLower)
+                Button("Open cut tool", action: openCut)
             }.disabled(!hasSelection)
             Section("Boolean") {
                 Picker("Second object", selection: Binding(get: { secondObject }, set: { otherObject = $0 })) {
@@ -8040,9 +8177,8 @@ private struct MeshToolsPanel: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
-        .onAppear { setCutMiddle(); refreshParts(); copyCount = String(currentCopies) }
-        .onChange(of: cutAxis) { _ in setCutMiddle() }
-        .onChange(of: engine.selectedObjectIndex) { _ in setCutMiddle(); refreshParts(); copyCount = String(currentCopies) }
+        .onAppear { refreshParts(); copyCount = String(currentCopies) }
+        .onChange(of: engine.selectedObjectIndex) { _ in refreshParts(); copyCount = String(currentCopies) }
         .onChange(of: engine.objectInstanceCounts) { _ in copyCount = String(currentCopies) }
         .onChange(of: engine.sessionBusy) { busy in if !busy { refreshParts() } }
         .fileImporter(isPresented: $chooseTexture, allowedContentTypes: [.png]) { result in
@@ -8120,12 +8256,6 @@ private struct MeshToolsPanel: View {
                 failure = String(localized: "Choose a readable 8-bit PNG height map up to 4096 × 4096 pixels and 80 MiB.")
             }
         }
-    }
-
-    private func setCutMiddle() {
-        guard engine.objectMeshes.indices.contains(engine.selectedObjectIndex) else { return }
-        let mesh = engine.objectMeshes[engine.selectedObjectIndex]
-        cutPosition = String(format: "%.3f", (mesh.min[cutAxis] + mesh.max[cutAxis]) * 0.5)
     }
 
     private func run(_ edit: OrcaEngine.MeshEdit) {
