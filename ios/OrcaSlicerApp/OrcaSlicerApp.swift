@@ -4187,6 +4187,19 @@ private struct MeshToolsPanel: View {
     @State private var selectedPart = 0
     @State private var dropSplitObjects = true
     @State private var copyCount = "1"
+    @State private var textureMap: TextureMap?
+    @State private var chooseTexture = false
+    @State private var importingTexture = false
+    @State private var textureDepth = "0.4"
+    @State private var textureTileSize = "12.5"
+    @State private var textureRefinement = "0.6"
+    @State private var textureProjection = OrcaEngine.TextureProjection.triplanar
+    @State private var invertTexture = false
+
+    private struct TextureMap {
+        let name: String
+        let png: Data
+    }
 
     private var hasSelection: Bool { engine.objectNames.indices.contains(engine.selectedObjectIndex) }
     private var currentCopies: Int {
@@ -4205,6 +4218,14 @@ private struct MeshToolsPanel: View {
                     ForEach(Array(engine.objectNames.enumerated()), id: \.offset) { i, name in Text(name).tag(i) }
                 }
                 if !hasSelection { Text("Select one object for split, simplify, cut and boolean operations.").font(.caption) }
+                if hasSelection {
+                    Picker("Model part", selection: $selectedPart) {
+                        if partNames.isEmpty { Text("No solid model parts selected").tag(0) }
+                        ForEach(Array(partNames.enumerated()), id: \.offset) { index, name in
+                            Text("\(index + 1): \(name)").tag(index)
+                        }
+                    }
+                }
             }
             Section("Copies") {
                 LabeledContent("Current copies", value: currentCopies.formatted())
@@ -4238,6 +4259,7 @@ private struct MeshToolsPanel: View {
                     run(.simplify(target))
                 }
             }.disabled(!hasSelection)
+            textureDisplacementSection
             Section("Split") {
                 Toggle("Drop new objects to bed", isOn: $dropSplitObjects)
                 Button("Split to objects") { run(.split(toObjects: true, part: 0, dropToBed: dropSplitObjects)) }
@@ -4246,12 +4268,6 @@ private struct MeshToolsPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Splitting to objects removes modifier volumes. Undo restores the original object.")
                     .font(.caption).foregroundStyle(.secondary)
-                Picker("Model part", selection: $selectedPart) {
-                    if partNames.isEmpty { Text("No solid model parts selected").tag(0) }
-                    ForEach(Array(partNames.enumerated()), id: \.offset) { index, name in
-                        Text("\(index + 1): \(name)").tag(index)
-                    }
-                }
                 Button("Split to parts") { run(.split(toObjects: false, part: selectedPart, dropToBed: false)) }
                     .disabled(partNames.isEmpty).accessibilityIdentifier("split-to-parts")
                 Text("Separates disconnected pieces inside the same object, preserving their placement.")
@@ -4296,9 +4312,81 @@ private struct MeshToolsPanel: View {
         .onChange(of: engine.selectedObjectIndex) { _ in setCutMiddle(); refreshParts(); copyCount = String(currentCopies) }
         .onChange(of: engine.objectInstanceCounts) { _ in copyCount = String(currentCopies) }
         .onChange(of: engine.sessionBusy) { busy in if !busy { refreshParts() } }
+        .fileImporter(isPresented: $chooseTexture, allowedContentTypes: [.png]) { result in
+            switch result {
+            case .success(let url): importTextureMap(url)
+            case .failure: failure = String(localized: "Could not open a PNG height map")
+            }
+        }
         .alert("Mesh operation failed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(failure ?? "") }
+    }
+
+    private var textureDisplacementSection: some View {
+        Section("Texture displacement") {
+            Button("Choose PNG height map…") { chooseTexture = true }
+                .disabled(importingTexture)
+            if importingTexture { ProgressView("Reading height map…") }
+            if let textureMap { Text(verbatim: textureMap.name).font(.caption) }
+            LabeledContent("Depth (mm)") {
+                TextField("Depth", text: $textureDepth).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+            }
+            LabeledContent("Tile size (mm)") {
+                TextField("Tile size", text: $textureTileSize).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+            }
+            LabeledContent("Refinement (mm, 0 = automatic)") {
+                TextField("Refinement", text: $textureRefinement).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+            }
+            Picker("Projection", selection: $textureProjection) {
+                ForEach(OrcaEngine.TextureProjection.allCases) { projection in
+                    Text(projection.title).tag(projection)
+                }
+            }
+            Toggle("Invert height map", isOn: $invertTexture)
+            Text("Bakes relief into the selected part’s geometry for slicing and export. Its copies share the relief.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Bake texture displacement") {
+                guard let textureMap,
+                      let depth = Float(textureDepth.replacingOccurrences(of: ",", with: ".")),
+                      let tileSize = Float(textureTileSize.replacingOccurrences(of: ",", with: ".")),
+                      let refinement = Float(textureRefinement.replacingOccurrences(of: ",", with: ".")) else {
+                    failure = String(localized: "Enter a valid depth, tile size and refinement")
+                    return
+                }
+                run(.textureDisplacement(part: selectedPart, png: textureMap.png, depth: depth,
+                    tileSize: tileSize, refinement: refinement, projection: textureProjection, invert: invertTexture))
+            }
+            .disabled(textureMap == nil || importingTexture)
+            .accessibilityIdentifier("bake-texture-displacement")
+        }
+        .disabled(!hasSelection || partNames.isEmpty)
+    }
+
+    private func importTextureMap(_ url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        textureMap = nil
+        importingTexture = true
+        Task { @MainActor in
+            defer {
+                if accessing { url.stopAccessingSecurityScopedResource() }
+                importingTexture = false
+            }
+            do {
+                let png = try await Task.detached(priority: .userInitiated) {
+                    let staged = try DocumentImportStore.temporary.copy(url)
+                    defer {
+                        if staged != url { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+                    }
+                    let size = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard let size, size <= 80 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+                    return try Data(contentsOf: staged, options: .mappedIfSafe)
+                }.value
+                textureMap = TextureMap(name: url.lastPathComponent, png: png)
+            } catch {
+                failure = String(localized: "Choose a readable 8-bit PNG height map up to 4096 × 4096 pixels and 80 MiB.")
+            }
+        }
     }
 
     private func setCutMiddle() {

@@ -241,6 +241,12 @@ ORCA_API int orca_session_add_primitive(orca_session_t *s, int kind, float x, fl
 /** Extrude UTF-8 text in the bundled font, centered on the bed. Font height and Z thickness
  *  use the desktop emboss units (mm). Returns the new object index or a negative error. */
 ORCA_API int orca_session_add_text(orca_session_t *s, const char *utf8, float font_height, float thickness);
+/** Bake a PNG height map into one solid part (0-based among solid parts).
+ *  Projection: 0 = triplanar, 1 = cylindrical, 2 = spherical. Depth and tile size use world mm.
+ *  Refinement edge length uses world mm, with 0 choosing the desktop automatic resolution.
+ *  The mesh and its copies share the result. Returns 0 on success or a negative error. */
+ORCA_API int orca_session_bake_texture_displacement(orca_session_t *s, int object, int part,
+    const uint8_t *png, size_t png_size, float depth, float tile_size, float refinement, int projection, int invert);
 /** Preset scope: process=0, filament=1, printer=2. Origin: system=0, local=1, cloud=2. */
 ORCA_API int orca_session_preset_origin(orca_session_t *s, int scope, const char *name);
 

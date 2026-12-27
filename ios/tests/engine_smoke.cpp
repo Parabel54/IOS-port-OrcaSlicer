@@ -1009,6 +1009,76 @@ int main(int argc, char **argv)
                      "restored text slices through the normal G-code export")) return 11;
         std::printf("PASS: native extruded 3D text, spacing, counters, font scaling, bed placement, history and slicing\n");
     }
+    {
+        // An 8 × 8 grayscale PNG with offset bands at four different heights.
+        constexpr uint8_t height_map[] = {
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08,
+            0x08, 0x00, 0x00, 0x00, 0x00, 0xe1, 0x64, 0xe1, 0x57, 0x00, 0x00, 0x00,
+            0x23, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0x30, 0x30,
+            0xd8, 0xb2, 0xe5, 0xff, 0x7f, 0x06, 0x38, 0x03, 0x9d, 0xcf, 0xc0, 0x00,
+            0xa1, 0x0c, 0x0c, 0x10, 0x0c, 0x08, 0xb5, 0x65, 0x0b, 0x9c, 0x01, 0x00,
+            0x3f, 0x44, 0x1e, 0x31, 0xc0, 0x87, 0x6b, 0x9e, 0x00, 0x00, 0x00, 0x00,
+            0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        };
+        std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+            textured(orca_session_create(argv[2]), orca_session_destroy);
+        if (!textured) return 3;
+        diagnostic_session = textured.get();
+        int base_faces = 0, neighbor_faces = 0;
+        float base_volume = 0;
+        const std::string before_texture = directory + "/texture-before.3mf";
+        const std::string baked_texture = directory + "/texture-baked.3mf";
+        if (!require(orca_session_add_primitive(textured.get(), 0, 12, 12, 12) == 0 &&
+                     orca_session_add_primitive(textured.get(), 0, 4, 4, 4) == 1 &&
+                     orca_session_translate_object(textured.get(), 1, 35, 0, 0) == 0 &&
+                     orca_session_set_override(textured.get(), 0, 1, 0, "wall_loops", "3") == 0 &&
+                     orca_session_paint_fill(textured.get(), 0, 0, 1) > 0 &&
+                     orca_session_mesh_stats(textured.get(), 0, &base_faces, nullptr, nullptr, &base_volume) == 0 &&
+                     orca_session_mesh_stats(textured.get(), 1, &neighbor_faces, nullptr, nullptr, nullptr) == 0 &&
+                     orca_session_snapshot(textured.get(), before_texture.c_str()) == 0 &&
+                     orca_session_load_gcode(textured.get(), output.c_str()) == 0,
+                     "texture fixture has a painted part, part override, neighbor and prior preview")) return 11;
+        constexpr float depth = 0.6f, tile_size = 6.f, refinement = 0.6f;
+        if (!require(orca_session_bake_texture_displacement(textured.get(), 0, 0, height_map, 7, depth, tile_size, refinement, 0, 0) < 0 &&
+                     orca_session_bake_texture_displacement(textured.get(), 0, 1, height_map, sizeof(height_map), depth, tile_size, refinement, 0, 0) < 0 &&
+                     orca_session_bake_texture_displacement(textured.get(), 0, 0, height_map, sizeof(height_map), depth, tile_size, -1.f, 0, 0) < 0 &&
+                     orca_session_preview_metadata_json(textured.get()) != nullptr,
+                     "invalid texture requests retain the previous preview")) return 11;
+        if (!require(orca_session_bake_texture_displacement(textured.get(), 0, 0, height_map, sizeof(height_map), depth, tile_size, refinement, 0, 0) == 0 &&
+                     orca_session_preview_metadata_json(textured.get()) == nullptr,
+                     "native texture bake commits geometry and invalidates stale preview")) return 11;
+        int baked_faces = 0, baked_open_edges = 0, unchanged_neighbor = 0, painted = 0;
+        float baked_volume = 0, baked_min_z = 0;
+        char part_walls[64]{};
+        if (!require(orca_session_mesh_stats(textured.get(), 0, &baked_faces, &baked_open_edges, nullptr, &baked_volume) == 0 &&
+                     baked_faces > base_faces && baked_open_edges == 0 && baked_volume > base_volume + 1.f &&
+                     orca_session_model_bounds(textured.get(), nullptr, nullptr, &baked_min_z, nullptr, nullptr, nullptr) == 0 &&
+                     std::fabs(baked_min_z) < 0.002f,
+                     "texture adds closed tessellated relief to the part") ||
+            !require(orca_session_mesh_stats(textured.get(), 1, &unchanged_neighbor, nullptr, nullptr, nullptr) == 0 &&
+                     unchanged_neighbor == neighbor_faces &&
+                     orca_session_paint_stats(textured.get(), 0, 0, 1, &painted) == 0 && painted > 0 &&
+                     orca_session_get_override(textured.get(), 0, 1, 0, "wall_loops", part_walls, sizeof(part_walls)) == 0 &&
+                     std::string(part_walls) == "3",
+                     "texture preserves the neighbor, existing facet paint and part settings")) return 11;
+        int restored_faces = 0;
+        if (!require(orca_session_snapshot(textured.get(), baked_texture.c_str()) == 0 &&
+                     orca_session_restore_snapshot(textured.get(), before_texture.c_str()) == 0 &&
+                     orca_session_mesh_stats(textured.get(), 0, &restored_faces, nullptr, nullptr, nullptr) == 0 &&
+                     restored_faces == base_faces,
+                     "texture Undo snapshot restores the original tessellation") ||
+            !require(orca_session_restore_snapshot(textured.get(), baked_texture.c_str()) == 0 &&
+                     orca_session_mesh_stats(textured.get(), 0, &restored_faces, nullptr, nullptr, nullptr) == 0 &&
+                     restored_faces == baked_faces,
+                     "project retains baked texture triangles") ||
+            !require(orca_session_set_option(textured.get(), "use_relative_e_distances", "1") == 0 &&
+                     orca_session_set_option(textured.get(), "layer_change_gcode", "G92 E0") == 0 &&
+                     orca_session_slice_to_gcode(textured.get(), (directory + "/texture-baked.gcode").c_str()) == 0 &&
+                     orca_session_preview_metadata_json(textured.get()) != nullptr,
+                     "restored texture geometry slices and rebuilds the preview")) return 11;
+        std::printf("PASS: native texture displacement, tessellation, preserved edits, 3MF and slicing\n");
+    }
     diagnostic_session = session.get();
     {
         orca_preview_segment_t *retained = nullptr;

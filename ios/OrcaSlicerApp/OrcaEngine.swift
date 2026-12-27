@@ -2999,6 +2999,19 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: history did not return to the imported model"
         }
         selectedObjectIndex = 0
+        let textureFixture = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAAAAADhZOFXAAAAI0lEQVR4nGNgYDAw2LLl/38GOAOdz8AAoQwMEAwItWULnAEAP0QeMcCHa54AAAAASUVORK5CYII=")!
+        guard let originalIndices = objectMeshes.first?.indices.count,
+              await editMesh(.textureDisplacement(part: 0, png: textureFixture, depth: 0.4, tileSize: 6,
+                refinement: 0.6, projection: .triplanar, invert: false)),
+              let bakedIndices = objectMeshes.first?.indices.count, bakedIndices > originalIndices else {
+            return "FAIL: texture bake did not refresh the tessellated model"
+        }
+        undo()
+        guard objectMeshes.first?.indices.count == originalIndices, canRedo else { return "FAIL: texture bake Undo" }
+        redo()
+        guard objectMeshes.first?.indices.count == bakedIndices else { return "FAIL: texture bake Redo" }
+        undo()
+        selectedObjectIndex = 0
         let oldPartValue = getObjectOption(index: 0, key: "wall_loops", target: .part(0))
         guard heightRanges(object: 0).isEmpty,
               await editMesh(.heightRange(object: 0, index: -1, bounds: .init(low: 1, high: 3))),
@@ -3063,7 +3076,7 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: failed restore changed the model/settings/history"
         }
         undoStack.removeAll(); refreshUndoFlags()
-        return "PASS: native copies, empty-plate config/first primitive and text Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        return "PASS: native copies, empty-plate config/first primitive, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif
@@ -3551,6 +3564,20 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    enum TextureProjection: Int32, CaseIterable, Identifiable, Sendable {
+        case triplanar, cylindrical, spherical
+
+        var id: Int32 { rawValue }
+
+        var title: String {
+            switch self {
+            case .triplanar: return String(localized: "Triplanar")
+            case .cylindrical: return String(localized: "Cylindrical")
+            case .spherical: return String(localized: "Spherical")
+            }
+        }
+    }
+
     enum MeshEdit: Sendable {
         case repair
         case duplicate(Int?)
@@ -3563,6 +3590,7 @@ final class OrcaEngine: ObservableObject {
         case heightRange(object: Int, index: Int, bounds: HeightRange?)
         case copies(Int)
         case simplify(Int)
+        case textureDisplacement(part: Int, png: Data, depth: Float, tileSize: Float, refinement: Float, projection: TextureProjection, invert: Bool)
         case cut(position: Float, axis: Int, upper: Bool, lower: Bool)
         case boolean(other: Int, operation: Int, removeOther: Bool)
 
@@ -3579,6 +3607,7 @@ final class OrcaEngine: ObservableObject {
             case .heightRange: return String(localized: "Edit height range")
             case .copies: return String(localized: "Set number of copies")
             case .simplify: return String(localized: "Simplify mesh")
+            case .textureDisplacement: return String(localized: "Bake texture displacement")
             case .cut: return String(localized: "Cut model")
             case .boolean: return String(localized: "Boolean operation")
             }
@@ -3586,7 +3615,7 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
-            case .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange: return true
+            case .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement: return true
             default: return false
             }
         }
@@ -3620,6 +3649,13 @@ final class OrcaEngine: ObservableObject {
             if objectInstanceCounts.indices.contains(index), objectInstanceCounts[index] == count { return true }
         case .simplify(let target):
             guard target >= 0 && target <= Int(Int32.max) else { lastMessage = "Invalid triangle count"; return false }
+        case .textureDisplacement(let part, let png, let depth, let tileSize, let refinement, _, _):
+            guard part >= 0, part <= Int(Int32.max), !png.isEmpty,
+                  (0.01...10).contains(depth), (0.2...200).contains(tileSize),
+                  refinement == 0 || (0.02...2).contains(refinement) else {
+                lastMessage = String(localized: "Choose a PNG, depth from 0.01 to 10 mm, tile size from 0.2 to 200 mm, and refinement from 0.02 to 2 mm or 0 for automatic")
+                return false
+            }
         case .cut(let position, let axis, let upper, let lower):
             guard position.isFinite, (0...2).contains(axis), upper || lower else { lastMessage = "Choose a valid cut plane and at least one half"; return false }
         case .boolean(let other, let operation, _):
@@ -3647,7 +3683,8 @@ final class OrcaEngine: ObservableObject {
         case .layOnFace(let point):
             guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { lastMessage = "Choose a valid face"; return false }
         }
-        sessionBusyMessage = "Updating model…"
+        if case .textureDisplacement = edit { sessionBusyMessage = String(localized: "Baking texture displacement…") }
+        else { sessionBusyMessage = "Updating model…" }
         sessionBusy = true
         defer { sessionBusy = false }
         let snapshot = undoDir().appendingPathComponent("mesh_\(UUID().uuidString).3mf")
@@ -3703,6 +3740,12 @@ final class OrcaEngine: ObservableObject {
                     }
                 }
             case .simplify(let target): code = orca_session_simplify_mesh(s, Int32(index), Int32(target))
+            case .textureDisplacement(let part, let png, let depth, let tileSize, let refinement, let projection, let invert):
+                code = png.withUnsafeBytes { bytes in
+                    orca_session_bake_texture_displacement(s, Int32(index), Int32(part),
+                        bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, depth, tileSize,
+                        refinement, projection.rawValue, invert ? 1 : 0)
+                }
             case .cut(let position, let axis, let upper, let lower):
                 var point = SIMD3<Float>(repeating: 0), normal = SIMD3<Float>(repeating: 0)
                 point[axis] = position; normal[axis] = 1
@@ -3767,6 +3810,10 @@ final class OrcaEngine: ObservableObject {
         }
         if case .layOnFace = edit { explodeFactor = 0; lastMessage = "Placed selected face on the bed" }
         if case .copies = edit { lastMessage = String(localized: "Updated object copies") }
+        if case .textureDisplacement = edit {
+            clearPaintOverlay()
+            lastMessage = String(localized: "Baked texture displacement")
+        }
         return true
         #else
         lastMessage = "Engine not linked"; return false

@@ -41,8 +41,10 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/PNGReadWrite.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/TextConfiguration.hpp"
+#include "libslic3r/TextureDisplacement.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -5512,6 +5514,138 @@ int orca_session_split_model(orca_session_t *s, int object_index, int part_index
     } catch (...) {
         s->set_error("split_model: unknown error");
         return -4;
+    }
+}
+
+int orca_session_bake_texture_displacement(orca_session_t *s, int object_index, int part_index,
+    const uint8_t *png_bytes, size_t png_size, float depth, float tile_size, float refinement, int projection, int invert)
+{
+    if (!s) return -1;
+    s->clear_error();
+    if (object_index < 0 || size_t(object_index) >= s->model.objects.size() || part_index < 0) {
+        s->set_error(_u8L("Select a solid model part for texture displacement"));
+        return -1;
+    }
+    if (!std::isfinite(depth) || depth < 0.01f || depth > 10.f ||
+        !std::isfinite(tile_size) || tile_size < 0.2f || tile_size > 200.f ||
+        !std::isfinite(refinement) || (refinement != 0.f && (refinement < 0.02f || refinement > 2.f)) ||
+        projection < 0 || projection > 2 || (invert != 0 && invert != 1)) {
+        s->set_error(_u8L("Choose a valid depth, tile size, refinement and projection"));
+        return -1;
+    }
+    try {
+        if (!png_bytes || png_size < 24 || !png::is_decodable_8bit_png({png_bytes, png_size})) {
+            s->set_error(_u8L("Choose a readable 8-bit PNG height map"));
+            return -1;
+        }
+        // The engine keeps both height and color buffers for color PNGs. Check IHDR dimensions
+        // before decoding to bound the size of those buffers on a mobile device.
+        auto png_dimension = [png_bytes](size_t offset) {
+            return uint32_t(png_bytes[offset]) << 24 | uint32_t(png_bytes[offset + 1]) << 16 |
+                   uint32_t(png_bytes[offset + 2]) << 8 | uint32_t(png_bytes[offset + 3]);
+        };
+        if (png_dimension(16) > 4096 || png_dimension(20) > 4096) {
+            s->set_error(_u8L("Choose a height map no larger than 4096 by 4096 pixels"));
+            return -1;
+        }
+        ModelObject *object = s->model.objects[size_t(object_index)];
+        ModelVolume *volume = model_part_at(object, part_index);
+        if (!volume || volume->mesh().empty()) {
+            s->set_error(_u8L("The selected model part has no mesh"));
+            return -1;
+        }
+
+        TextureDisplacementLayer layer;
+        layer.slot = 0;
+        layer.image_data = std::make_shared<std::vector<unsigned char>>(png_bytes, png_bytes + png_size);
+        layer.depth_mm = depth;
+        layer.tiling_scale = tile_size;
+        layer.projection_method = TextureProjectionMethod(projection);
+        layer.invert = invert != 0;
+        {
+            const DecodedHeightTexture image = decode_height_texture(layer);
+            if (image.empty()) {
+                s->set_error(_u8L("The PNG height map could not be decoded"));
+                return -2;
+            }
+            const uint8_t flat_value = layer.invert ? 255 : 0;
+            if (std::all_of(image.pixels.begin(), image.pixels.end(), [flat_value](uint8_t pixel) { return pixel == flat_value; })) {
+                s->set_error(_u8L("The height map does not produce any relief"));
+                return -2;
+            }
+        }
+
+        const indexed_triangle_set &base = volume->mesh().its;
+        TextureDisplacementFacetsData masks;
+        {
+            // A full-part bake uses the same facet representation as painted desktop regions.
+            TriangleSelector selector(volume->mesh());
+            for (size_t face = 0; face < base.indices.size(); ++face)
+                selector.set_facet(int(face), EnforcerBlockerType::ENFORCER);
+            masks.front() = selector.serialize();
+        }
+        const Transform3d world = texture_displacement_volume_to_world(*volume);
+        const Vec3d anchor = texture_displacement_volume_to_world(*model_part_at(object, 0)).translation();
+        const double selected_bottom = volume->mesh().transformed_bounding_box(world).min.z();
+        double object_bottom = selected_bottom;
+        for (const ModelVolume *part : object->volumes) {
+            if (part && part != volume && part->is_model_part() && !part->mesh().empty())
+                object_bottom = std::min(object_bottom, part->mesh().transformed_bounding_box(texture_displacement_volume_to_world(*part)).min.z());
+        }
+        TextureDisplacementOptions options;
+        options.v2_refine_mm = refinement;
+        indexed_triangle_set result = build_texture_displacement(base, {layer}, masks, options, {}, nullptr,
+            world, nullptr, nullptr, nullptr, &anchor, float(selected_bottom - object_bottom));
+        if (result.empty() || !std::all_of(result.vertices.begin(), result.vertices.end(), [](const Vec3f &v) { return v.allFinite(); })) {
+            s->set_error(_u8L("The texture bake did not create a valid mesh"));
+            return -2;
+        }
+        const bool unchanged = result.indices.size() == base.indices.size() && result.vertices.size() == base.vertices.size() &&
+            std::equal(result.vertices.begin(), result.vertices.end(), base.vertices.begin(), [](const Vec3f &a, const Vec3f &b) {
+                return (a - b).cwiseAbs().maxCoeff() < 1e-5f;
+            });
+        if (unchanged) {
+            s->set_error(_u8L("The height map does not produce any relief"));
+            return -2;
+        }
+
+        Model staged(s->model);
+        ModelObject *edited_object = staged.objects[size_t(object_index)];
+        ModelVolume *edited = model_part_at(edited_object, part_index);
+        edited->set_mesh(std::move(result));
+        edited->calculate_convex_hull();
+        edited->set_new_unique_id();
+        const auto &baked = edited->mesh().its;
+        auto transfer_paint = [&](const FacetsAnnotation &before, FacetsAnnotation &after) {
+            if (before.empty()) return;
+            const auto states = transfer_facet_paint(base, before.get_data(), baked);
+            TriangleSelector selector(edited->mesh());
+            for (size_t face = 0; face < states.size(); ++face)
+                if (states[face] != 0) selector.set_facet(int(face), EnforcerBlockerType(states[face]));
+            after.set(selector);
+        };
+        transfer_paint(volume->supported_facets, edited->supported_facets);
+        transfer_paint(volume->seam_facets, edited->seam_facets);
+        transfer_paint(volume->mmu_segmentation_facets, edited->mmu_segmentation_facets);
+        transfer_paint(volume->fuzzy_skin_facets, edited->fuzzy_skin_facets);
+        for (size_t slot = 0; slot < TEXTURE_DISPLACEMENT_MAX_LAYERS; ++slot)
+            transfer_paint(volume->texture_displacement_facet(int(slot)), edited->texture_displacement_facet(int(slot)));
+        for (auto &existing : edited->texture_displacement_layers) {
+            // Seam/UV overrides refer to vertex or facet indices from the original topology.
+            existing.lscm_seam_edges.clear();
+            existing.lscm_uv_overrides.clear();
+        }
+        if (volume->has_texture_uv()) edited->texture_uv = transfer_uv_channel(base, volume->texture_uv, baked);
+        edited_object->invalidate_bounding_box();
+        s->model = std::move(staged);
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("texture bake: ") + ex.what());
+        return -3;
+    } catch (...) {
+        s->set_error(_u8L("The texture bake failed"));
+        return -3;
     }
 }
 
