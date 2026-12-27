@@ -210,7 +210,7 @@ final class WorkspaceShortcutController: UIHostingController<AnyView> {
 
     @objc private func editingChanged(_ notification: Notification) {
         guard let control = notification.object as? UIView, control.window === viewIfLoaded?.window else { return }
-        setNeedsUpdateOfKeyCommands()
+        UIMenuSystem.main.setNeedsRebuild()
         if notification.name == UITextField.textDidEndEditingNotification ||
             notification.name == UITextView.textDidEndEditingNotification {
             // Focus can move directly to another editor on the next turn.
@@ -223,7 +223,7 @@ final class WorkspaceShortcutController: UIHostingController<AnyView> {
         registration = next
         if previous?.stage != next.stage || previous?.active != next.active || previous?.busy != next.busy ||
             previous?.modal != next.modal || previous?.allowsPlainKeys != next.allowsPlainKeys || previous?.actions != next.actions {
-            setNeedsUpdateOfKeyCommands()
+            UIMenuSystem.main.setNeedsRebuild()
         }
     }
 
