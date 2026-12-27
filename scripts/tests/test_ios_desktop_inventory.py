@@ -130,9 +130,9 @@ class DesktopInventoryTests(unittest.TestCase):
     def check_mobile_hosts(self, app, baseline=False):
         rows = inventory_rows('Printer hosts')
         routes = {name for row in rows for name in inline_code(row[3])}
-        # The pinned historical checkout predates Repetier. Do not infer
+        # The pinned historical checkout predates Repetier, AstroBox, and FlashAir. Do not infer
         # picker availability from hardware acceptance or prose in the table.
-        expected = routes - {'repetier'} if baseline else routes
+        expected = routes - {'repetier', 'astrobox', 'flashair'} if baseline else routes
         current = swift_raw_cases(app, 'enum PrinterHostType:')
         self.assertEqual(current, expected)
         for entry in ('connectPrinterHost', 'uploadGCodeToHost', 'startHostPrint', 'refreshHostJobStatus'):
@@ -154,7 +154,7 @@ class DesktopInventoryTests(unittest.TestCase):
         for entry, commands in (
             ('private var plateTabsRow:', ('engine.addPlate(', 'engine.selectPlate(', 'engine.removeCurrentPlate(')),
             ('private var plateToolsRow:', ('engine.autoOrient(', 'engine.arrange(', 'engine.explode(')),
-            ('private var modelLibrary:', ('engine.addPrimitive(', 'engine.addText(')),
+            ('private var modelLibrary:', ('engine.addPrimitive(', 'engine.addText(', 'await engine.arrange(spacing:')),
             ('private struct MeshToolsPanel:', ('run(.copies(', 'run(.split(toObjects: true',
                                                 'run(.split(toObjects: false', 'run(.simplify(',
                                                 'run(.cut(', 'run(.boolean(')),
@@ -195,11 +195,14 @@ class DesktopInventoryTests(unittest.TestCase):
         self.assertEqual(preferences['orca.usePerspectiveCamera'], 'usePerspectiveCamera')
         self.assertIn('Toggle("Auto Perspective", isOn: automaticPerspectiveSelection)', controls)
         self.assertEqual(preferences['orca.autoPerspective'], 'autoPerspective')
-        for title, setting in (('Overhangs', 'showPrepareOverhangs'), ('Wireframe', 'showPrepareWireframe'),
-                               ('X-Ray', 'showPrepareXRay')):
+        for title, setting in (('Overhangs', 'showPrepareOverhangs'), ('Outline', 'showPrepareOutline'),
+                               ('Wireframe', 'showPrepareWireframe'), ('X-Ray', 'showPrepareXRay')):
             with self.subTest(control=title):
                 self.assertRegex(controls, rf'Toggle\("{title}",\s*isOn:\s*\${setting}\)')
         self.assertEqual(preferences['orca.showPrepareOverhangs'], 'showPrepareOverhangs')
+        self.assertEqual(preferences['orca.showPrepareOutline'], 'showPrepareOutline')
+        stage = code_body(app, 'private var plateStage:')
+        self.assertIn('showOutline: mainTab == .prepare && showPrepareOutline', stage)
 
 
 if __name__ == '__main__':

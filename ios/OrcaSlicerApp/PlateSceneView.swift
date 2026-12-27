@@ -33,6 +33,12 @@ struct PaintedFilamentRegion {
 /// The scene is released only when the representable is actually dismantled.
 private final class PlateSCNView: SCNView {
     private var observers: [NSObjectProtocol] = []
+    weak var outlineMaterial: SCNMaterial? {
+        didSet {
+            if outlineMaterial !== oldValue { updateOutlineWidth() }
+        }
+    }
+
     override init(frame: CGRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
         observeLifecycle()
@@ -56,6 +62,16 @@ private final class PlateSCNView: SCNView {
         isPlaying = active
         scene?.isPaused = !active
     }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateOutlineWidth()
+    }
+
+    private func updateOutlineWidth() {
+        outlineMaterial?.setValue(Float(6 / max(bounds.height, 1)), forKey: "orcaOutlineClipWidth")
+    }
+
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 }
 
@@ -371,6 +387,7 @@ struct PlateSceneView: UIViewRepresentable {
     var show3DNavigator = true
     var showAxes = true
     var showGridlines = true
+    var showOutline = false
     var showWireframe = false
     var showXRay = false
     var overhangSettings: PrepareOverhangSettings?
@@ -392,6 +409,7 @@ struct PlateSceneView: UIViewRepresentable {
     var onRotateCommit: ((Float, Int) -> Void)? = nil
     /// Measure gizmo: tap places points in slic3r XYZ (mm).
     var measureMode: Bool = false
+    var measurement = PlateMeasurement()
     /// Paint gizmo: tap/drag paints facets via libslic3r FacetsAnnotation.
     var paintMode: Bool = false
     /// Painted facet overlay mesh (world slic3r coords)
@@ -403,7 +421,7 @@ struct PlateSceneView: UIViewRepresentable {
     /// Live visual feedback during drag (optional status text).
     var onDragLive: ((Float, Float) -> Void)? = nil
     /// Measure tap in slic3r coordinates (x,y,z mm).
-    var onMeasurePick: ((SIMD3<Float>) -> Void)? = nil
+    var onMeasurePick: ((PlateMeasurement.Pick) -> Void)? = nil
     /// Paint hit in slic3r XYZ mm (first stroke of a gesture sets recordUndo via parent).
     var onPaintHit: ((SIMD3<Float>, Bool /*isBegin*/) -> Void)? = nil
     /// User tapped an object on the plate (-1 = empty bed / deselect).
@@ -617,6 +635,7 @@ struct PlateSceneView: UIViewRepresentable {
             guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
         }
         guard prepareModesSmokeTest() else { return fail("Prepare surface analysis, wireframe or X-Ray") }
+        guard prepareOutlineSmokeTest() else { return fail("Prepare selection outline") }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
     }
@@ -695,6 +714,93 @@ struct PlateSceneView: UIViewRepresentable {
         }
     }
 
+    private static func prepareOutlineSmokeTest() -> Bool {
+        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+        let viewport = Coordinator()
+        let scene = SCNScene()
+        scene.background.contents = UIColor.black
+        let model = SCNNode()
+        scene.rootNode.addChildNode(model)
+        let cube = MeshGeometry(positions: [
+            -0.3,-0.3,-0.3, 0.3,-0.3,-0.3, 0.3,0.3,-0.3, -0.3,0.3,-0.3,
+            -0.3,-0.3,0.3, 0.3,-0.3,0.3, 0.3,0.3,0.3, -0.3,0.3,0.3
+        ], indices: [0,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4,
+                     1,2,6, 1,6,5, 2,3,7, 2,7,6, 3,0,4, 3,4,7],
+           min: SIMD3(repeating: -0.3), max: SIMD3(repeating: 0.3))
+        for index in 0..<2 {
+            let object = cube.makeNode(color: .green)
+            object.geometry?.firstMaterial?.lightingModel = .constant
+            object.name = "object_\(index)"
+            object.position.x = index == 0 ? -0.5 : 0.5
+            model.addChildNode(object)
+        }
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.camera?.usesOrthographicProjection = true
+        camera.camera?.orthographicScale = 1
+        camera.position = SCNVector3(0, 0, 4)
+        scene.rootNode.addChildNode(camera)
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = camera
+        let size = 64
+        func brightPixels() -> (left: Int, right: Int)? {
+            SCNTransaction.flush()
+            let rect = CGRect(x: 0, y: 0, width: size, height: size)
+            guard let image = renderer.snapshot(atTime: 0, with: rect.size, antialiasingMode: .none).cgImage else { return nil }
+            var pixels = [UInt8](repeating: 0, count: size * size * 4)
+            return pixels.withUnsafeMutableBytes { bytes in
+                guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
+                    bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
+                context.draw(image, in: rect)
+                var left = 0, right = 0
+                for pixel in 0..<(size * size) {
+                    let base = pixel * 4
+                    if bytes[base] > 225, bytes[base + 1] > 225, bytes[base + 2] > 225 {
+                        if pixel % size < size / 2 { left += 1 } else { right += 1 }
+                    }
+                }
+                // The opaque green surface should cover the interior of each part.
+                for x in [size / 4, size * 3 / 4] {
+                    let base = (size * size / 2 + x) * 4
+                    guard bytes[base] < 100, bytes[base + 1] > 100 else { return nil }
+                }
+                return (left, right)
+            }
+        }
+        var prefs = PlateSceneView()
+        prefs.selectedObjectIndex = 0
+        guard viewport.updateSelectionOutline(model, view: prefs) == nil,
+              let baseline = brightPixels(), baseline.left == 0, baseline.right == 0 else { return false }
+        prefs.showOutline = true
+        guard let first = viewport.updateSelectionOutline(model, view: prefs),
+              first.parent === model.childNodes[0],
+              first.geometry?.elements.first?.primitiveCount == first.parent?.geometry?.elements.first?.primitiveCount,
+              viewport.updateSelectionOutline(model, view: prefs) === first else { return false }
+        first.geometry?.firstMaterial?.setValue(Float(6) / Float(size), forKey: "orcaOutlineClipWidth")
+        guard let selectedLeft = brightPixels(), selectedLeft.left > 10, selectedLeft.right == 0 else { return false }
+
+        prefs.selectedObjectIndex = 1
+        guard let second = viewport.updateSelectionOutline(model, view: prefs),
+              first.parent == nil, second.parent === model.childNodes[1] else { return false }
+        second.geometry?.firstMaterial?.setValue(Float(6) / Float(size), forKey: "orcaOutlineClipWidth")
+        guard let selectedRight = brightPixels(), selectedRight.left == 0, selectedRight.right > 10 else { return false }
+
+        prefs.showXRay = true
+        guard viewport.updateSelectionOutline(model, view: prefs) == nil, second.parent == nil else { return false }
+        prefs.showXRay = false
+        prefs.paintMode = true
+        guard viewport.updateSelectionOutline(model, view: prefs) == nil else { return false }
+        prefs.paintMode = false
+        prefs.showGCode = true
+        guard viewport.updateSelectionOutline(model, view: prefs) == nil else { return false }
+        prefs.showGCode = false
+        guard let restored = viewport.updateSelectionOutline(model, view: prefs) else { return false }
+        prefs.selectedObjectIndex = -1
+        return viewport.updateSelectionOutline(model, view: prefs) == nil && restored.parent == nil
+    }
+
     func makeUIView(context: Context) -> SCNView {
         let view = PlateSCNView(frame: .zero)
         view.scene = makeScene()
@@ -751,6 +857,7 @@ struct PlateSceneView: UIViewRepresentable {
         context.coordinator.tapGesture?.isEnabled = measureMode || paintMode || selectMode
 
         // Bed size / texture recreate if missing or changed
+        context.coordinator.updateRuler(in: content, picks: measureMode ? measurement.picks : [])
         let texKey = bedTexturePath ?? ""
         let bedMissing = content.childNode(withName: "bed", recursively: false) == nil
         if bedMissing
@@ -843,6 +950,8 @@ struct PlateSceneView: UIViewRepresentable {
 
         if let model = content.childNode(withName: "model", recursively: false) {
             context.coordinator.updatePrepareModes(model, view: self, rebuilt: rebuildModel)
+            let outline = context.coordinator.updateSelectionOutline(model, view: self)
+            (view as? PlateSCNView)?.outlineMaterial = outline?.geometry?.firstMaterial
         }
 
         if context.coordinator.lastFitRequest != fitRequest {
@@ -1221,7 +1330,44 @@ struct PlateSceneView: UIViewRepresentable {
         weak var navigationCube: SCNView?
         var parent: PlateSceneView?
         var lastMeshKey: String = ""
+        private var rulerPicks: [PlateMeasurement.Pick] = []
+
+        func updateRuler(in content: SCNNode, picks: [PlateMeasurement.Pick]) {
+            guard picks != rulerPicks else { return }
+            rulerPicks = picks
+            content.childNode(withName: "plate-measurement", recursively: false)?.removeFromParentNode()
+            guard !picks.isEmpty else { return }
+            let group = SCNNode()
+            group.name = "plate-measurement"
+            let vertices = picks.map { SCNVector3($0.point.x, $0.point.y, $0.point.z) }
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor.systemOrange
+            material.readsFromDepthBuffer = false
+            material.writesToDepthBuffer = false
+            if vertices.count > 1 {
+                let indices: [Int32] = vertices.count == 2 ? [0, 1] : [0, 1, 1, 2]
+                let lines = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
+                    elements: [SCNGeometryElement(indices: indices, primitiveType: .line)])
+                lines.materials = [material]
+                let line = SCNNode(geometry: lines)
+                line.renderingOrder = 300
+                group.addChildNode(line)
+            }
+            let bead = SCNSphere(radius: 0.8)
+            bead.segmentCount = 10
+            bead.materials = [material]
+            for point in vertices {
+                let marker = SCNNode(geometry: bead)
+                marker.position = point
+                marker.renderingOrder = 301
+                group.addChildNode(marker)
+            }
+            content.addChildNode(group)
+        }
         var lastFilamentPaintRevision = -1
+        private static let outlineCategory = 1 << 1
+        private weak var selectionOutline: SCNNode?
         var overhangTask: Task<Void, Never>?
         private var lastOverhangSettings: PrepareOverhangSettings?
         private var hadPrepareModes = false
@@ -1357,6 +1503,61 @@ struct PlateSceneView: UIViewRepresentable {
                 }
                 self?.overhangTask = nil
             }
+        }
+
+        func updateSelectionOutline(_ model: SCNNode, view: PlateSceneView) -> SCNNode? {
+            let showOutline = view.showOutline && !view.showGCode && !view.showXRay && !view.paintMode
+            let object = showOutline && view.selectedObjectIndex >= 0
+                ? model.childNode(withName: "object_\(view.selectedObjectIndex)", recursively: false) : nil
+            if selectionOutline?.parent !== object {
+                selectionOutline?.removeFromParentNode()
+                selectionOutline = nil
+            }
+            guard let object, let source = object.geometry else { return nil }
+
+            let color = source.firstMaterial?.diffuse.contents as? UIColor ?? view.accent
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            let tint = luminance > 0.75 ? UIColor(red: 0.11, green: 0.165, blue: 0.208, alpha: 1) : .white
+            if let outline = selectionOutline {
+                let stroke = outline.geometry?.firstMaterial
+                if stroke?.diffuse.contents as? UIColor != tint { stroke?.diffuse.contents = tint }
+                return outline
+            }
+
+            let geometry = SCNGeometry(sources: source.sources, elements: source.elements)
+            let stroke = SCNMaterial()
+            stroke.diffuse.contents = tint
+            stroke.lightingModel = .constant
+            stroke.cullMode = .front
+            stroke.readsFromDepthBuffer = true
+            stroke.writesToDepthBuffer = false
+            // Expand back faces in the view plane. The original surface masks the
+            // interior, and clip W keeps the rim width uniform at different depths.
+            stroke.shaderModifiers = [.geometry: """
+                #pragma arguments
+                float orcaOutlineClipWidth;
+                #pragma body
+                float2 normalXY = (float4(_geometry.normal, 0.0) * scn_node.inverseModelViewTransform).xy;
+                float lengthXY = length(normalXY);
+                if (lengthXY > 0.0001) {
+                    float4 viewPosition = scn_node.modelViewTransform * _geometry.position;
+                    float clipW = (scn_frame.projectionTransform * viewPosition).w;
+                    float2 offset = normalXY / lengthXY * orcaOutlineClipWidth * clipW / scn_frame.projectionTransform[1][1];
+                    _geometry.position += scn_node.inverseModelViewTransform * float4(offset, 0.0, 0.0);
+                }
+                """]
+            stroke.setValue(Float(0), forKey: "orcaOutlineClipWidth")
+            geometry.materials = [stroke]
+            let outline = SCNNode(geometry: geometry)
+            outline.name = "prepare-outline"
+            outline.categoryBitMask = Self.outlineCategory
+            outline.renderingOrder = 4
+            outline.castsShadow = false
+            object.addChildNode(outline)
+            selectionOutline = outline
+            return outline
         }
 
         static func setXRay(_ enabled: Bool, on material: SCNMaterial) {
@@ -1678,8 +1879,23 @@ struct PlateSceneView: UIViewRepresentable {
             SIMD3<Float>(w.x, -w.z, w.y)
         }
 
+        private func measureHit(view: SCNView, screen: CGPoint, parent: PlateSceneView) -> PlateMeasurement.Pick? {
+            let hits = view.hitTest(screen, options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
+            // Paint and other overlays have their own indices. Resolve the
+            // closest actual mesh triangle so we use the correct index buffer.
+            guard let hit = hits.filter({ $0.node.parent?.name == "model" }).min(by: { $0.distance < $1.distance }),
+                  let name = hit.node.name, name.hasPrefix("object_"),
+                  let index = Int(name.dropFirst("object_".count)) else { return nil }
+            let mesh = parent.objectMeshes.indices.contains(index) ? parent.objectMeshes[index] : parent.mesh
+            guard let mesh else { return nil }
+            let snap: PlateMeasurement.Snap = parent.measurement.mode == .faces ? .surface : parent.measurement.snap
+            return PlateMeasurement.pick(slic3rFromWorld(hit.worldCoordinates), face: hit.faceIndex,
+                positions: mesh.positions, indices: mesh.indices, snap: snap)
+        }
+
         private func hitModelSlic3r(view: SCNView, screen: CGPoint) -> SIMD3<Float>? {
             let hits = view.hitTest(screen, options: [
+                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
             if let h = hits.first(where: {
@@ -1699,6 +1915,7 @@ struct PlateSceneView: UIViewRepresentable {
 
         private func hitObject(view: SCNView, screen: CGPoint) -> (index: Int, point: SIMD3<Float>)? {
             let hits = view.hitTest(screen, options: [
+                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
             for h in hits {
@@ -1733,12 +1950,12 @@ struct PlateSceneView: UIViewRepresentable {
                 return
             }
             if parent.measureMode {
-                if let p = hitModelSlic3r(view: view, screen: screen) {
-                    parent.onMeasurePick?(p)
-                    return
-                }
-                if let bedXY = projectToBedXY(view: view, screen: screen) {
-                    parent.onMeasurePick?(SIMD3(bedXY.x, bedXY.y, 0))
+                if let pick = measureHit(view: view, screen: screen, parent: parent) {
+                    parent.onMeasurePick?(pick)
+                } else if parent.measurement.mode == .faces || parent.measurement.snap == .surface,
+                          let bedXY = projectToBedXY(view: view, screen: screen),
+                          bedXY.x >= 0, bedXY.y >= 0, bedXY.x <= parent.bedSize.x, bedXY.y <= parent.bedSize.y {
+                    parent.onMeasurePick?(.init(point: SIMD3(bedXY.x, bedXY.y, 0), normal: SIMD3(0, 0, 1)))
                 }
                 return
             }

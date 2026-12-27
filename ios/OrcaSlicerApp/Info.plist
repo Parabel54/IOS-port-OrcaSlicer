@@ -38,7 +38,7 @@
 		<string>_moonraker._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>OrcaSlicer connects to Flashforge, Duet, Moonraker, OctoPrint, PrusaLink and Repetier Server printers on your local network to upload G-code and read printer status.</string>
+	<string>OrcaSlicer uses your local network to discover compatible printers, upload G-code and read printer status.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

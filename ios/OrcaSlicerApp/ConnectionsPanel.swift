@@ -32,10 +32,8 @@ struct PrinterConnectionsPanel: View {
     }
 
     private var printerWebURL: URL? {
-        if [DuetClient.kind, RepetierClient.kind].contains(kind) {
-            return PrinterConnection.validatedAddress(address, kind: kind)
-        }
-        return PrinterConnection.validatedURL(address)
+        guard kind != "Flashforge TCP" else { return nil }
+        return PrinterConnection.validatedAddress(address, kind: kind)
     }
 
     var body: some View {

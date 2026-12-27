@@ -143,6 +143,7 @@ struct OrcaRootView: View {
     @AppStorage("orca.showPlateGridlines") private var showPlateGridlines = true
     @AppStorage("orca.showZoomButton") private var showZoomButton = true
     @AppStorage("orca.showPrepareOverhangs") private var showPrepareOverhangs = false
+    @AppStorage("orca.showPrepareOutline") private var showPrepareOutline = false
     @State private var showPrepareWireframe = false
     @State private var showPrepareXRay = false
     @State private var cameraViewPolicy = CameraViewPolicy()
@@ -162,9 +163,8 @@ struct OrcaRootView: View {
     @State private var wizardVendors: Set<String> = Set(OrcaEngine.preferredVendors)
     @State private var wizardLanguage: String = OrcaEngine.appLanguage
     @State private var wizardRegion: String = OrcaEngine.appRegion
-    @State private var measurePointA: SIMD3<Float>?
-    @State private var measurePointB: SIMD3<Float>?
-    @State private var measureDistanceText = ""
+    @State private var measurement = PlateMeasurement()
+    @AppStorage("orca.inspectorInches") private var measurementInches = false
     /// Paint tool: 1 = enforcer / extruder / fuzzy, 2 = blocker (support/seam), 0 = erase
     @State private var paintToolState: Int = 1
     @State private var paintBrushRadius: Float = 2.0
@@ -618,6 +618,8 @@ struct OrcaRootView: View {
         case prusalink = "PrusaLink"
         case duet = "Duet"
         case repetier = "Repetier Server"
+        case astrobox = "AstroBox"
+        case flashair = "FlashAir"
         case flashforge = "Flashforge"
         case flashforgeTCP = "Flashforge TCP"
         var id: String { rawValue }
@@ -629,6 +631,8 @@ struct OrcaRootView: View {
             case .prusalink: return "PrusaLink host"
             case .duet: return "Duet / RepRapFirmware host"
             case .repetier: return "Repetier Server host"
+            case .astrobox: return "AstroBox host"
+            case .flashair: return "FlashAir card address"
             case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
             case .flashforgeTCP: return "Flashforge legacy TCP host (port 8899)"
             }
@@ -641,6 +645,8 @@ struct OrcaRootView: View {
             case .prusalink: return "http://prusa.local"
             case .duet: return "duet.local"
             case .repetier: return "http://repetier.local:3344"
+            case .astrobox: return "astrobox.local"
+            case .flashair: return "flashair.local"
             case .flashforge: return "http://192.168.1.100:8898"
             case .flashforgeTCP: return "tcp://printer.local:8899"
             }
@@ -650,10 +656,13 @@ struct OrcaRootView: View {
             switch self {
             case .duet: return "Duet password (optional)"
             case .repetier: return "Repetier Server API key"
+            case .astrobox: return "AstroBox API key (optional)"
             case .flashforge: return "Flashforge LAN access code"
             default: return "API key (optional)"
             }
         }
+
+        var hasCredential: Bool { self != .flashforgeTCP && self != .flashair }
     }
 
     @State private var hostType: PrinterHostType = .moonraker
@@ -671,6 +680,8 @@ struct OrcaRootView: View {
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
     @State private var repetierPrintRequest: RepetierPrintRequest?
+    @State private var uploadFolder = ""
+    @State private var astroBoxPrintRequest: AstroBoxPrintRequest?
     @State private var confirmHostStart = false
     @State private var flashforgeUseStation = false
     @State private var flashforgeLeveling = true
@@ -701,6 +712,16 @@ struct OrcaRootView: View {
         let source: URL
         let endpoint: URL
         let queue: RepetierQueue
+    }
+
+    private struct AstroBoxPrintRequest {
+        let source: URL
+        let endpoint: URL
+        let folder: String
+
+        var destination: String {
+            folder.isEmpty ? source.lastPathComponent : "\(folder)/\(source.lastPathComponent)"
+        }
     }
 
     struct DiscoveredPrinter: Identifiable, Hashable {
@@ -745,7 +766,7 @@ struct OrcaRootView: View {
                 }
 
                 PrinterConnectionsPanel(account: cloudAccount, engine: engine, connections: connections, address: printerHost,
-                                        kind: hostType.rawValue, apiKey: hostType == .flashforgeTCP ? "" : octoApiKey,
+                                        kind: hostType.rawValue, apiKey: hostType.hasCredential ? octoApiKey : "",
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
                                         prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil) { printer in
@@ -820,7 +841,9 @@ struct OrcaRootView: View {
                             octoApiKey = ""
                             prusaLinkUsername = ""
                             printerHost = p.urlString
-                            if p.serviceType.contains("octoprint") {
+                            if p.name.lowercased().hasPrefix("astrobox") {
+                                hostType = .astrobox
+                            } else if p.serviceType.contains("octoprint") {
                                 hostType = .octoprint
                             } else if p.serviceType.contains("moonraker") || p.name.lowercased().contains("klipper") {
                                 hostType = .moonraker
@@ -889,7 +912,7 @@ struct OrcaRootView: View {
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if hostType == .prusalink { prusaLinkAuthFields }
-                    if hostType != .flashforgeTCP, PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
+                    if hostType.hasCredential, PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
                             hostType == .prusalink && prusaLinkAuthMode == .digest ? "PrusaLink password" : hostType.credentialLabel,
                             text: Binding(get: { octoApiKey }, set: { resetPrinterConnection(); octoApiKey = $0 })
@@ -908,6 +931,7 @@ struct OrcaRootView: View {
                 if hostType == .flashforge { flashforgeConnectionOptions }
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
+                if hostType == .astrobox || hostType == .flashair { storageHostOptions }
                 if hostType == .flashforgeTCP {
                     Text("Use this for Flashforge firmware with the desktop TCP protocol enabled. Upload and Start print are separate actions. For AD5X material mapping, live temperatures and Cancel, use Flashforge with its LAN access code. TCP can also use your saved Tailscale or WireGuard route.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -995,6 +1019,8 @@ struct OrcaRootView: View {
                         } message: {
                             if let request = repetierPrintRequest {
                                 Text("Send \(request.source.lastPathComponent) to \(request.queue.displayLabel) on \(request.endpoint.absoluteString)?")
+                            } else if let request = astroBoxPrintRequest {
+                                Text("Send and print \(request.destination) on \(request.endpoint.absoluteString)?")
                             } else if let job = duetUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             }
@@ -1011,7 +1037,7 @@ struct OrcaRootView: View {
                                 .foregroundStyle(OrcaTheme.danger)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .disabled(isJobBusy || isConnecting || hostType == .flashforgeTCP || hostType == .duet || hostType == .repetier)
+                        .disabled(isJobBusy || isConnecting || !canCancelHostPrint)
                         .buttonStyle(.plain)
 
                         Button {
@@ -1097,7 +1123,8 @@ struct OrcaRootView: View {
     }
 
     private var canStartPrint: Bool {
-        if hostType == .repetier { return canUploadGCode }
+        if hostType == .flashair { return false }
+        if hostType == .repetier || hostType == .astrobox { return canUploadGCode }
         if hostType == .duet {
             return duetUploadedJob != nil && engine.gcodeURL == duetUploadedJob?.source
                 && PrinterConnection.validatedAddress(printerHost, kind: DuetClient.kind) == duetUploadedJob?.endpoint
@@ -1113,7 +1140,16 @@ struct OrcaRootView: View {
     }
 
     private var canUploadGCode: Bool {
-        engine.gcodeURL != nil && (hostType != .repetier || selectedRepetierQueue != nil)
+        guard engine.gcodeURL != nil else { return false }
+        if hostType == .repetier { return selectedRepetierQueue != nil }
+        if hostType == .astrobox || hostType == .flashair {
+            return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
+        }
+        return true
+    }
+
+    private var canCancelHostPrint: Bool {
+        [PrinterHostType.moonraker, .octoprint, .prusalink, .flashforge].contains(hostType)
     }
 
     private func tempField(_ title: String, text: Binding<String>, apply: @escaping () -> Void) -> some View {
@@ -1150,6 +1186,8 @@ struct OrcaRootView: View {
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
+        uploadFolder = ""
+        astroBoxPrintRequest = nil
         confirmHostStart = false
         flashforgeStatus = nil
         jobState = ""
@@ -1198,6 +1236,7 @@ struct OrcaRootView: View {
         case .moonraker: await connectMoonraker()
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
+        case .astrobox, .flashair: await connectStorageHost()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint: await connectOctoPrint()
@@ -1212,6 +1251,7 @@ struct OrcaRootView: View {
         case .prusalink: await transferPrusaLinkGCode(start: false)
         case .duet: await uploadGCodeToDuet()
         case .repetier: await sendRepetierGCode(.store)
+        case .astrobox, .flashair: await transferStorageHostGCode()
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
         }
@@ -1228,6 +1268,15 @@ struct OrcaRootView: View {
                   let endpoint = PrinterConnection.validatedAddress(printerHost, kind: RepetierClient.kind) else { return }
             repetierPrintRequest = RepetierPrintRequest(source: source, endpoint: endpoint, queue: queue)
             confirmHostStart = true
+        case .astrobox:
+            guard let source = engine.gcodeURL,
+                  let endpoint = PrinterConnection.validatedAddress(printerHost, kind: AstroBoxClient.kind) else { return }
+            do {
+                let folder = try PrinterHostHTTP.uploadFolder(uploadFolder)
+                astroBoxPrintRequest = AstroBoxPrintRequest(source: source, endpoint: endpoint, folder: folder)
+                confirmHostStart = true
+            } catch { printerStatus = error.localizedDescription }
+        case .flashair: return
         case .flashforge: await startFlashforgePrint()
         case .flashforgeTCP: await startFlashforgeTCPPrint()
         }
@@ -1238,7 +1287,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier: return
+        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1250,6 +1299,7 @@ struct OrcaRootView: View {
         case .moonraker: await refreshMoonrakerJobStatus()
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
+        case .astrobox, .flashair: await connectStorageHost()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint: await refreshOctoPrintJobStatus()
@@ -1559,6 +1609,9 @@ struct OrcaRootView: View {
         } else if hostType == .repetier, let request = repetierPrintRequest {
             repetierPrintRequest = nil
             await sendRepetierGCode(.print, confirmed: request)
+        } else if hostType == .astrobox, let request = astroBoxPrintRequest {
+            astroBoxPrintRequest = nil
+            await transferStorageHostGCode(confirmed: request)
         }
     }
 
@@ -1582,6 +1635,71 @@ struct OrcaRootView: View {
                 printerStatus = String(localized: "Print start requested on \(queue.displayName)")
             }
             engine.recordHostJob(host: client.endpoint.absoluteString, file: filename, hostType: RepetierClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private var storageHostOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Upload folder (optional)", text: Binding(get: { uploadFolder }, set: { value in
+                uploadFolder = value
+                astroBoxPrintRequest = nil
+                confirmHostStart = false
+                lastUploadedFilename = nil
+            }))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+                .disabled(isConnecting || isJobBusy)
+            if hostType == .flashair {
+                Text("Start the print from the printer after the G-code is uploaded to the FlashAir card.")
+                    .font(.caption).foregroundStyle(OrcaTheme.muted)
+            }
+        }
+    }
+
+    private func connectStorageHost() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            if hostType == .astrobox {
+                try await AstroBoxClient(address: printerHost, apiKey: octoApiKey).connect()
+                printerStatus = String(localized: "Connected to AstroBox")
+            } else {
+                try await FlashAirClient(address: printerHost).connect()
+                printerStatus = String(localized: "Connected to FlashAir. Uploads are enabled.")
+            }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func transferStorageHostGCode(confirmed: AstroBoxPrintRequest? = nil) async {
+        guard !isConnecting, !isJobBusy, let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        lastUploadedFilename = nil
+        defer { isJobBusy = false }
+        do {
+            let endpoint: URL
+            let filename: String
+            let folder = try PrinterHostHTTP.uploadFolder(uploadFolder)
+            if hostType == .astrobox {
+                let client = try AstroBoxClient(address: printerHost, apiKey: octoApiKey)
+                if let confirmed {
+                    guard confirmed.source == source, confirmed.endpoint == client.endpoint, confirmed.folder == folder else { return }
+                }
+                endpoint = client.endpoint
+                filename = try await client.upload(source: source, folder: folder, start: confirmed != nil)
+            } else {
+                guard hostType == .flashair, confirmed == nil else { return }
+                let client = try FlashAirClient(address: printerHost)
+                endpoint = client.endpoint
+                filename = try await client.upload(source: source, folder: folder)
+            }
+            engine.recordHostJob(host: endpoint.absoluteString, file: filename, hostType: hostType.rawValue)
+            if confirmed != nil {
+                printerStatus = String(localized: "Print start requested for \(filename)")
+            } else {
+                lastUploadedFilename = filename
+                printerStatus = String(localized: "Uploaded \(filename)")
+            }
         } catch { printerStatus = error.localizedDescription }
     }
 
@@ -1985,7 +2103,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier: return
+        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll
@@ -2392,7 +2510,14 @@ struct OrcaRootView: View {
                                         documents.errorMessage = engine.lastMessage; return
                                     }
                                 }
-                                engine.arrange()
+                                let preferences = UserDefaults.standard
+                                let spacing = preferences.double(forKey: "orca.arrange.spacing")
+                                let rotate = preferences.bool(forKey: "orca.arrange.allowRotation")
+                                let align = (preferences.object(forKey: "orca.arrange.alignToY") as? Bool)
+                                    ?? (engine.getOption("printer_structure") == "i3")
+                                let placed = await engine.arrange(spacing: (0...100).contains(spacing) ? Float(spacing) : 0,
+                                                                  allowRotation: rotate, alignToY: !rotate && align)
+                                if !placed { documents.errorMessage = engine.lastMessage }
                                 mainTab = .prepare; fitCameraRequest = .init(); status = engine.lastMessage
                             }
                         }
@@ -2640,11 +2765,8 @@ struct OrcaRootView: View {
                         else if mode == .scale { plateTouchMode = .scale }
                         else if mode == .layOnFace { plateTouchMode = .layOnFace }
                         else if mode == .select { plateTouchMode = .select }
-                        if mode != .measure {
-                            measurePointA = nil
-                            measurePointB = nil
-                            measureDistanceText = ""
-                        }
+                        if mode == .measure { plateTouchMode = .orbit }
+                        else { measurement.clear() }
                         if mode == .paintBrimEars {
                             brimEarErase = false
                             engine.refreshBrimEarOverlay()
@@ -2779,6 +2901,7 @@ struct OrcaRootView: View {
                 show3DNavigator: show3DNavigator,
                 showAxes: showPlateAxes,
                 showGridlines: showPlateGridlines,
+                showOutline: mainTab == .prepare && showPrepareOutline,
                 showWireframe: mainTab == .prepare && showPrepareWireframe,
                 showXRay: mainTab == .prepare && showPrepareXRay,
                 overhangSettings: mainTab == .prepare && showPrepareOverhangs
@@ -2804,6 +2927,7 @@ struct OrcaRootView: View {
                     status = engine.lastMessage
                 },
                 measureMode: gizmoMode == .measure && mainTab == .prepare,
+                measurement: measurement,
                 paintMode: isPaintGizmo && mainTab == .prepare && engine.hasModel,
                 paintOverlay: isPaintGizmo && mainTab == .prepare ? engine.paintOverlayMesh : nil,
                 paintOverlayColor: paintOverlayUIColor,
@@ -2817,7 +2941,7 @@ struct OrcaRootView: View {
                 onDragLive: { dx, dy in
                     status = String(format: "Drag Δ%.1f, %.1f mm", dx, dy)
                 },
-                onMeasurePick: { handleMeasurePick($0) },
+                onMeasurePick: { _ = measurement.add($0) },
                 onPaintHit: { pt, isBegin in handlePaintHit(pt, isBegin: isBegin) },
                 onSelectObject: { idx in
                     if idx < 0 {
@@ -2893,6 +3017,8 @@ struct OrcaRootView: View {
             }
             .overlay(alignment: .topTrailing) {
                 gizmoStatusBadges.padding(12)
+                    .onChange(of: engine.meshRevision) { _ in measurement.clear() }
+                    .onChange(of: gizmoMode) { _ in measurement.clear() }
             }
             .overlay {
                 if mainTab == .device {
@@ -2992,6 +3118,7 @@ struct OrcaRootView: View {
         }
         Section {
             Toggle("Overhangs", isOn: $showPrepareOverhangs)
+            Toggle("Outline", isOn: $showPrepareOutline)
             Toggle("Wireframe", isOn: $showPrepareWireframe)
             Toggle("X-Ray", isOn: $showPrepareXRay)
         }
@@ -3103,14 +3230,8 @@ struct OrcaRootView: View {
                     .background(OrcaTheme.panel.opacity(0.95))
                     .clipShape(Capsule())
             }
-            if gizmoMode == .measure && !measureDistanceText.isEmpty {
-                Text(measureDistanceText)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(OrcaTheme.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(OrcaTheme.panel.opacity(0.95))
-                    .clipShape(Capsule())
+            if gizmoMode == .measure && mainTab == .prepare {
+                MeasurementControls(measurement: $measurement, inches: $measurementInches)
             }
             if isPaintGizmo && mainTab == .prepare {
                 let fallback: String = {
@@ -3128,23 +3249,6 @@ struct OrcaRootView: View {
                     .clipShape(Capsule())
             }
         }
-    }
-
-    private func handleMeasurePick(_ pt: SIMD3<Float>) {
-        if measurePointA == nil || measurePointB != nil {
-            measurePointA = pt
-            measurePointB = nil
-            measureDistanceText = String(format: "A (%.1f, %.1f, %.1f)", pt.x, pt.y, pt.z)
-            return
-        }
-        measurePointB = pt
-        guard let a = measurePointA else { return }
-        let dx = pt.x - a.x
-        let dy = pt.y - a.y
-        let dz = pt.z - a.z
-        let d = sqrt(dx * dx + dy * dy + dz * dz)
-        measureDistanceText = String(format: "Distance %.2f mm", d)
-        status = measureDistanceText
     }
 
     private func handlePaintHit(_ pt: SIMD3<Float>, isBegin: Bool) {
@@ -4561,6 +4665,54 @@ private struct LayerHeightPanel: View {
             if await engine.editMesh(.layerHeights(object: objectIndex, action: action)) { onChanged(); await reload() }
             else { failure = engine.lastMessage }
         }
+    }
+}
+
+private struct MeasurementControls: View {
+    @Binding var measurement: PlateMeasurement
+    @Binding var inches: Bool
+
+    private var prompt: String {
+        if let angle = measurement.angle { return String(format: "%.2f°", angle) }
+        if let distance = measurement.distance { return String(format: "%.3f %@", distance / divisor, inches ? "in" : "mm") }
+        switch measurement.mode {
+        case .faces: return measurement.picks.isEmpty ? "Tap a face or the bed" : "Tap the second face"
+        case .distance: return measurement.picks.isEmpty ? "Tap the first point" : "Tap the second point"
+        case .angle: return ["Tap the first point", "Tap the angle vertex", "Tap the third point"][min(2, measurement.picks.count)]
+        }
+    }
+
+    private var divisor: Float { inches ? 25.4 : 1 }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(spacing: 0) {
+                Menu {
+                    Picker("Measure", selection: $measurement.mode) {
+                        ForEach(PlateMeasurement.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if measurement.mode != .faces {
+                        Picker("Snap to", selection: $measurement.snap) {
+                            ForEach(PlateMeasurement.Snap.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                    }
+                    Toggle("Use inches", isOn: $inches)
+                } label: {
+                    Label(measurement.mode == .faces ? "Face angle" : measurement.snap.rawValue,
+                          systemImage: "ruler").font(.caption.bold()).frame(minHeight: 44)
+                }.accessibilityLabel("Measure options")
+                Button { measurement.clear() } label: {
+                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+                }.accessibilityLabel("Clear measurement").disabled(measurement.picks.isEmpty)
+            }
+            Text(prompt).font(.subheadline.bold().monospacedDigit())
+                .accessibilityIdentifier("measure-result")
+            if let d = measurement.delta {
+                Text(String(format: "ΔX %.2f  Y %.2f  Z %.2f", d.x / divisor, d.y / divisor, d.z / divisor))
+                    .font(.caption2.monospacedDigit()).padding(.top, 3)
+            }
+        }.padding(.horizontal, 10).padding(.bottom, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

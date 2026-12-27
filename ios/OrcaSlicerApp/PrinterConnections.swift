@@ -45,7 +45,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     static func validatedAddress(_ address: String, kind: String) -> URL? {
         switch kind {
         case "Flashforge TCP": return validatedTCPURL(address)
-        case DuetClient.kind, RepetierClient.kind:
+        case DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind:
             let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
             return validatedURL(text.contains("://") ? text : "http://" + text)
         default: return validatedURL(address)
@@ -212,8 +212,9 @@ final class PrinterConnections: ObservableObject {
             var updated = printers
             if let existing { updated[existing] = printer } else { updated.append(printer) }
             let data = try JSONEncoder().encode(updated)
+            let key = kind == FlashAirClient.kind ? "" : apiKey
             let credential = try prusaOptions?.authentication.keychainValue()
-                ?? (kind == DuetClient.kind ? apiKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                ?? (kind == DuetClient.kind ? key : key.trimmingCharacters(in: .whitespacesAndNewlines))
             try credentials.write(printer.id, credential)
             defaults.set(data, forKey: storageKey)
             printers = updated
@@ -233,7 +234,7 @@ final class PrinterConnections: ObservableObject {
                 throw ConnectionError.invalidAddress
             }
             var updated = printers
-            let usesBareAddress = [DuetClient.kind, RepetierClient.kind].contains(printer.kind)
+            let usesBareAddress = [DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind].contains(printer.kind)
             updated[index].remoteAddress = usesBareAddress ? route?.absoluteString : (trimmed.isEmpty ? nil : trimmed)
             updated[index].useRemote = enabled
             defaults.set(try JSONEncoder().encode(updated), forKey: storageKey)
@@ -618,6 +619,39 @@ enum PrinterHostHTTP {
         finished = true
         return UploadBody(url: file, boundary: boundary, filename: filename)
     }
+
+    static func uploadFolder(_ folder: String) throws -> String {
+        guard folder.rangeOfCharacter(from: .controlCharacters) == nil, !folder.contains("\\") else {
+            throw PrinterFileTransferError.invalidFolder
+        }
+        let trimmed = folder.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard trimmed.isEmpty || trimmed.split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw PrinterFileTransferError.invalidFolder
+        }
+        return trimmed
+    }
+
+    static func performTransfer(_ request: URLRequest, session: URLSession, file: URL? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        let data: Data
+        let response: URLResponse
+        do {
+            if let file { (data, response) = try await session.upload(for: request, fromFile: file) }
+            else { (data, response) = try await session.data(for: request) }
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PrinterFileTransferError.unreachable
+        }
+        guard let http = response as? HTTPURLResponse else { throw PrinterFileTransferError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw PrinterFileTransferError.http(http.statusCode) }
+        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let error = reply["error"], !(error is NSNull) { throw PrinterFileTransferError.invalidResponse }
+        return data
+    }
 }
 
 struct PrinterHostDigest {
@@ -801,11 +835,12 @@ struct RepetierClient {
 }
 
 enum PrinterFileTransferError: LocalizedError {
-    case invalidFile, invalidResponse, unreachable, http(Int)
+    case invalidFile, invalidFolder, invalidResponse, unreachable, http(Int)
 
     var errorDescription: String? {
         switch self {
         case .invalidFile: return String(localized: "Choose a readable, nonempty G-code file with a valid filename.")
+        case .invalidFolder: return String(localized: "Enter a folder path without empty, current, or parent directory components.")
         case .invalidResponse: return String(localized: "The printer returned an invalid file transfer response.")
         case .unreachable: return String(localized: "The printer request did not complete. Check its status before retrying.")
         case .http(let status): return String(localized: "The printer request failed with HTTP status \(status).")
@@ -839,7 +874,7 @@ struct PrinterFileTransfer {
         let uploadPath = api == .moonraker ? "server/files/upload" : "api/files/local"
         var request = post(uploadPath, timeout: 120)
         request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
-        let data = try await perform(request, file: upload.url)
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: upload.url)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 
         if api == .octoPrint {
@@ -859,7 +894,7 @@ struct PrinterFileTransfer {
             var startRequest = post("printer/print/start", timeout: 15)
             startRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
             startRequest.httpBody = try JSONEncoder().encode(["filename": path])
-            _ = try await perform(startRequest)
+            _ = try await PrinterHostHTTP.performTransfer(startRequest, session: session)
         }
         return path
     }
@@ -875,26 +910,168 @@ struct PrinterFileTransfer {
         if !apiKey.isEmpty { request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key") }
         return request
     }
+}
 
-    private func perform(_ request: URLRequest, file: URL? = nil) async throws -> Data {
-        try Task.checkCancellation()
-        let data: Data
-        let response: URLResponse
-        do {
-            if let file { (data, response) = try await session.upload(for: request, fromFile: file) }
-            else { (data, response) = try await session.data(for: request) }
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw PrinterFileTransferError.unreachable
+enum AstroBoxError: LocalizedError {
+    case apiKey, wrongServer
+
+    var errorDescription: String? {
+        switch self {
+        case .apiKey: return String(localized: "Check the AstroBox API key.")
+        case .wrongServer: return String(localized: "The host did not identify itself as AstroBox.")
         }
-        guard let http = response as? HTTPURLResponse else { throw PrinterFileTransferError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else { throw PrinterFileTransferError.http(http.statusCode) }
-        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let error = reply["error"], !(error is NSNull) { throw PrinterFileTransferError.invalidResponse }
-        return data
+    }
+}
+
+struct AstroBoxClient {
+    static let kind = "AstroBox"
+
+    private struct Version: Decodable {
+        let api: String
+        let text: String?
+    }
+
+    let endpoint: URL
+    private let apiKey: String
+    private let session: URLSession
+
+    init(address: String, apiKey: String, session: URLSession? = nil) throws {
+        guard let endpoint = PrinterConnection.validatedAddress(address, kind: Self.kind) else {
+            throw ConnectionError.invalidAddress
+        }
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw AstroBoxError.apiKey }
+        self.endpoint = endpoint
+        self.apiKey = key
+        self.session = session ?? PrinterHostHTTP.session
+    }
+
+    func connect() async throws {
+        let data = try await PrinterHostHTTP.performTransfer(request("api/version", timeout: 5), session: session)
+        guard let version = try? JSONDecoder().decode(Version.self, from: data), !version.api.isEmpty else {
+            throw PrinterFileTransferError.invalidResponse
+        }
+        if let text = version.text, !text.hasPrefix("AstroBox") { throw AstroBoxError.wrongServer }
+    }
+
+    func prepareUpload(source: URL, folder: String, start: Bool) throws -> PrinterHostHTTP.UploadBody {
+        let path = try PrinterHostHTTP.uploadFolder(folder)
+        return try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [("print", start ? "true" : "false"), ("path", path)])
+    }
+
+    func upload(source: URL, folder: String = "", start: Bool) async throws -> String {
+        let upload = try prepareUpload(source: source, folder: folder, start: start)
+        defer { try? FileManager.default.removeItem(at: upload.url) }
+        try await connect()
+        var request = request("api/files/local", timeout: 120)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        _ = try await PrinterHostHTTP.performTransfer(request, session: session, file: upload.url)
+        return upload.filename
+    }
+
+    private func request(_ path: String, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        if !apiKey.isEmpty { request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key") }
+        return request
+    }
+}
+
+enum FlashAirError: LocalizedError {
+    case uploadDisabled, rejected, transferInProgress
+
+    var errorDescription: String? {
+        switch self {
+        case .uploadDisabled: return String(localized: "Enable uploads on the FlashAir card. Firmware 2.00.02 or newer is required.")
+        case .rejected: return String(localized: "The FlashAir card did not confirm the upload operation.")
+        case .transferInProgress: return String(localized: "An upload to this FlashAir card is already in progress.")
+        }
+    }
+}
+
+private actor FlashAirTransfers {
+    private var active: Set<URL> = []
+
+    func upload(to endpoint: URL, operation: @Sendable () async throws -> String) async throws -> String {
+        guard active.insert(endpoint).inserted else { throw FlashAirError.transferInProgress }
+        defer { active.remove(endpoint) }
+        return try await operation()
+    }
+}
+
+struct FlashAirClient: Sendable {
+    static let kind = "FlashAir"
+
+    // The firmware remembers UPDIR on the card between the request that sets it and the upload.
+    private static let transfers = FlashAirTransfers()
+
+    let endpoint: URL
+    private let session: URLSession
+
+    init(address: String, session: URLSession? = nil) throws {
+        guard let endpoint = PrinterConnection.validatedAddress(address, kind: Self.kind) else {
+            throw ConnectionError.invalidAddress
+        }
+        self.endpoint = endpoint
+        self.session = session ?? PrinterHostHTTP.session
+    }
+
+    func connect() async throws {
+        let request = try request("command.cgi", query: [.init(name: "op", value: "118")])
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session)
+        guard String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "1" else {
+            throw FlashAirError.uploadDisabled
+        }
+    }
+
+    func upload(source: URL, folder: String = "") async throws -> String {
+        let target = endpoint.appendingPathComponent("upload.cgi").standardized
+        return try await Self.transfers.upload(to: target) {
+            try await transfer(source: source, folder: folder)
+        }
+    }
+
+    private func transfer(source: URL, folder: String) async throws -> String {
+        let path = "/" + (try PrinterHostHTTP.uploadFolder(folder))
+        let upload = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [])
+        defer { try? FileManager.default.removeItem(at: upload.url) }
+        try await connect()
+        let timestamp = Self.timestamp(Date())
+        try await requireSuccess(request("upload.cgi", query: [.init(name: "WRITEPROTECT", value: "ON"), .init(name: "FTIME", value: timestamp)]))
+        try await requireSuccess(request("upload.cgi", query: [.init(name: "UPDIR", value: path)]))
+        var transfer = try request("upload.cgi", timeout: 120)
+        transfer.httpMethod = "POST"
+        transfer.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        try await requireSuccess(transfer, file: upload.url)
+        return upload.filename
+    }
+
+    static func timestamp(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let local = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let year = min(max(local.year ?? 1980, 1980), 2107) - 1980
+        let packedDate = (year << 9) | ((local.month ?? 1) << 5) | (local.day ?? 1)
+        let packedTime = ((local.hour ?? 0) << 11) | ((local.minute ?? 0) << 5) | ((local.second ?? 0) / 2)
+        return "0x" + String((packedDate << 16) | packedTime, radix: 16)
+    }
+
+    private func request(_ path: String, query: [URLQueryItem]? = nil, timeout: TimeInterval = 5) throws -> URLRequest {
+        let target = endpoint.appendingPathComponent(path)
+        guard var parts = URLComponents(url: target, resolvingAgainstBaseURL: false) else { throw ConnectionError.invalidAddress }
+        parts.queryItems = query
+        // A literal plus is part of the folder name, including on CGI implementations that decode it as a space.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url else { throw ConnectionError.invalidAddress }
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+    }
+
+    private func requireSuccess(_ request: URLRequest, file: URL? = nil) async throws {
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: file)
+        let reply = String(decoding: data, as: UTF8.self)
+        guard reply.range(of: #"(?:^|>)\s*SUCCESS\s*(?:<|$)"#, options: [.regularExpression, .caseInsensitive]) != nil else {
+            throw FlashAirError.rejected
+        }
     }
 }
 

@@ -147,8 +147,24 @@ struct PrinterConnectionsSmoke {
         precondition(remotePrusa.connectionAddress == "https://proxy-fixture.test/prusa")
         let savedPrusa = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
         precondition(!savedPrusa.contains(digestCredentials.username) && !savedPrusa.contains(digestCredentials.password))
+        let astroKey = "fixture-astro-key"
+        store.save(name: "AstroBox", address: "astrobox-fixture.test:8000", kind: AstroBoxClient.kind, apiKey: astroKey)
+        let astroPrinter = store.printers.last!
+        precondition(astroPrinter.address == "http://astrobox-fixture.test:8000")
+        precondition(store.setRemoteRoute(for: astroPrinter, address: "https://proxy-fixture.test/astro", enabled: true))
+        store.save(name: "FlashAir", address: "flashair-fixture.test", kind: FlashAirClient.kind, apiKey: "do-not-store")
+        let flashPrinter = store.printers.last!
+        precondition(flashPrinter.address == "http://flashair-fixture.test")
+        precondition(store.setRemoteRoute(for: flashPrinter, address: "proxy-fixture.test/flash", enabled: true))
         let withTCP = PrinterConnections(defaults: defaults, credentials: credentials)
         precondition(withTCP.printers == store.printers)
+        let savedAstro = withTCP.printers.first { $0.id == astroPrinter.id }!
+        let savedFlash = withTCP.printers.first { $0.id == flashPrinter.id }!
+        let persistedAstroKey = try withTCP.apiKey(for: savedAstro)
+        let persistedFlashKey = try withTCP.apiKey(for: savedFlash)
+        precondition(persistedAstroKey == astroKey && persistedFlashKey.isEmpty)
+        let savedStorageHosts = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
+        precondition(!savedStorageHosts.contains(astroKey) && !savedStorageHosts.contains("do-not-store"))
         let corrupt = Data("invalid json".utf8)
         defaults.set(corrupt, forKey: "orca.ios.printer-connections.v1")
         let damaged = PrinterConnections(defaults: defaults, credentials: credentials)
@@ -159,6 +175,8 @@ struct PrinterConnectionsSmoke {
         try await testRepetier(address: remoteRepetier.connectionAddress, apiKey: remoteRepetierKey)
         try await testPrintHostTransfers()
         try await testPrusaLink(address: remotePrusa.connectionAddress, options: restoredOptions)
+        try await testAstroBox(address: savedAstro.connectionAddress, key: persistedAstroKey)
+        try await testFlashAir(address: savedFlash.connectionAddress)
     }
 
     static func testDuet(address: String, password: String) async throws {
@@ -588,6 +606,161 @@ struct PrinterConnectionsSmoke {
         do { _ = try await compatible.upload(source: source, storage: nil, start: true); preconditionFailure("Failed credentials permitted an upload") }
         catch PrusaLinkError.credentials {}
         print("PASS: PrusaLink saved credential migration, Digest credential scope, direct PUT, filtered storage, job controls and legacy multipart")
+    }
+
+    static func testAstroBox(address: String, key: String) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrinterFixtureProtocol.self]
+        let session = PrinterHostHTTP.makeSession(configuration: config)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            session.invalidateAndCancel()
+            PrinterFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let source = directory.appendingPathComponent("Selected + #é.gcode")
+        let gcode = "; fixture\nG90\n"
+        try Data(gcode.utf8).write(to: source)
+        let client = try AstroBoxClient(address: address, apiKey: key, session: session)
+        var requests: [String] = []
+        var versionReply = (200, #"{"api":"0.1","text":"OctoPrint 1.0"}"#)
+        var uploadReply = (201, "")
+        PrinterFixtureProtocol.handler = { request in
+            let url = request.url!
+            precondition(url.host == "proxy-fixture.test" && url.scheme == "https" && url.query == nil)
+            precondition(request.value(forHTTPHeaderField: "X-Api-Key") == key)
+            requests.append(url.path)
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/astro/api/version"): return versionReply
+            case ("POST", "/astro/api/files/local"):
+                precondition(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+                return uploadReply
+            default: preconditionFailure("Unexpected AstroBox request \(url.path)")
+            }
+        }
+        do { _ = try await client.upload(source: source, start: true); preconditionFailure("Wrong host accepted") }
+        catch AstroBoxError.wrongServer {}
+        versionReply = (200, #"{"text":"AstroBox"}"#)
+        do { _ = try await client.upload(source: source, start: true); preconditionFailure("Malformed host accepted") }
+        catch PrinterFileTransferError.invalidResponse {}
+        versionReply = (401, "Private fixture key")
+        do { _ = try await client.upload(source: source, start: true); preconditionFailure("Rejected key accepted") }
+        catch PrinterFileTransferError.http(401) {}
+        precondition(requests == Array(repeating: "/astro/api/version", count: 3))
+
+        versionReply = (200, #"{"api":"0.1","text":"AstroBox 1.1"}"#)
+        try await client.connect()
+        precondition(requests.last == "/astro/api/version")
+        for start in [false, true] {
+            let folder = start ? "/jobs/print + #é/" : ""
+            let upload = try client.prepareUpload(source: source, folder: folder, start: start)
+            defer { try? FileManager.default.removeItem(at: upload.url) }
+            let body = try String(contentsOf: upload.url, encoding: .utf8)
+            precondition(body.contains("name=\"print\"\r\n\r\n\(start ? "true" : "false")\r\n"))
+            precondition(body.contains("name=\"path\"\r\n\r\n\(start ? "jobs/print + #é" : "")\r\n"))
+            precondition(body.contains("name=\"file\"; filename=\"\(source.lastPathComponent)\""))
+            precondition(body.contains(gcode))
+            let result = try await client.upload(source: source, folder: folder, start: start)
+            precondition(result == source.lastPathComponent)
+            precondition(Array(requests.suffix(2)) == ["/astro/api/version", "/astro/api/files/local"])
+        }
+        uploadReply = (200, #"{"error":"rejected"}"#)
+        do { _ = try await client.upload(source: source, start: true); preconditionFailure("Endpoint error was ignored") }
+        catch PrinterFileTransferError.invalidResponse {}
+        precondition(requests.count == 10)
+        do {
+            _ = try AstroBoxClient(address: address, apiKey: "bad\r\nheader", session: session)
+            preconditionFailure("An invalid API key was accepted")
+        } catch AstroBoxError.apiKey {}
+        let unkeyed = try AstroBoxClient(address: address, apiKey: "", session: session)
+        PrinterFixtureProtocol.handler = { request in
+            precondition(request.url?.path == "/astro/api/version" && request.value(forHTTPHeaderField: "X-Api-Key") == nil)
+            return (200, #"{"api":"0.1"}"#)
+        }
+        try await unkeyed.connect()
+        print("PASS: AstroBox version and credential handshake, destination path, and selected-file print flag")
+    }
+
+    static func testFlashAir(address: String) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrinterFixtureProtocol.self]
+        let session = PrinterHostHTTP.makeSession(configuration: config)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            session.invalidateAndCancel()
+            PrinterFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let source = directory.appendingPathComponent("Flash Air.gcode")
+        try Data("; fixture\nG90\n".utf8).write(to: source)
+        let client = try FlashAirClient(address: address, session: session)
+        let date = ISO8601DateFormatter().date(from: "2026-06-23T21:04:11Z")!
+        let utc = TimeZone(secondsFromGMT: 0)!
+        precondition(FlashAirClient.timestamp(date, timeZone: utc) == "0x5cd7a885")
+        let folder = "jobs/test + &% #é"
+        var requests: [String] = []
+        var enabled = true
+        var rejected: String?
+        var expectedDirectory = "/"
+        PrinterFixtureProtocol.handler = { request in
+            let url = request.url!
+            precondition(url.scheme == "http" && url.host == "proxy-fixture.test")
+            precondition(request.value(forHTTPHeaderField: "X-Api-Key") == nil)
+            precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let query = queryItems(url)
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/flash/command.cgi"):
+                precondition(query == ["op": "118"])
+                requests.append("probe")
+                return (200, enabled ? "1\r\n" : "0\r\n")
+            case ("GET", "/flash/upload.cgi") where query["WRITEPROTECT"] != nil:
+                precondition(query.count == 2 && query["WRITEPROTECT"] == "ON")
+                precondition(query["FTIME"]?.range(of: #"^0x[0-9a-f]{8}$"#, options: .regularExpression) != nil)
+                requests.append("protect")
+                return (200, rejected == "protect" ? "FAIL" : "SUCCESS")
+            case ("GET", "/flash/upload.cgi"):
+                precondition(query == ["UPDIR": expectedDirectory])
+                if expectedDirectory != "/" { precondition(url.absoluteString.contains("%2B") && url.absoluteString.contains("%26")) }
+                requests.append("folder")
+                return (200, rejected == "folder" ? "<html><body>NO SUCCESS</body></html>" : "<html><body>SUCCESS</body></html>")
+            case ("POST", "/flash/upload.cgi"):
+                precondition(query.isEmpty)
+                precondition(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+                requests.append("file")
+                return (200, rejected == "file" ? "FAIL" : "SUCCESS\r\n")
+            default: preconditionFailure("Unexpected FlashAir request \(url.path)")
+            }
+        }
+        try await client.connect()
+        precondition(requests == ["probe"])
+        do { _ = try await client.upload(source: source, folder: "jobs/../wrong"); preconditionFailure("Invalid folder accepted") }
+        catch PrinterFileTransferError.invalidFolder {}
+        precondition(requests == ["probe"])
+        enabled = false
+        do { _ = try await client.upload(source: source); preconditionFailure("Disabled uploads were ignored") }
+        catch FlashAirError.uploadDisabled {}
+        precondition(requests == ["probe", "probe"])
+        enabled = true
+        for (step, sequence) in [("protect", ["probe", "protect"]),
+                                 ("folder", ["probe", "protect", "folder"]),
+                                 ("file", ["probe", "protect", "folder", "file"])] {
+            requests = []
+            rejected = step
+            do { _ = try await client.upload(source: source); preconditionFailure("FlashAir rejection was ignored") }
+            catch FlashAirError.rejected {}
+            precondition(requests == sequence)
+        }
+        rejected = nil
+        for selectedFolder in ["", folder] {
+            requests = []
+            expectedDirectory = "/" + selectedFolder
+            let filename = try await client.upload(source: source, folder: selectedFolder)
+            precondition(filename == source.lastPathComponent)
+            precondition(requests == ["probe", "protect", "folder", "file"])
+        }
+        print("PASS: FlashAir read-only probe, packed timestamp, root and encoded folder, and sequenced upload failure handling")
     }
 
     static func queryItems(_ url: URL) -> [String: String] {
