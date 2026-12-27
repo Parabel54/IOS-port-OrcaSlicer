@@ -8032,7 +8032,7 @@ static size_t fill_clone_bed(Model &model, const DynamicPrintConfig &config, siz
     const auto initial = object.instances.size();
     if (count + initial > 100) {
         const auto box = solid_instance_bounds(object, template_index);
-        const auto offsets = clone_empty_cells(model, config, box, std::max(double(spacing), 1.), count);
+        const auto offsets = clone_empty_cells(model, config, box, std::max({double(spacing), prototype.brim_width, 1.}), count);
         for (const Vec2d &offset : offsets) {
             auto *copy = object.add_instance(source);
             copy->set_offset(copy->get_offset() + Vec3d(offset.x(), offset.y(), 0));
