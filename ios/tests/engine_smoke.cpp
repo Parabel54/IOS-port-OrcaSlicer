@@ -268,7 +268,10 @@ int main(int argc, char **argv)
                      orca_session_translate_object(layers.get(), 1, 30, 0, 0) == 0 &&
                      orca_session_set_option(layers.get(), "layer_height", "0.2") == 0 &&
                      orca_session_set_option(layers.get(), "initial_layer_print_height", "0.2") == 0,
-                     "variable-layer sphere and independent neighbor fixture")) return 4;
+                     "variable-layer sphere and independent neighbor fixture") ||
+            !require(orca_session_set_option(layers.get(), "use_relative_e_distances", "1") == 0 &&
+                     orca_session_set_option(layers.get(), "layer_change_gcode", "G92 E0") == 0,
+                     "variable-layer fixture uses relative extrusion with a layer reset")) return 4;
         const auto baseline = profile(0);
         if (!require(!baseline.second.empty() && !baseline.first.is_custom && baseline.first.min_height > 0 &&
                      baseline.first.max_height >= baseline.first.min_height && baseline.first.object_height > 0,
@@ -276,8 +279,11 @@ int main(int argc, char **argv)
             !require(orca_session_edit_layer_profile(layers.get(), 0, 0, 0, 0, 0) == 0,
                      "native adaptive variable-layer algorithm")) return 4;
         const auto adaptive = profile(0);
-        if (!require(adaptive.first.is_custom && adaptive.second.size() > baseline.second.size() &&
-                     !profile(1).first.is_custom, "adaptive profile affects only the chosen object")) return 4;
+        if (!require(adaptive.first.is_custom && adaptive.second.size() > baseline.second.size(),
+                     "adaptive profile adds a custom curve to the chosen object")) return 4;
+        const auto neighbor = profile(1);
+        if (!require(!neighbor.second.empty() && !neighbor.first.is_custom,
+                     "adaptive profile leaves the neighbor on its default curve")) return 4;
         double previous_z = -1;
         for (const auto &point : adaptive.second) {
             if (!require(std::isfinite(point.z) && std::isfinite(point.height) && point.z >= previous_z &&
@@ -302,9 +308,12 @@ int main(int argc, char **argv)
         const std::string saved_profile = directory + "/variable-layers.3mf";
         if (!require(smoothed.first.is_custom && !smoothed.second.empty() &&
                      orca_session_snapshot(layers.get(), saved_profile.c_str()) == 0 &&
-                     orca_session_edit_layer_profile(layers.get(), 0, 2, 0, 0, 0) == 0 && !profile(0).first.is_custom &&
-                     orca_session_restore_snapshot(layers.get(), saved_profile.c_str()) == 0,
-                     "profile reset and 3MF snapshot restoration")) return 4;
+                     orca_session_edit_layer_profile(layers.get(), 0, 2, 0, 0, 0) == 0,
+                     "save and reset the custom variable-layer profile")) return 4;
+        const auto reset = profile(0);
+        if (!require(!reset.second.empty() && !reset.first.is_custom, "reset returns to an effective default curve") ||
+            !require(orca_session_restore_snapshot(layers.get(), saved_profile.c_str()) == 0,
+                     "restore the variable-layer profile from its 3MF snapshot")) return 4;
         const auto restored = profile(0);
         if (!require(restored.first.is_custom && restored.second.size() == smoothed.second.size() &&
                      std::equal(restored.second.begin(), restored.second.end(), smoothed.second.begin(),
@@ -664,6 +673,61 @@ int main(int argc, char **argv)
         !require(std::fabs(std::strtof(loaded_height, nullptr) - 0.16f) < 0.0001f,
                  "Orca project restores layer height"))
         return 4;
+    {
+        const struct {
+            const char *filename;
+            bool is_orca;
+        } archives[] = {
+            {"orca-snapshot-project.3mf", true},
+            {"prusa-project.3mf", false},
+            {"slic3r-no-application.3mf", false},
+        };
+        const struct {
+            decltype(&orca_session_load_model) load;
+            bool append;
+            bool include_settings;
+        } imports[] = {
+            {orca_session_load_model, false, true},
+            {orca_session_add_model, true, true},
+            {orca_session_add_model_geometry, true, false},
+        };
+        for (const auto &archive : archives) {
+            const std::string path = directory + "/" + archive.filename;
+            for (const auto &mode : imports) {
+                std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+                    sample(orca_session_create(argv[2]), orca_session_destroy);
+                diagnostic_session = sample.get();
+                if (!sample) return 3;
+                if (!require(orca_session_set_option(sample.get(), "layer_height", "0.21") == 0 &&
+                             orca_session_set_option(sample.get(), "wall_loops", "3") == 0 &&
+                             orca_session_add_primitive(sample.get(), 0, 5, 5, 5) == 0,
+                             "prepare existing plate and settings for Slic3r 3MF import") ||
+                    !require(mode.load(sample.get(), path.c_str()) == 0, archive.filename)) return 4;
+
+                const bool restored = archive.is_orca && mode.include_settings;
+                const int first_imported = mode.append ? 1 : 0;
+                const int object_count = first_imported + (restored ? 1 : 2);
+                if (!require(orca_session_object_count(sample.get()) == object_count,
+                             "Slic3r import replaces or adds objects with the requested instance grouping")) return 4;
+                for (int object = first_imported; object < object_count; ++object) {
+                    char walls[64]{};
+                    const int result = orca_session_get_object_option(sample.get(), object, "wall_loops", walls, sizeof(walls));
+                    if (!require(orca_session_object_instance_count(sample.get(), object) == (restored ? 2 : 1),
+                                 "Slic3r import creates the expected instances for each object") ||
+                        !require(restored ? result == 0 && std::string(walls) == "5" : result == -2,
+                                 "Slic3r import applies object settings only for Orca project restoration")) return 4;
+                }
+                char height[64]{}, walls[64]{};
+                if (!require(orca_session_get_option(sample.get(), "layer_height", height, sizeof(height)) == 0 &&
+                             std::fabs(std::strtod(height, nullptr) - (restored ? 0.09 : 0.21)) < 1e-6 &&
+                             orca_session_get_option(sample.get(), "wall_loops", walls, sizeof(walls)) == 0 &&
+                             std::string(walls) == (restored ? "9" : "3"),
+                             "Slic3r import applies global settings only for Orca project restoration")) return 4;
+            }
+        }
+        std::printf("PASS: native Orca project restoration, foreign Slic3r imports and geometry-only additions\n");
+    }
+    diagnostic_session = session.get();
     float before[6]{}, after[6]{};
     if (!require(orca_session_model_bounds(session.get(), &before[0], &before[1], &before[2], &before[3], &before[4], &before[5]) == 0, "read pre-rotation bounds") ||
         !require(orca_session_rotate_object_axis(session.get(), 0, 2, 90) == 0, "rotate imported object around Z") ||

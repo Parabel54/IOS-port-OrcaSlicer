@@ -460,8 +460,11 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
             }
         }
         if (slic3r_archive) {
-            if (!restore_3mf(path, file_config, substitutions, &incoming)) {
-                s->set_error("Unable to read Slic3r 3MF project");
+            const bool loaded = include_settings
+                ? restore_3mf(path, file_config, substitutions, &incoming)
+                : load_3mf(path, file_config, substitutions, &incoming, true);
+            if (!loaded) {
+                s->set_error("Unable to read Slic3r 3MF");
                 return -3;
             }
             incoming.add_default_instances();

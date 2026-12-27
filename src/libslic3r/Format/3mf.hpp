@@ -56,8 +56,8 @@ private:
     // Load the content of a 3mf file into the given model and preset bundle.
     extern bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version);
 
-    // Restore a project written by store_3mf, retaining Orca options, layer
-    // profiles and shared instances. The ordinary Prusa import stays geometry-only.
+    // Restore Orca options, layer profiles and shared instances from a project
+    // written by store_3mf. Other generators use the same import rules as load_3mf.
     extern bool restore_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model);
 
     // Save the given model and the config data contained in the given Print into a 3mf file.

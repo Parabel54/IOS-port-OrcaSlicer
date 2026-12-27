@@ -20,6 +20,7 @@
 #include "libslic3r/MultiNozzleUtils.hpp"
 #include "libslic3r/ProjectTask.hpp"
 #include "libslic3r/PublishSettings.hpp"
+#include "libslic3r_version.h"
 
 #include "test_utils.hpp"
 
@@ -112,9 +113,14 @@ namespace Catch {
 
 using namespace Slic3r;
 
-TEST_CASE("Project restoration retains settings and shared instances while geometry import keeps its defaults", "[3MF][Regression]")
+static bool replace_in_3mf_entry(const std::string& path, const std::string& suffix, const std::string& from, const std::string& to);
+
+TEST_CASE("Only explicit restoration of Orca 3MF projects retains settings and shared instances", "[3MF][Regression]")
 {
     const bool restore_project = GENERATE(false, true);
+    const std::string application = GENERATE("OrcaSlicer-" SLIC3R_VERSION, "PrusaSlicer-2.9.0", "");
+    const bool restore_settings = restore_project && application == "OrcaSlicer-" SLIC3R_VERSION;
+    CAPTURE(restore_project, application);
     ScopedTemporaryDir backup("orca_3mf_restore");
     ScopedTemporaryFile file(".3mf");
     Model original;
@@ -134,6 +140,11 @@ TEST_CASE("Project restoration retains settings and shared instances while geome
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_key_value("layer_height", new ConfigOptionFloat(0.17));
     REQUIRE(store_3mf(file.string().c_str(), &original, &config, false));
+    if (application != "OrcaSlicer-" SLIC3R_VERSION) {
+        const std::string source = "<metadata name=\"Application\">OrcaSlicer-" SLIC3R_VERSION "</metadata>";
+        const std::string replacement = application.empty() ? "" : "<metadata name=\"Application\">" + application + "</metadata>";
+        REQUIRE(replace_in_3mf_entry(file.string(), "3dmodel.model", source, replacement));
+    }
 
     Model restored;
     DynamicPrintConfig restored_config;
@@ -143,17 +154,19 @@ TEST_CASE("Project restoration retains settings and shared instances while geome
     else
         REQUIRE(load_3mf(file.string().c_str(), restored_config, context, &restored, true));
 
-    REQUIRE(restored.objects.size() == (restore_project ? 2 : 3));
+    REQUIRE(restored.objects.size() == (restore_settings ? 2 : 3));
     const ModelObject *result = restored.objects.front();
-    REQUIRE(result->instances.size() == (restore_project ? 2 : 1));
-    REQUIRE(result->config.has("wall_loops") == restore_project);
-    REQUIRE(result->config.has("enable_support") == restore_project);
-    REQUIRE(result->volumes.front()->config.has("wall_loops") == restore_project);
-    REQUIRE(restored_config.has("layer_height") == restore_project);
-    REQUIRE(result->layer_height_profile.empty() == !restore_project);
-    REQUIRE(result->layer_config_ranges.empty() == !restore_project);
+    REQUIRE(result->instances.size() == (restore_settings ? 2 : 1));
+    REQUIRE(result->instances.front()->get_offset().isApprox(object->instances.front()->get_offset()));
+    REQUIRE(result->volumes.size() == 1);
+    REQUIRE(result->config.has("wall_loops") == restore_settings);
+    REQUIRE(result->config.has("enable_support") == restore_settings);
+    REQUIRE(result->volumes.front()->config.has("wall_loops") == restore_settings);
+    REQUIRE(restored_config.has("layer_height") == restore_settings);
+    REQUIRE(result->layer_height_profile.empty() == !restore_settings);
+    REQUIRE(result->layer_config_ranges.empty() == !restore_settings);
     REQUIRE_FALSE(restored.objects[1]->config.has("wall_loops"));
-    if (restore_project) {
+    if (restore_settings) {
         REQUIRE(result->config.opt_int("wall_loops") == 5);
         REQUIRE(result->config.get().opt_bool("enable_support"));
         REQUIRE(result->volumes.front()->config.opt_int("wall_loops") == 7);
@@ -161,8 +174,12 @@ TEST_CASE("Project restoration retains settings and shared instances while geome
         REQUIRE(result->layer_height_profile.get() == object->layer_height_profile.get());
         REQUIRE(result->layer_config_ranges.size() == 1);
         REQUIRE(result->layer_config_ranges.begin()->second.opt_int("wall_loops") == 6);
-        for (size_t i = 0; i < 2; ++i)
-            REQUIRE(result->instances[i]->get_offset().isApprox(object->instances[i]->get_offset()));
+        REQUIRE(result->instances.back()->get_offset().isApprox(object->instances.back()->get_offset()));
+    } else {
+        const ModelObject *copy = restored.objects.back();
+        REQUIRE(copy->instances.size() == 1);
+        REQUIRE(copy->instances.front()->get_offset().isApprox(object->instances.back()->get_offset()));
+        REQUIRE_FALSE(copy->config.has("wall_loops"));
     }
 }
 

@@ -563,9 +563,9 @@ ModelVolumeType type_from_string(const std::string &s)
         // Version of the 3mf file
         unsigned int m_version;
         bool m_check_version;
-        // Project saves/Undo need the full Orca state. Ordinary Prusa import
-        // deliberately filters settings and separates instances for desktop.
+        // Restore full Orca state only when both the caller and model metadata opt in.
         bool m_restore_project = false;
+        bool m_is_orca_project = false;
 
         // Semantic version of PrusaSlicer, that generated this 3MF.
         boost::optional<Semver> m_prusaslicer_generator_version;
@@ -730,6 +730,7 @@ ModelVolumeType type_from_string(const std::string &s)
         m_mm_painting_version = 0;
         m_check_version = check_version;
         m_restore_project = restore_project;
+        m_is_orca_project = false;
         m_model = &model;
         m_unit_factor = 1.0f;
         m_curr_object.reset();
@@ -810,6 +811,8 @@ ModelVolumeType type_from_string(const std::string &s)
             }
         }
 
+        m_restore_project = m_restore_project && m_is_orca_project;
+
         // we then loop again the entries to read other files stored in the archive
         for (mz_uint i = 0; i < num_entries; ++i) {
             if (mz_zip_reader_file_stat(&archive, i, &stat)) {
@@ -836,7 +839,7 @@ ModelVolumeType type_from_string(const std::string &s)
                     // extract slic3r print config file
                     _extract_print_config_from_archive(archive, stat, config, config_substitutions, filename);
                 }
-                // only read the model config for Prusa 3mf
+                // Model metadata also describes geometry and is filtered on import.
                 if (boost::algorithm::iequals(name, MODEL_CONFIG_FILE)) {
                     // extract slic3r model config file
                     if (!_extract_model_config_from_archive(archive, stat, model)) {
@@ -1876,9 +1879,7 @@ ModelVolumeType type_from_string(const std::string &s)
     {
         m_curr_characters.clear();
 
-        std::string name = get_attribute_value_string(attributes, num_attributes, NAME_ATTR);
-        if (!name.empty())
-            m_curr_metadata_name = name;
+        m_curr_metadata_name = get_attribute_value_string(attributes, num_attributes, NAME_ATTR);
 
         return true;
     }
@@ -1902,6 +1903,7 @@ ModelVolumeType type_from_string(const std::string &s)
         } else if (m_curr_metadata_name == "Application") {
             // Generator application of the 3MF.
             // SLIC3R_APP_KEY - SLIC3R_VERSION
+            m_is_orca_project = boost::starts_with(m_curr_characters, "OrcaSlicer-");
             if (boost::starts_with(m_curr_characters, "PrusaSlicer-"))
                 m_prusaslicer_generator_version = Semver::parse(m_curr_characters.substr(12));
         } else if (m_curr_metadata_name == SLIC3RPE_FDM_SUPPORTS_PAINTING_VERSION) {
