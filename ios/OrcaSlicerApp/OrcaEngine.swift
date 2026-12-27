@@ -3635,8 +3635,10 @@ final class OrcaEngine: ObservableObject {
                 return outPath.withCString { dest in
                     library.withCString { modules in
                         if var settings = fuzzy {
+                            // Swift needs a concrete C function reference before conditional selection.
+                            let insetRunner: orca_inset_runner = orca_run_bundled_inset
                             return orca_session_slice_with_layer_plugins(sess, dest, modules, inset ?? 0,
-                                inset == nil ? nil : orca_run_bundled_inset, &settings, orca_run_bundled_fuzzy)
+                                inset == nil ? nil : insetRunner, &settings, orca_run_bundled_fuzzy)
                         }
                         return orca_session_slice_with_inset(sess, dest, modules, inset ?? 0, orca_run_bundled_inset)
                     }
