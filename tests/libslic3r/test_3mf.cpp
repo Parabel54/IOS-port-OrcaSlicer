@@ -174,6 +174,8 @@ TEST_CASE("Only explicit restoration of Orca 3MF projects retains settings and s
         REQUIRE(result->layer_height_profile.get() == object->layer_height_profile.get());
         REQUIRE(result->layer_config_ranges.size() == 1);
         REQUIRE(result->layer_config_ranges.begin()->second.opt_int("wall_loops") == 6);
+        REQUIRE(result->layer_config_ranges.begin()->second.has("layer_height"));
+        REQUIRE_THAT(result->layer_config_ranges.begin()->second.opt_float("layer_height"), Catch::Matchers::WithinAbs(0.17, 1e-9));
         REQUIRE(result->instances.back()->get_offset().isApprox(object->instances.back()->get_offset()));
     } else {
         const ModelObject *copy = restored.objects.back();

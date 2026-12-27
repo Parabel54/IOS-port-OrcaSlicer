@@ -674,6 +674,22 @@ ORCA_API int orca_session_get_object_option(
 ORCA_API int orca_session_erase_object_option(
     orca_session_t *s, int index, const char *key);
 
+/** Desktop TabPrintPart and TabPrintLayer use PrintRegionConfig keys.
+ * Scope 0 is the object, 1 a solid part (as in model_part_name), 2 a height
+ * range in ascending Z order. Child is zero-based and ignored for scope 0.
+ * Get returns -2 for an inherited option. Passing NULL to set resets it. */
+ORCA_API int orca_override_supported(int scope, const char *key);
+ORCA_API int orca_session_get_override(orca_session_t *s, int object, int scope, int child,
+                                       const char *key, char *buf, size_t len);
+ORCA_API int orca_session_set_override(orca_session_t *s, int object, int scope, int child,
+                                       const char *key, const char *value);
+
+ORCA_API int orca_session_range_count(orca_session_t *s, int object);
+ORCA_API int orca_session_range_bounds(orca_session_t *s, int object, int range, double *lo, double *hi);
+/** Insert (-1) or move an existing range. Returns its new sorted index, or a negative error. */
+ORCA_API int orca_session_put_range(orca_session_t *s, int object, int range, double lo, double hi);
+ORCA_API int orca_session_remove_range(orca_session_t *s, int object, int range);
+
 /** Native variable-layer profile, with Z referenced to the object's print base. */
 typedef struct orca_layer_height_point { double z, height; } orca_layer_height_point_t;
 typedef struct orca_layer_profile_info {

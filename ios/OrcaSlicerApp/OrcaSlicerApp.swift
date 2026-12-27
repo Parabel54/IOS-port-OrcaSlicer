@@ -236,7 +236,7 @@ struct OrcaRootView: View {
                         HStack(spacing: 0) {
                             // Available bounds also cover iPad split view and Stage Manager.
                             if geo.size.width >= 860 && geo.size.height >= 500 && sidebarVisible {
-                                processSheet.frame(width: min(340, geo.size.width * 0.32))
+                                processSheet().frame(width: min(340, geo.size.width * 0.32))
                                 Divider()
                             }
                             VStack(spacing: 0) {
@@ -314,7 +314,7 @@ struct OrcaRootView: View {
     private var primaryPresentations: AnyView {
         AnyView(rootLayout
         .sheet(isPresented: $showProcess, onDismiss: presentPendingDocumentPicker) {
-            processSheet
+            processSheet(onClose: { showProcess = false })
                 .presentationDetents([.medium, .large], selection: $settingsDetent)
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(.dark)
@@ -564,7 +564,8 @@ struct OrcaRootView: View {
                     .frame(width: 44, height: 44)
                     .background(OrcaTheme.elevated)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
+            }.accessibilityLabel("Print settings")
+            .accessibilityIdentifier("print-settings")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
@@ -3720,8 +3721,8 @@ struct OrcaRootView: View {
         })
     }
 
-    private var processSheet: AnyView {
-        AnyView(ProcessSettingsBrowser(engine: engine, onChanged: {
+    private func processSheet(onClose: (() -> Void)? = nil) -> AnyView {
+        AnyView(ProcessSettingsBrowser(engine: engine, onClose: onClose, onChanged: {
             syncProcessFieldsFromEngine()
             status = engine.lastMessage
         }))

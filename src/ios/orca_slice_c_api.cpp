@@ -3973,78 +3973,210 @@ static void invalidate_object_slice(orca_session_t *s)
     s->role_names.clear(); s->role_meters.clear(); s->role_grams.clear();
 }
 
-int orca_session_set_object_option(
-    orca_session_t *s, int index, const char *key, const char *value)
+static ModelVolume *model_part_at(ModelObject *object, int index)
 {
-    if (!s || !s->has_model || !key || !value || index < 0
-        || index >= int(s->model.objects.size()))
-        return -1;
+    if (!object || index < 0) return nullptr;
+    for (ModelVolume *volume : object->volumes)
+        if (volume && volume->is_model_part() && index-- == 0) return volume;
+    return nullptr;
+}
+
+int orca_override_supported(int scope, const char *key)
+{
+    if (scope == 0) return orca_object_option_supported(key);
+    if ((scope != 1 && scope != 2) || !key || !*key) return 0;
+    // TabPrintPart and TabPrintLayer share regional settings. Only height
+    // ranges accept a different layer height. Both can assign a filament.
+    static const auto keys = PrintRegionConfig().keys();
+    const auto *def = lookup_option_def(key);
+    return def && !def->readonly && (std::strcmp(key, "extruder") == 0 ||
+        (scope == 2 && std::strcmp(key, "layer_height") == 0) ||
+        std::find(keys.begin(), keys.end(), key) != keys.end());
+}
+
+static ModelObject *override_object(orca_session_t *s, int index)
+{
+    if (!s || !s->has_model || index < 0 || index >= int(s->model.objects.size())) return nullptr;
+    return s->model.objects[size_t(index)];
+}
+
+static ModelConfig *override_config(ModelObject *object, int scope, int child)
+{
+    if (!object) return nullptr;
+    if (scope == 0) return &object->config;
+    if (scope == 1) {
+        auto *part = model_part_at(object, child);
+        return part ? &part->config : nullptr;
+    }
+    auto &ranges = object->layer_config_ranges;
+    if (scope != 2 || child < 0 || size_t(child) >= ranges.size()) return nullptr;
+    return &std::next(ranges.begin(), child)->second;
+}
+
+static double inherited_layer_height(orca_session_t *s, const ModelObject &object)
+{
+    ensure_default_config(s);
+    const double height = object.config.has("layer_height") ? object.config.opt_float("layer_height")
+                                                          : s->config.opt_float("layer_height");
+    if (!std::isfinite(height) || height <= 0)
+        throw std::runtime_error(_u8L("Choose a positive object layer height first"));
+    return height;
+}
+
+int orca_session_range_count(orca_session_t *s, int index)
+{
+    auto *object = override_object(s, index);
+    return object ? int(object->layer_config_ranges.size()) : 0;
+}
+
+int orca_session_range_bounds(orca_session_t *s, int index, int range, double *lo, double *hi)
+{
+    if (!lo || !hi || range < 0 || range >= orca_session_range_count(s, index)) return -1;
+    const auto &ranges = s->model.objects[size_t(index)]->layer_config_ranges;
+    const auto &bounds = std::next(ranges.begin(), range)->first;
+    *lo = bounds.first;
+    *hi = bounds.second;
+    return 0;
+}
+
+int orca_session_put_range(orca_session_t *s, int index, int range, double lo, double hi)
+{
+    auto *object = override_object(s, index);
+    if (!object) return -1;
     s->clear_error();
     try {
-        ModelObject *obj = s->model.objects[size_t(index)];
-        if (!obj) return -2;
-        if (!orca_object_option_supported(key)) {
-            s->set_error("This setting is not available per object"); return -3;
+        auto &ranges = object->layer_config_ranges;
+        if (range < -1 || range >= int(ranges.size()) || !std::isfinite(lo) || !std::isfinite(hi) ||
+            lo < 0 || hi - lo < 0.001 || hi > 100000) {
+            s->set_error(_u8L("Enter a valid start and end height in millimeters"));
+            return -2;
         }
-        // A bad enum/number must not leave a partially changed override behind.
-        DynamicPrintConfig staged = obj->config.get();
-        staged.set_deserialize_strict(key, value);
-        if (std::strcmp(key, "extruder") == 0 && staged.opt_int("extruder") < 0) {
-            s->set_error("Filament must be global (0) or a positive slot"); return -3;
+        auto previous = range < 0 ? ranges.end() : std::next(ranges.begin(), range);
+        const t_layer_height_range bounds{lo, hi};
+        if (previous != ranges.end() && previous->first == bounds) return range;
+        for (auto it = ranges.begin(); it != ranges.end(); ++it) {
+            if (it != previous && it->first.first < hi && lo < it->first.second) {
+                s->set_error(_u8L("Height ranges cannot overlap"));
+                return -2;
+            }
         }
-        obj->config.assign_config(std::move(staged));
+        ModelConfig config;
+        if (previous != ranges.end()) config.assign_config(previous->second);
+        else {
+            config.set_key_value("layer_height", new ConfigOptionFloat(inherited_layer_height(s, *object)));
+            config.set_key_value("extruder", new ConfigOptionInt(0));
+        }
+        const auto inserted = ranges.emplace(bounds, config);
+        if (!inserted.second) return -2;
+        if (previous != ranges.end()) ranges.erase(previous);
         invalidate_object_slice(s);
-        return 0;
+        return int(std::distance(ranges.begin(), inserted.first));
     } catch (const std::exception &ex) {
-        s->set_error(std::string("set_object_option: ") + ex.what());
+        s->set_error(ex.what());
         return -3;
     }
 }
 
-int orca_session_get_object_option(
-    orca_session_t *s, int index, const char *key, char *buf, size_t buf_len)
+int orca_session_remove_range(orca_session_t *s, int index, int range)
 {
-    if (!s || !buf || buf_len == 0 || !key || index < 0
-        || index >= int(s->model.objects.size()))
-        return -1;
+    if (range < 0 || range >= orca_session_range_count(s, index)) return -1;
+    s->clear_error();
+    auto &ranges = s->model.objects[size_t(index)]->layer_config_ranges;
+    ranges.erase(std::next(ranges.begin(), range));
+    invalidate_object_slice(s);
+    return 0;
+}
+
+int orca_session_set_override(orca_session_t *s, int index, int scope, int child, const char *key, const char *value)
+{
+    auto *object = override_object(s, index);
+    auto *config = override_config(object, scope, child);
+    if (!config || !key) return -1;
+    s->clear_error();
+    try {
+        if (!orca_override_supported(scope, key)) {
+            s->set_error(_u8L("This setting is unavailable for the selected item"));
+            return -3;
+        }
+        const bool height = std::strcmp(key, "layer_height") == 0;
+        const bool filament = std::strcmp(key, "extruder") == 0;
+        DynamicPrintConfig staged = config->get();
+        if (value) {
+            staged.set_deserialize_strict(key, value);
+            if (filament && staged.opt_int(key) < 0)
+                throw std::runtime_error(_u8L("Choose a valid filament"));
+            if (height && scope == 2) {
+                if (!object->layer_height_profile.empty())
+                    throw std::runtime_error(_u8L("Reset variable layer heights before changing the height of a range"));
+                ensure_default_config(s);
+                const double h = staged.opt_float(key);
+                const int slot = staged.has("extruder") && staged.opt_int("extruder") > 0 ?
+                    staged.opt_int("extruder") : (object->config.has("extruder") ? object->config.opt_int("extruder") : 0);
+                const auto *mapping = s->config.option<ConfigOptionInts>("filament_map");
+                const auto *diameters = s->config.option<ConfigOptionFloats>("nozzle_diameter");
+                const int nozzle = slot > 0 && mapping && size_t(slot) <= mapping->values.size()
+                    ? mapping->values[size_t(slot - 1)] : 1;
+                if (!diameters || nozzle < 1 || size_t(nozzle) > diameters->values.size())
+                    throw std::runtime_error(_u8L("Select a valid nozzle for this filament"));
+                if (!std::isfinite(h) || h < Slicing::min_layer_height_from_nozzle(s->config, nozzle) ||
+                    h > Slicing::max_layer_height_from_nozzle(s->config, nozzle))
+                    throw std::runtime_error(_u8L("Layer height is outside the selected nozzle's limits"));
+            }
+        } else if (scope == 2 && height) {
+            // layer_height_profile_from_ranges needs an explicit thickness.
+            staged.set_key_value(key, new ConfigOptionFloat(inherited_layer_height(s, *object)));
+        } else if (scope == 2 && filament) {
+            staged.set_key_value(key, new ConfigOptionInt(0));
+        } else {
+            staged.erase(key);
+        }
+        if (staged != config->get()) {
+            config->assign_config(std::move(staged));
+            invalidate_object_slice(s);
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -3;
+    }
+}
+
+int orca_session_get_override(orca_session_t *s, int index, int scope, int child,
+                              const char *key, char *buf, size_t len)
+{
+    if (!buf || len == 0 || !key) return -1;
     buf[0] = '\0';
     try {
-        ModelObject *obj = s->model.objects[size_t(index)];
-        if (!obj || !obj->config.has(key))
-            return -2; // not overridden
-        std::string val = obj->config.opt_serialize(key);
-        if (val.size() >= buf_len) {
+        const auto *config = override_config(override_object(s, index), scope, child);
+        if (!config) return -1;
+        if (!config->has(key)) return -2;
+        const std::string val = config->opt_serialize(key);
+        if (val.size() >= len) {
             s->set_error("buffer too small");
             return -3;
         }
         std::memcpy(buf, val.c_str(), val.size() + 1);
         return 0;
     } catch (const std::exception &ex) {
-        s->set_error(std::string("get_object_option: ") + ex.what());
+        s->set_error(ex.what());
         return -4;
     }
 }
 
-int orca_session_erase_object_option(
-    orca_session_t *s, int index, const char *key)
+// Keep the original object-only ABI for existing callers.
+int orca_session_set_object_option(orca_session_t *s, int index, const char *key, const char *value)
 {
-    if (!s || !s->has_model || !key || index < 0
-        || index >= int(s->model.objects.size()))
-        return -1;
-    s->clear_error();
-    try {
-        ModelObject *obj = s->model.objects[size_t(index)];
-        if (!obj)
-            return -2;
-        if (obj->config.has(key)) {
-            obj->config.erase(key);
-            invalidate_object_slice(s);
-        }
-        return 0;
-    } catch (const std::exception &ex) {
-        s->set_error(std::string("erase_object_option: ") + ex.what());
-        return -3;
-    }
+    return value ? orca_session_set_override(s, index, 0, 0, key, value) : -1;
+}
+
+int orca_session_get_object_option(orca_session_t *s, int index, const char *key, char *buf, size_t len)
+{
+    return orca_session_get_override(s, index, 0, 0, key, buf, len);
+}
+
+int orca_session_erase_object_option(orca_session_t *s, int index, const char *key)
+{
+    return orca_session_set_override(s, index, 0, 0, key, nullptr);
 }
 
 static SlicingParameters layer_profile_parameters(orca_session_t *s, int index)
@@ -5143,14 +5275,6 @@ int orca_session_simplify_mesh(
         s->set_error("simplify_mesh: unknown error");
         return -4;
     }
-}
-
-static ModelVolume *model_part_at(ModelObject *object, int index)
-{
-    if (!object || index < 0) return nullptr;
-    for (ModelVolume *volume : object->volumes)
-        if (volume && volume->is_model_part() && index-- == 0) return volume;
-    return nullptr;
 }
 
 int orca_session_model_part_count(orca_session_t *s, int object_index)

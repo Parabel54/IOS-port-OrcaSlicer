@@ -278,6 +278,8 @@ final class OrcaEngine: ObservableObject {
             ("rotate", { self.rotate(axis: 2, degrees: 45) }),
             ("scale", { self.scale(factor: 2) }),
             ("mirror", { self.mirror(axis: 0) }),
+            ("part", { _ = await self.editMesh(.overrideValue(object: 0, target: .part(0), key: "wall_loops", value: "7")) }),
+            ("range", { _ = await self.editMesh(.heightRange(object: 0, index: -1, bounds: .init(low: 1, high: 3))) }),
             ("duplicate", { _ = await self.duplicateObject(at: 0) }),
             ("delete", { _ = await self.deleteObject(at: 0) }),
             ("clear", { self.clearPlate() }),
@@ -2134,7 +2136,8 @@ final class OrcaEngine: ObservableObject {
                 type: ConfigOptionEntry.Kind(rawValue: Int(type)) ?? .other,
                 value: value,
                 enumChoices: [],
-                supportsObjectOverride: key.withCString { orca_object_option_supported($0) == 1 }
+                supportsObjectOverride: key.withCString { orca_object_option_supported($0) == 1 },
+                supportsPartOverride: key.withCString { orca_override_supported(1, $0) == 1 }
             ))
         }
         return out
@@ -2981,6 +2984,24 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: history did not return to the imported model"
         }
         selectedObjectIndex = 0
+        let oldPartValue = getObjectOption(index: 0, key: "wall_loops", target: .part(0))
+        guard heightRanges(object: 0).isEmpty,
+              await editMesh(.heightRange(object: 0, index: -1, bounds: .init(low: 1, high: 3))),
+              await editMesh(.overrideValue(object: 0, target: .range(0), key: "wall_loops", value: "6")),
+              await editMesh(.overrideValue(object: 0, target: .part(0), key: "wall_loops", value: oldPartValue == "7" ? "8" : "7"))
+        else { return "FAIL: part and height range edits" }
+        undo()
+        guard getObjectOption(index: 0, key: "wall_loops", target: .part(0)) == oldPartValue,
+              getObjectOption(index: 0, key: "wall_loops", target: .range(0)) == "6" else {
+            return "FAIL: part Undo changed the height range"
+        }
+        undo()
+        undo()
+        guard heightRanges(object: 0).isEmpty else { return "FAIL: height range Undo" }
+        redo()
+        guard heightRanges(object: 0) == [.init(low: 1, high: 3)] else { return "FAIL: height range Redo" }
+        undo()
+        selectedObjectIndex = 0
         let depths = (undoStack.count, redoStack.count)
         guard await editMesh(.copies(originalCopies)), await editMesh(.copies(-1)) == false,
               undoStack.count == depths.0, redoStack.count == depths.1 else {
@@ -3061,18 +3082,54 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    func getObjectOption(index: Int, key: String) -> String? {
+    enum OverrideTarget: Hashable, Sendable {
+        case object
+        case part(Int)
+        case range(Int)
+
+        var scope: Int32 {
+            switch self { case .object: return 0; case .part: return 1; case .range: return 2 }
+        }
+        var child: Int32 {
+            switch self {
+            case .object: return 0
+            case .part(let i), .range(let i): return Int32(clamping: i)
+            }
+        }
+    }
+
+    struct HeightRange: Equatable, Sendable {
+        let low: Double
+        let high: Double
+    }
+
+    func heightRanges(object: Int) -> [HeightRange] {
+        #if ORCA_LINKED
+        guard let session, objectNames.indices.contains(object),
+              !sessionBusy, !sliceRunning, !presetsLoading else { return [] }
+        let index = Int32(object)
+        return (0..<orca_session_range_count(session, index)).compactMap { range in
+            var lo = 0.0, hi = 0.0
+            guard orca_session_range_bounds(session, index, range, &lo, &hi) == 0 else { return nil }
+            return HeightRange(low: lo, high: hi)
+        }
+        #else
+        return []
+        #endif
+    }
+
+    func getObjectOption(index: Int, key: String, target: OverrideTarget = .object) -> String? {
         guard !sessionBusy, !sliceRunning, !presetsLoading else { return nil }
-        return readObjectOption(index: index, key: key)
+        return readObjectOption(index: index, key: key, target: target)
     }
 
     // Internal refreshes run after the native task finishes, while the host's
     // busy flag remains set until its enclosing import/edit method returns.
-    private func readObjectOption(index: Int, key: String) -> String? {
+    private func readObjectOption(index: Int, key: String, target: OverrideTarget = .object) -> String? {
         #if ORCA_LINKED
         guard let s = session, index >= 0 else { return nil }
         return key.withCString { k in
-            NativeOptionReader.read { buffer, count in orca_session_get_object_option(s, Int32(index), k, buffer, count) }
+            NativeOptionReader.read { buffer, count in orca_session_get_override(s, Int32(index), target.scope, target.child, k, buffer, count) }
         }
         #else
         return nil
@@ -3487,6 +3544,8 @@ final class OrcaEngine: ObservableObject {
         case split(toObjects: Bool, part: Int, dropToBed: Bool)
         case layOnFace(SIMD3<Float>)
         case layerHeights(object: Int, action: LayerHeightEdit)
+        case overrideValue(object: Int, target: OverrideTarget, key: String, value: String?)
+        case heightRange(object: Int, index: Int, bounds: HeightRange?)
         case copies(Int)
         case simplify(Int)
         case cut(position: Float, axis: Int, upper: Bool, lower: Bool)
@@ -3501,6 +3560,8 @@ final class OrcaEngine: ObservableObject {
             case .split(let objects, _, _): return objects ? String(localized: "Split to objects") : String(localized: "Split to parts")
             case .layOnFace: return String(localized: "Lay on face")
             case .layerHeights: return String(localized: "Variable layer height")
+            case .overrideValue: return String(localized: "Change print settings")
+            case .heightRange: return String(localized: "Edit height range")
             case .copies: return String(localized: "Set number of copies")
             case .simplify: return String(localized: "Simplify mesh")
             case .cut: return String(localized: "Cut model")
@@ -3510,7 +3571,7 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
-            case .split, .layOnFace, .layerHeights, .copies: return true
+            case .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange: return true
             default: return false
             }
         }
@@ -3531,7 +3592,8 @@ final class OrcaEngine: ObservableObject {
         case .delete(let target): index = target; wholePlate = false
         case .clearPlate: index = -1; wholePlate = true
         case .repair: index = selectedObjectIndex; wholePlate = index < 0
-        case .layerHeights(let target, _): index = target; wholePlate = false
+        case .layerHeights(let target, _), .overrideValue(let target, _, _, _), .heightRange(let target, _, _):
+            index = target; wholePlate = false
         default: index = selectedObjectIndex; wholePlate = false
         }
         if !wholePlate && !objectNames.indices.contains(index) {
@@ -3556,6 +3618,14 @@ final class OrcaEngine: ObservableObject {
             if case .smooth(let radius, _) = action, !(1...10).contains(radius) {
                 lastMessage = String(localized: "Choose a smoothing radius between 1 and 10"); return false
             }
+        case .overrideValue(_, let target, let key, let value):
+            if getObjectOption(index: index, key: key, target: target) == value { return true }
+        case .heightRange(_, let range, let bounds):
+            let current = heightRanges(object: index)
+            guard (range == -1 && bounds != nil) || current.indices.contains(range) else {
+                lastMessage = String(localized: "Choose a height range"); return false
+            }
+            if current.indices.contains(range), current[range] == bounds { return true }
         case .repair, .duplicate, .delete, .clearPlate: break
         case .split(_, let part, _):
             guard part >= 0 && part <= Int(Int32.max) else { lastMessage = "Choose a valid part"; return false }
@@ -3592,6 +3662,21 @@ final class OrcaEngine: ObservableObject {
                 code = orca_session_split_model(s, Int32(index), Int32(part), objects ? 1 : 0, drop ? 1 : 0)
             case .layOnFace(let point):
                 code = orca_session_lay_on_face(s, Int32(index), point.x, point.y, point.z)
+            case .overrideValue(_, let target, let key, let value):
+                code = key.withCString { k in
+                    if let value {
+                        return value.withCString {
+                            orca_session_set_override(s, Int32(index), target.scope, target.child, k, $0)
+                        }
+                    }
+                    return orca_session_set_override(s, Int32(index), target.scope, target.child, k, nil)
+                }
+            case .heightRange(_, let range, let bounds):
+                if let bounds {
+                    code = orca_session_put_range(s, Int32(index), Int32(range), bounds.low, bounds.high)
+                } else {
+                    code = orca_session_remove_range(s, Int32(index), Int32(range))
+                }
             case .layerHeights(_, let action):
                 switch action {
                 case .adaptive(let quality): code = orca_session_edit_layer_profile(s, Int32(index), 0, quality, 0, 0)
@@ -3627,6 +3712,17 @@ final class OrcaEngine: ObservableObject {
         if result.0 >= 0 || result.2 { recordUndoSnapshot(snapshot, label: edit.undoLabel) }
         else { try? FileManager.default.removeItem(at: snapshot) }
         if result.0 < 0 && (!result.3 || edit.preservesModelOnFailure) { lastMessage = result.1; return false }
+        if result.0 >= 0, case .overrideValue(_, _, let key, _) = edit {
+            invalidateSlice()
+            if key == "extruder" { refreshObjectFilamentColors() }
+            lastMessage = String(localized: "Updated print settings")
+            return true
+        }
+        if result.0 >= 0, case .heightRange = edit {
+            invalidateSlice()
+            lastMessage = String(localized: "Updated height ranges")
+            return true
+        }
         if result.0 >= 0, case .layerHeights = edit {
             invalidateSlice()
             lastMessage = String(localized: "Updated variable layer heights")

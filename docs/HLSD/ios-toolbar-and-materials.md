@@ -30,8 +30,15 @@ The toolbar and settings tab open the same browser. Inherited and overridden
 values remain distinct, with per-key reset. The bridge rejects global/printer
 keys as object overrides and stages strict deserialization before committing.
 Object edits do not save into a global preset; native 3MF preserves them.
-Per-part/height-range editors and desktop dependent-control rules require
-separate UI support.
+The Objects tab targets a whole object, one solid part, or a height range.
+Parts use desktop PrintRegionConfig keys. Height ranges add layer height.
+A missing child value resolves through the object and global settings.
+Ranges can touch but cannot overlap. Their native settings follow their
+bounds when moved in Z. New ranges copy the current layer height and use
+the object's filament. Resetting a range thickness restores a concrete
+parent height because the slicer consumes an explicit value. Variable
+layer profiles take precedence until reset. These editors use the
+background snapshot dispatcher for a single undoable edit per action.
 
 ## Model tools and ownership
 

@@ -119,6 +119,53 @@ int main(int argc, char **argv)
                      orca_session_get_object_option(objects.get(), 1, "wall_loops", value, sizeof(value)) != 0,
                      "3MF snapshot retains global and isolated object overrides")) return 4;
         std::printf("PASS: native object setting ownership, isolation, strict edits, reset and 3MF persistence\n");
+        if (!require(orca_override_supported(1, "wall_loops") && orca_override_supported(2, "wall_loops") &&
+                     !orca_override_supported(1, "enable_support") && !orca_override_supported(1, "layer_height") &&
+                     orca_override_supported(2, "layer_height") && !orca_override_supported(2, "nozzle_diameter"),
+                     "part and height settings match desktop region ownership")) return 4;
+        auto read = [&](int scope, int child, const char *key) {
+            return orca_session_get_override(objects.get(), 0, scope, child, key, value, sizeof(value)) == 0
+                ? std::string(value) : std::string();
+        };
+        if (!require(orca_session_set_override(objects.get(), 0, 1, 0, "wall_loops", "7") == 0 &&
+                     orca_session_set_override(objects.get(), 0, 1, 0, "wall_loops", "bad") < 0 &&
+                     orca_session_set_override(objects.get(), 0, 1, 0, "enable_support", "0") < 0 &&
+                     orca_session_set_override(objects.get(), 0, 1, 1, "wall_loops", "8") < 0 &&
+                     read(1, 0, "wall_loops") == "7" && read(0, 0, "wall_loops") == "5",
+                     "strict part edits are isolated and cannot address missing volumes")) return 4;
+        double lo = 0, hi = 0;
+        if (!require(orca_session_put_range(objects.get(), 0, -1, 3, 6) == 0 &&
+                     orca_session_put_range(objects.get(), 0, -1, 1, 3) == 0 &&
+                     orca_session_put_range(objects.get(), 0, -1, 2, 4) < 0 &&
+                     orca_session_put_range(objects.get(), 0, 0, -1, 1) < 0 &&
+                     orca_session_put_range(objects.get(), 0, 0, 2, 2) < 0 &&
+                     orca_session_put_range(objects.get(), 0, 0, 0, std::numeric_limits<double>::infinity()) < 0 &&
+                     orca_session_range_count(objects.get(), 0) == 2 && orca_session_range_count(objects.get(), 1) == 0 &&
+                     orca_session_range_bounds(objects.get(), 0, 1, &lo, &hi) == 0 && lo == 3 && hi == 6 &&
+                     read(2, 0, "layer_height") == "0.17",
+                     "new height ranges are ordered, nonoverlapping and inherit the print thickness")) return 4;
+        const auto range_snapshot = directory + "/part-and-range.3mf";
+        if (!require(orca_session_set_override(objects.get(), 0, 2, 0, "wall_loops", "9") == 0 &&
+                     orca_session_set_override(objects.get(), 0, 2, 0, "layer_height", "0.12") == 0 &&
+                     orca_session_set_override(objects.get(), 0, 2, 0, "layer_height", "5") < 0 &&
+                     orca_session_put_range(objects.get(), 0, 0, 6, 8) == 1 &&
+                     orca_session_put_range(objects.get(), 0, 1, 5, 8) < 0 &&
+                     read(2, 1, "layer_height") == "0.12" && read(2, 1, "wall_loops") == "9" &&
+                     read(2, 0, "wall_loops").empty() && read(1, 0, "wall_loops") == "7" &&
+                     orca_session_snapshot(objects.get(), range_snapshot.c_str()) == 0,
+                     "moving a range keeps only its own overrides and rejects invalid layer heights")) return 4;
+        if (!require(orca_session_remove_range(objects.get(), 0, 1) == 0 &&
+                     orca_session_remove_range(objects.get(), 0, 1) < 0 &&
+                     orca_session_set_override(objects.get(), 0, 1, 0, "wall_loops", nullptr) == 0 &&
+                     read(1, 0, "wall_loops").empty() &&
+                     orca_session_restore_snapshot(objects.get(), range_snapshot.c_str()) == 0 &&
+                     orca_session_range_count(objects.get(), 0) == 2 &&
+                     read(2, 1, "wall_loops") == "9" && read(1, 0, "wall_loops") == "7" &&
+                     read(0, 0, "wall_loops") == "5" &&
+                     orca_session_set_override(objects.get(), 0, 2, 1, "layer_height", nullptr) == 0 &&
+                     read(2, 1, "layer_height") == "0.17",
+                     "part and range resets and 3MF restore preserve parent values")) return 4;
+        std::printf("PASS: native part and height range ownership, ordering, reset, validation and 3MF persistence\n");
     }
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
@@ -675,6 +722,11 @@ int main(int argc, char **argv)
                      "split parts bounds")) return 4;
         for (int axis = 0; axis < 6; ++axis)
             if (!require(std::fabs(before[axis] - after[axis]) < 0.001f, "parts preserve world bounds")) return 4;
+        char regional[64]{};
+        if (!require(orca_session_set_override(split.get(), 0, 1, 1, "wall_loops", "8") == 0 &&
+                     orca_session_get_override(split.get(), 0, 1, 0, "wall_loops", regional, sizeof(regional)) == -2 &&
+                     orca_session_get_override(split.get(), 0, 1, 1, "wall_loops", regional, sizeof(regional)) == 0 &&
+                     std::string(regional) == "8", "part overrides do not leak into a sibling part")) return 4;
         const std::string snapshot = directory + "/split-parts.3mf";
         if (!require(orca_session_snapshot(split.get(), snapshot.c_str()) == 0, "snapshot split parts") ||
             !require(orca_session_split_model(split.get(), 0, 0, 1, 0) == 2 &&

@@ -19,6 +19,7 @@
 
 #include "3mf.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <boost/spirit/home/qi/parse.hpp>
 #include <boost/spirit/home/qi/numeric/int.hpp>
@@ -960,6 +961,21 @@ ModelVolumeType type_from_string(const std::string &s)
                 volumes_ptr = &volumes;
             }
 
+            // Older projects may have regional overrides without a thickness.
+            // layer_height_profile_from_ranges always reads an explicit layer_height.
+            for (auto &[bounds, options] : model_object->layer_config_ranges) {
+                if (!options.has("layer_height")) {
+                    const double height = model_object->config.has("layer_height") ? model_object->config.opt_float("layer_height") :
+                                          config.has("layer_height") ? config.opt_float("layer_height") : PrintObjectConfig().layer_height.value;
+                    options.set_key_value("layer_height", new ConfigOptionFloat(height));
+                }
+                const double height = options.opt_float("layer_height");
+                if (!std::isfinite(height) || height <= 0) {
+                    add_error("Invalid layer height in 3MF height range");
+                    return false;
+                }
+            }
+
             if (!_generate_volumes(*model_object, obj_geometry->second, *volumes_ptr, config_substitutions))
                 return false;
         }
@@ -1183,6 +1199,10 @@ ModelVolumeType type_from_string(const std::string &s)
                     pt::ptree range_tree = range.second;
                     double min_z = range_tree.get<double>("<xmlattr>.min_z");
                     double max_z = range_tree.get<double>("<xmlattr>.max_z");
+                    if (!std::isfinite(min_z) || !std::isfinite(max_z) || min_z < 0 || min_z >= max_z) {
+                        add_error("Invalid 3MF height range");
+                        continue;
+                    }
 
                     // get Z range information
                     DynamicPrintConfig config;
@@ -1903,7 +1923,7 @@ ModelVolumeType type_from_string(const std::string &s)
         } else if (m_curr_metadata_name == "Application") {
             // Generator application of the 3MF.
             // SLIC3R_APP_KEY - SLIC3R_VERSION
-            m_is_orca_project = boost::starts_with(m_curr_characters, "OrcaSlicer-");
+            m_is_orca_project = boost::starts_with(m_curr_characters, SLIC3R_APP_KEY "-");
             if (boost::starts_with(m_curr_characters, "PrusaSlicer-"))
                 m_prusaslicer_generator_version = Semver::parse(m_curr_characters.substr(12));
         } else if (m_curr_metadata_name == SLIC3RPE_FDM_SUPPORTS_PAINTING_VERSION) {

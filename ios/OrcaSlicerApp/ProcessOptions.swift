@@ -37,6 +37,7 @@ struct ConfigOptionEntry: Identifiable, Hashable {
     var value: String
     let enumChoices: [ProcessEnumChoice]
     var supportsObjectOverride = false
+    var supportsPartOverride = false
 
     var displayCategory: String {
         category.isEmpty ? "Other" : category
@@ -248,6 +249,15 @@ struct ProcessSettingsBrowser: View {
     @AppStorage("orca.settings.scope") private var scope = 0
     @AppStorage("orca.settings.visibility") private var mode = 0
     @State private var objectScope = false
+    @State private var target: OrcaEngine.OverrideTarget = .object
+    @State private var parts: [String] = []
+    @State private var ranges: [OrcaEngine.HeightRange] = []
+    @State private var showRange = false
+    @State private var confirmDelete = false
+    @State private var editingRange = -1
+    @State private var lowerText = ""
+    @State private var upperText = ""
+    @State private var rangeError: String?
     @State private var objectDrafts: [String: String] = [:]
     @State private var saveName = ""
     @State private var savePreset = false
@@ -278,12 +288,21 @@ struct ProcessSettingsBrowser: View {
 
     private var scopedEntries: [ConfigOptionEntry] {
         entries.filter { entry in
-            entry.scope == activeScope && entry.mode <= mode &&
-                (!objectScope || (entry.supportsObjectOverride && entry.key != "extruder"))
+            guard entry.scope == activeScope && entry.mode <= mode else { return false }
+            guard objectScope else { return true }
+            guard entry.key != "extruder" else { return false }
+            switch target {
+            case .object: return entry.supportsObjectOverride
+            case .part: return entry.supportsPartOverride
+            case .range: return entry.supportsPartOverride || entry.key == "layer_height"
+            }
         }.map { entry in
             guard objectScope else { return entry }
             var result = entry
-            result.value = engine.getObjectOption(index: engine.selectedObjectIndex, key: entry.key) ?? entry.value
+            let index = engine.selectedObjectIndex
+            result.value = engine.getObjectOption(index: index, key: entry.key, target: target)
+                ?? (target == .object ? nil : engine.getObjectOption(index: index, key: entry.key))
+                ?? entry.value
             return result
         }
     }
@@ -413,9 +432,12 @@ struct ProcessSettingsBrowser: View {
             .onChange(of: scope) { _ in categoryFilter = DesktopSettings.pages[activeScope]?.first ?? "" }
             .onChange(of: objectScope) { _ in
                 categoryFilter = DesktopSettings.pages[activeScope]?.first ?? ""
-                objectDrafts = [:]; applyError = nil
+                if objectScope { openObjectSettings() }
             }
-            .onChange(of: engine.selectedObjectIndex) { _ in objectDrafts = [:]; applyError = nil }
+            .onChange(of: target) { _ in objectDrafts.removeAll(); applyError = nil }
+            .onChange(of: engine.selectedObjectIndex) { _ in refreshTargets() }
+            .onChange(of: engine.meshRevision) { _ in if objectScope { refreshTargets() } }
+            .sheet(isPresented: $showRange) { rangeEditor }
             .onChange(of: engine.selectedPrinter) { _ in reload() }
             .onChange(of: engine.selectedFilament) { _ in reload() }
             .onChange(of: engine.selectedProcess) { _ in reload() }
@@ -427,7 +449,7 @@ struct ProcessSettingsBrowser: View {
                             Text(engine.optionHelp(entry.key) ?? "This setting has no additional description.")
                                 .textSelection(.enabled)
                             if objectScope {
-                                Text("Changes here apply only to the selected object.").font(.callout).foregroundStyle(.secondary)
+                                Text("Changes apply only to the selected object, part or height range.").font(.callout).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding()
                     }
@@ -515,6 +537,144 @@ struct ProcessSettingsBrowser: View {
         }
     }
 
+    private var resetTitle: LocalizedStringKey {
+        return target == .object ? "Use global value" : "Use object value"
+    }
+
+    private func settingSource(_ key: String, overridden: Bool) -> LocalizedStringKey {
+        if overridden {
+            switch target {
+            case .object: return "Object override"
+            case .part: return "Part override"
+            case .range: return "Height range"
+            }
+        }
+        if target != .object && engine.getObjectOption(index: engine.selectedObjectIndex, key: key) != nil {
+            return "Using object value"
+        }
+        return "Using global value"
+    }
+
+    private func openObjectSettings() {
+        if engine.selectedObjectIndex < 0 && engine.objectNames.count == 1 {
+            engine.selectObject(at: 0)
+        }
+        refreshTargets()
+    }
+
+    private func refreshTargets() {
+        let index = engine.selectedObjectIndex
+        target = .object
+        parts = engine.modelPartNames(object: index)
+        ranges = engine.heightRanges(object: index)
+        objectDrafts.removeAll()
+        applyError = nil
+    }
+
+    @ViewBuilder
+    private var targetPicker: some View {
+        Picker("Apply to", selection: $target) {
+            Text("Whole object").tag(OrcaEngine.OverrideTarget.object)
+            ForEach(parts.indices, id: \.self) { i in
+                Text("Part \(i + 1) · \(parts[i])").tag(OrcaEngine.OverrideTarget.part(i))
+            }
+            ForEach(ranges.indices, id: \.self) { i in
+                let range = ranges[i]
+                Text("Z \(range.low.formatted())–\(range.high.formatted()) mm")
+                    .tag(OrcaEngine.OverrideTarget.range(i))
+            }
+        }
+        .accessibilityIdentifier("settings-override-target")
+        if case let .range(index) = target, ranges.indices.contains(index) {
+            Button("Edit height range…") { startRangeEdit(index) }
+            Button("Delete height range", role: .destructive) { confirmDelete = true }
+                .confirmationDialog("Delete this range and its settings?", isPresented: $confirmDelete) {
+                    Button("Delete height range", role: .destructive) { changeRange(index, bounds: nil) }
+                }
+        }
+        Button("Add height range…") { startRangeEdit(-1) }
+    }
+
+    private func startRangeEdit(_ index: Int) {
+        editingRange = index
+        let last = ranges.last?.high ?? 0
+        let bounds = ranges.indices.contains(index) ? ranges[index] : .init(low: last, high: last + 2)
+        let style = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.fractionLength(0...6))
+        lowerText = bounds.low.formatted(style)
+        upperText = bounds.high.formatted(style)
+        rangeError = nil
+        showRange = true
+    }
+
+    private func parseHeight(_ input: String) -> Double? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let separator = Locale.current.decimalSeparator ?? "."
+        let normalized = text.replacingOccurrences(of: separator, with: ".")
+        guard normalized.filter({ $0 == "." }).count <= 1, normalized.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
+        return Double(normalized) ?? (try? Double(text, format: .number, lenient: false))
+    }
+
+    private var rangeEditor: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Start Z (mm)") {
+                        TextField("Start height", text: $lowerText).keyboardType(.decimalPad)
+                    }
+                    LabeledContent("End Z (mm)") {
+                        TextField("End height", text: $upperText).keyboardType(.decimalPad)
+                    }
+                } footer: {
+                    Text("Measure from the bottom of the object. Ranges may touch but cannot overlap. A custom variable layer profile takes priority over these layer heights.")
+                }.multilineTextAlignment(.trailing)
+                if let rangeError { Text(rangeError).foregroundStyle(.red) }
+            }
+            .navigationTitle("Height range")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showRange = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let low = parseHeight(lowerText),
+                              let high = parseHeight(upperText),
+                              low.isFinite, high.isFinite, low >= 0, high > low else {
+                            rangeError = String(localized: "Enter nonnegative heights with the end above the start.")
+                            return
+                        }
+                        changeRange(editingRange, bounds: .init(low: low, high: high))
+                    }
+                }
+            }
+            .disabled(engine.sessionBusy)
+        }
+        .interactiveDismissDisabled(engine.sessionBusy)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func changeRange(_ index: Int, bounds: OrcaEngine.HeightRange?) {
+        let object = engine.selectedObjectIndex
+        Task { @MainActor in
+            guard await engine.editMesh(.heightRange(object: object, index: index, bounds: bounds)) else {
+                if showRange { rangeError = engine.lastMessage } else { applyError = engine.lastMessage }
+                return
+            }
+            showRange = false
+            refreshTargets()
+            if let bounds, let newIndex = ranges.firstIndex(of: bounds) { target = .range(newIndex) }
+            onChanged?()
+        }
+    }
+
+    private func applyOverride(_ key: String, value: String?) {
+        let object = engine.selectedObjectIndex, selected = target
+        Task { @MainActor in
+            let ok = await engine.editMesh(.overrideValue(object: object, target: selected, key: key, value: value))
+            guard object == engine.selectedObjectIndex, selected == target else { return }
+            applyError = ok ? nil : engine.lastMessage
+            if ok { objectDrafts.removeValue(forKey: key); onChanged?() }
+        }
+    }
+
     private var objectSettings: some View {
         VStack(spacing: 0) {
             Picker("Setting visibility", selection: $mode) {
@@ -539,16 +699,17 @@ struct ProcessSettingsBrowser: View {
                 }
                 if engine.objectNames.indices.contains(engine.selectedObjectIndex) {
                     Section {
+                        targetPicker
                         Picker("Filament", selection: Binding(get: {
-                            Int(engine.getObjectOption(index: engine.selectedObjectIndex, key: "extruder") ?? "0") ?? 0
+                            Int(engine.getObjectOption(index: engine.selectedObjectIndex, key: "extruder", target: target) ?? "0") ?? 0
                         }, set: {
                             apply("extruder", value: String($0))
                         })) {
-                            Text("Use global").tag(0)
+                            Text(target == .object ? "Use global" : "Use object").tag(0)
                             ForEach(0..<engine.projectFilamentColors.count, id: \.self) { Text("Filament \($0 + 1)").tag($0 + 1) }
                         }
                     } footer: {
-                        Text("Changes apply only to this object. Use global value removes an override. Save the project as 3MF to keep object settings.")
+                        Text("Parts and height ranges inherit object settings. Save the project as 3MF to keep your changes.")
                     }
                     ForEach(grouped, id: \.0) { title, rows in
                         Section(title) { ForEach(rows) { entry in optionRow(entry) } }
@@ -627,16 +788,12 @@ struct ProcessSettingsBrowser: View {
                 }
             } else { stackedOption(entry) }
             if objectScope {
-                let overridden = engine.getObjectOption(index: engine.selectedObjectIndex, key: entry.key) != nil
+                let overridden = engine.getObjectOption(index: engine.selectedObjectIndex, key: entry.key, target: target) != nil
                 HStack {
-                    Text(overridden ? "Object override" : "Using global value").font(.caption).foregroundStyle(themeMuted)
+                    Text(settingSource(entry.key, overridden: overridden)).font(.caption).foregroundStyle(themeMuted)
                     Spacer()
                     if overridden {
-                        Button("Use global value") {
-                            let ok = engine.eraseObjectOption(index: engine.selectedObjectIndex, key: entry.key)
-                            applyError = ok ? nil : engine.lastMessage
-                            if ok { objectDrafts.removeValue(forKey: entry.key); onChanged?() }
-                        }.font(.caption)
+                        Button(resetTitle) { applyOverride(entry.key, value: nil) }.font(.caption)
                     }
                 }
             }
@@ -749,9 +906,7 @@ struct ProcessSettingsBrowser: View {
 
     private func apply(_ key: String, value: String) {
         if objectScope {
-            let ok = engine.setObjectOption(index: engine.selectedObjectIndex, key: key, value: value)
-            applyError = ok ? nil : engine.lastMessage
-            if ok { objectDrafts.removeValue(forKey: key); onChanged?() }
+            applyOverride(key, value: value)
             return
         }
         let ok = engine.applyConfigOption(key: key, value: value)
@@ -773,6 +928,7 @@ struct ProcessSettingsBrowser: View {
     }
 
     private func reload() {
+        if objectScope { openObjectSettings() }
         isLoading = true
         applyError = nil
         // Session C ABI is not thread-safe; snapshot on main (hundreds of keys is fine).
