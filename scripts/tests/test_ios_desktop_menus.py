@@ -221,6 +221,8 @@ class DesktopMenusTests(unittest.TestCase):
         if read is read_tree:
             self.assertIn('engine.recentModelPaths', app)
             self.assertIn('engine.forgetRecent(', app)
+            for command in ('cut', 'copy', 'paste'):
+                self.assertIn(f'editModelClipboard(.{command},', app)
             self.assertIn('await engine.startNewProject()', app)
             self.assertIn('engine.saveProject3MF(allPlates: true)', app)
         else:

@@ -433,6 +433,21 @@ ORCA_API int orca_session_model_info(
  */
 ORCA_API int orca_session_duplicate_object(orca_session_t *s, int index);
 
+/** Replace the session's model clipboard with a native copy of the selection.
+ * Object -1 selects the whole plate. Copy and part are zero-based, with -1
+ * meaning the whole object. Parts are indexed among solid volumes.
+ * In cut mode the selected geometry is also removed. Returns 0 on success.
+ * A failure preserves both the editing model and the previous clipboard.
+ */
+ORCA_API int orca_session_capture_model_selection(orca_session_t *s, int object, int copy, int part, int cut);
+
+/** Paste the session clipboard. A part needs a destination object index;
+ * a copied object or plate creates independent objects on the active plate.
+ * Returns the destination/first new object index, or a negative error.
+ * The clipboard survives repeated paste, plate changes and snapshot restore.
+ */
+ORCA_API int orca_session_paste_model_selection(orca_session_t *s, int object);
+
 /** Number of instances of one object, or <0 for an invalid object. */
 ORCA_API int orca_session_object_instance_count(orca_session_t *s, int index);
 

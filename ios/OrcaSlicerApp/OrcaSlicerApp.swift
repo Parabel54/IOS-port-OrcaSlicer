@@ -613,6 +613,9 @@ struct OrcaRootView: View {
             }
             .disabled(!engine.canRedo)
             Menu {
+                if mainTab == .prepare {
+                    Menu("Edit") { modelClipboardMenuItems() }
+                }
                 cameraViewMenu
                 Button("Object settings…") {
                     showObjectSettings = true
@@ -3461,6 +3464,9 @@ struct OrcaRootView: View {
                     }
                 }
             transformTargetPicker
+            if transformTarget != .object {
+                Menu("Edit selection") { modelClipboardMenuItems(target: transformTarget) }
+            }
             if gizmoMode == .scale {
                 Toggle("Uniform scale", isOn: $uniformScale)
                 numericField(uniformScale ? "Scale (%)" : "X scale (%)", text: $scaleX)
@@ -3504,6 +3510,36 @@ struct OrcaRootView: View {
         .onChange(of: engine.meshRevision) { _ in transformTarget = .object }
         .onChange(of: engine.selectedObjectIndex) { _ in transformTarget = .object }
         .onDisappear { transformTarget = .object })
+    }
+
+    @ViewBuilder
+    private func modelClipboardMenuItems(target: OrcaEngine.TransformTarget = .object) -> some View {
+        let busy = isSlicing || engine.sessionBusy || engine.sliceRunning || engine.presetsLoading
+        Button { editModelClipboard(.cut, target: target) } label: {
+            Label("Cut", systemImage: "scissors")
+        }
+        .disabled(busy || !engine.hasModel)
+        .accessibilityIdentifier("cut-model-selection")
+        Button { editModelClipboard(.copy, target: target) } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+        }
+        .disabled(busy || !engine.hasModel)
+        .accessibilityIdentifier("copy-model-selection")
+        Button { editModelClipboard(.paste, target: target) } label: {
+            Label("Paste", systemImage: "clipboard")
+        }
+        .disabled(busy || !engine.canPasteModel)
+        .accessibilityIdentifier("paste-model-selection")
+    }
+
+    private func editModelClipboard(_ action: OrcaEngine.ModelClipboardAction, target: OrcaEngine.TransformTarget) {
+        Task { @MainActor in
+            if await engine.editModelClipboard(action, target: target) {
+                status = engine.lastMessage
+            } else {
+                operationError = engine.lastMessage
+            }
+        }
     }
 
     private var objectPickerRow: some View {

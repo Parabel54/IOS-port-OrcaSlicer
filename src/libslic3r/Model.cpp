@@ -1412,9 +1412,11 @@ ModelVolume *ModelObject::add_volume(TriangleMesh &&mesh, ModelVolumeType type /
     return v;
 }
 
-ModelVolume* ModelObject::add_volume(const ModelVolume &other, ModelVolumeType type /*= ModelVolumeType::INVALID*/)
+ModelVolume* ModelObject::add_volume(const ModelVolume &other, ModelVolumeType type, bool fresh_identity)
 {
     ModelVolume* v = new ModelVolume(this, other);
+    if (fresh_identity)
+        v->set_new_unique_id();
     if (type != ModelVolumeType::INVALID && v->type() != type)
         v->set_type(type);
 

@@ -53,9 +53,9 @@ Desktop commands work with the desktop model selection, which can span objects, 
 | --- | --- | --- |
 | `Edit → Undo` | All | Available. Header Undo restores the active plate's editing snapshot, including its calibration state. iOS has no Design workspace history. |
 | `Edit → Redo` | All | Available. Header Redo restores the next active-plate snapshot. |
-| `Edit → Cut` | All | Missing. There is no model clipboard. The mesh Cut tool splits geometry with a plane. |
-| `Edit → Copy` | All | Missing. There is no clipboard command for model selection. Duplicate and Copies modify the current plate. |
-| `Edit → Paste` | All | Missing. No app action pastes model objects, selected parts or copies from a clipboard into a plate. |
+| `Edit → Cut` | All | Available. **Edit → Cut** moves the selected object or all objects to the model clipboard. **Edit selection** also targets a linked copy or a solid part. Cut supports Undo. |
+| `Edit → Copy` | All | Available. **Edit → Copy** retains model geometry, overrides and paint for pasting within the app, including across plates. Copy leaves the slice intact. |
+| `Edit → Paste` | All | Available. **Edit → Paste** inserts independent objects or copies on the current plate. Pasting a part requires selecting a destination object. Desktop keyboard shortcuts are pending. |
 | `Edit → Delete Selected` | Windows, Linux | Partial. **Objects and tools → Delete** removes the selected object, or clears the active plate when **All** is selected. The desktop selection can delete a selected set of objects, copies or parts. |
 | `Edit → Delete All` | All | Partial. **Objects and tools → Clear** removes objects from the active plate and can be undone. It does not delete objects from inactive plates. |
 | `Edit → Clone Selected` | All | Partial. **Duplicate** creates an independent object and **Copies** adjusts linked instances. No desktop `CloneDialog` for a grid of the current selection. |

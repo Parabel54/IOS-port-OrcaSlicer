@@ -19,6 +19,7 @@
 #include <exception>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -106,7 +107,13 @@ struct SlicedPlateExport {
     PlateData plate;
 };
 
+struct ModelClipboard {
+    Model model;
+    ObjectID part_source{0};
+};
+
 struct orca_session {
+    std::unique_ptr<ModelClipboard> model_clipboard;
     std::string resources_path;
     std::string data_dir_path;
     std::string last_error;
@@ -5299,6 +5306,231 @@ static ModelVolume *model_part_at(ModelObject *object, int index)
     for (ModelVolume *volume : object->volumes)
         if (volume && volume->is_model_part() && index-- == 0) return volume;
     return nullptr;
+}
+
+// A material id belongs to a model. Give collisions a new name while keeping
+// volumes copied together linked to the same material and config.
+static t_model_material_id copy_clipboard_material(Model &destination, const ModelVolume &volume,
+    std::map<t_model_material_id, t_model_material_id> &copied)
+{
+    const ModelMaterial *material = volume.material();
+    const auto source_id = volume.material_id();
+    if (source_id.empty() || !material)
+        return {};
+    auto [entry, inserted] = copied.try_emplace(source_id, source_id);
+    if (inserted) {
+        for (size_t suffix = 1; destination.get_material(entry->second); ++suffix)
+            entry->second = source_id + "(" + std::to_string(suffix) + ")";
+        auto *copy = destination.add_material(entry->second);
+        copy->attributes = material->attributes;
+        copy->config.assign_config(material->config);
+    }
+    return entry->second;
+}
+
+static void finish_clipboard_edit(orca_session_t *s, Model &&staged)
+{
+    s->model = std::move(staged);
+    s->has_model = !s->model.objects.empty();
+    s->has_explode_baseline = false;
+    s->explode_baseline_offsets.clear();
+    s->explode_factor_current = 0.f;
+    s->explode_saved = false;
+    s->explode_origin_offsets.clear();
+    invalidate_object_slice(s);
+}
+
+int orca_session_capture_model_selection(orca_session_t *s, int object, int copy, int part, int cut)
+{
+    if (!s) return -1;
+    s->clear_error();
+    if (!s->has_model || object < -1 || copy < -1 || part < -1 || (copy >= 0 && part >= 0) ||
+        (object < 0 && (copy >= 0 || part >= 0)) || object >= int(s->model.objects.size()) ||
+        (cut != 0 && cut != 1)) {
+        s->set_error(_u8L("Select model geometry to copy or cut"));
+        return -1;
+    }
+
+    try {
+        ModelObject *source = object < 0 ? nullptr : s->model.objects[size_t(object)];
+        if (copy >= 0 && size_t(copy) >= source->instances.size())
+            throw std::runtime_error(_u8L("The selected copy is unavailable"));
+        const ModelVolume *source_part = model_part_at(source, part);
+        if (part >= 0 && !source_part)
+            throw std::runtime_error(_u8L("The selected part is unavailable"));
+        if (cut && source_part &&
+            std::none_of(source->volumes.begin(), source->volumes.end(), [source_part](const ModelVolume *volume) {
+                return volume != source_part && volume->is_model_part();
+            }))
+            throw std::runtime_error(_u8L("Cut the whole object to remove its only solid part"));
+
+        auto next = std::make_unique<ModelClipboard>();
+        std::map<t_model_material_id, t_model_material_id> materials;
+        if (source_part) {
+            next->part_source = source->id();
+            ModelObject *copy_object = next->model.add_object();
+            const auto material = copy_clipboard_material(next->model, *source_part, materials);
+            auto *volume = copy_object->add_volume(*source_part, ModelVolumeType::INVALID, true);
+            volume->set_material_id(material);
+        } else {
+            const size_t first = object < 0 ? 0 : size_t(object);
+            const size_t end = object < 0 ? s->model.objects.size() : first + 1;
+            for (size_t index = first; index < end; ++index) {
+                const ModelObject &original = *s->model.objects[index];
+                ModelObject *copy_object = next->model.add_object(original);
+                copy_object->config.assign_config(original.config);
+                copy_object->cut_connectors = original.cut_connectors;
+                for (size_t i = 0; i < original.volumes.size(); ++i)
+                    copy_object->volumes[i]->set_material_id(
+                        copy_clipboard_material(next->model, *original.volumes[i], materials));
+                if (copy >= 0)
+                    for (size_t i = copy_object->instances.size(); i-- > 0;)
+                        if (i != size_t(copy))
+                            copy_object->delete_instance(i);
+            }
+        }
+
+        if (cut) {
+            Model staged = s->model;
+            if (object < 0) {
+                staged.clear_objects();
+            } else if (source_part) {
+                auto *target = staged.objects[size_t(object)];
+                const auto found = std::find(source->volumes.begin(), source->volumes.end(), source_part);
+                target->delete_volume(size_t(found - source->volumes.begin()));
+                target->invalidate_cut();
+            } else if (copy >= 0 && source->instances.size() > 1) {
+                staged.objects[size_t(object)]->delete_instance(size_t(copy));
+            } else {
+                staged.delete_object(size_t(object));
+            }
+            finish_clipboard_edit(s, std::move(staged));
+        }
+        s->model_clipboard = std::move(next);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not copy the model selection"));
+        return -2;
+    }
+}
+
+static Vec3d clipboard_paste_offset(const orca_session_t &session, const Model &source)
+{
+    const BoundingBoxf3 group = source.bounding_box_exact();
+    if (!group.defined) return Vec3d::Zero();
+    BoundingBoxf bed(Vec2d::Zero(), Vec2d(220, 220));
+    if (const auto *area = session.config.option<ConfigOptionPoints>("printable_area"); area && !area->values.empty()) {
+        bed = BoundingBoxf{};
+        for (const Vec2d &point : area->values)
+            bed.merge(point);
+    }
+
+    std::vector<BoundingBoxf> occupied;
+    for (const ModelObject *object : session.model.objects)
+        for (size_t instance = 0; instance < object->instances.size(); ++instance) {
+            const BoundingBoxf3 box = object->instance_bounding_box(instance);
+            if (box.defined)
+                occupied.emplace_back(box.min.head<2>(), box.max.head<2>());
+        }
+    const Vec2d center = bed.center() - group.center().head<2>();
+    const double dx = group.size().x() + 2.0, dy = group.size().y() + 2.0;
+    const std::array<Vec2d, 6> candidates{Vec2d::Zero(), Vec2d(dx, 0), Vec2d(0, dy),
+                                         Vec2d(-dx, 0), Vec2d(0, -dy), center};
+    for (const auto &offset : candidates) {
+        const BoundingBoxf footprint(group.min.head<2>() + offset, group.max.head<2>() + offset);
+        if (bed.contains(footprint) && std::none_of(occupied.begin(), occupied.end(),
+            [&footprint](const BoundingBoxf &other) { return footprint.overlap(other); }))
+            return Vec3d(offset.x(), offset.y(), 0);
+    }
+    return Vec3d(center.x(), center.y(), 0);
+}
+
+int orca_session_paste_model_selection(orca_session_t *s, int object)
+{
+    if (!s) return -1;
+    s->clear_error();
+    if (!s->model_clipboard) {
+        s->set_error(_u8L("Copy or cut a model before pasting"));
+        return -1;
+    }
+    const ModelClipboard &clipboard = *s->model_clipboard;
+    if (clipboard.part_source.valid() && (object < 0 || object >= int(s->model.objects.size()))) {
+        s->set_error(_u8L("Select an object to paste the part into"));
+        return -1;
+    }
+
+    try {
+        Model staged = s->model;
+        std::map<t_model_material_id, t_model_material_id> materials;
+        int destination = object;
+        if (clipboard.part_source.valid()) {
+            ModelObject *target = staged.objects[size_t(object)];
+            const ModelVolume &source = *clipboard.model.objects.front()->volumes.front();
+            const BoundingBoxf3 target_box = target->raw_mesh_bounding_box();
+            const auto material = copy_clipboard_material(staged, source, materials);
+            ModelVolume *volume = target->add_volume(source, ModelVolumeType::INVALID, true);
+            volume->set_material_id(material);
+            volume->invalidate_cut_info();
+            if (clipboard.part_source != target->id()) {
+                const auto box = source.mesh().bounding_box().transformed(source.get_matrix());
+                volume->translate(Vec3d(target_box.max.x() - box.min.x() + 2,
+                                       target_box.min.y() - box.min.y(), target_box.min.z() - box.min.z()));
+            }
+            target->invalidate_bounding_box();
+        } else {
+            destination = int(staged.objects.size());
+            const Vec3d offset = clipboard_paste_offset(*s, clipboard.model);
+            std::map<size_t, CutObjectBase> cut_groups;
+            std::set<size_t> cut_ids;
+            std::set<size_t> instance_ids;
+            for (const ModelObject *existing : staged.objects) {
+                if (existing->is_cut()) cut_ids.insert(existing->cut_id.id().id);
+                for (const ModelInstance *instance : existing->instances) {
+                    instance_ids.insert(instance->id().id);
+                    if (instance->loaded_id > 0) instance_ids.insert(instance->loaded_id);
+                }
+            }
+            for (const ModelObject *source : clipboard.model.objects) {
+                ModelObject *target = staged.add_object(*source);
+                target->config.assign_config(source->config);
+                target->cut_connectors = source->cut_connectors;
+                if (source->is_cut()) {
+                    auto [group, inserted] = cut_groups.try_emplace(source->cut_id.id().id, source->cut_id);
+                    if (inserted) {
+                        do { group->second.init(); } while (!cut_ids.insert(group->second.id().id).second);
+                    }
+                    target->cut_id.copy(group->second);
+                }
+                for (size_t i = 0; i < source->volumes.size(); ++i)
+                    target->volumes[i]->set_material_id(copy_clipboard_material(staged, *source->volumes[i], materials));
+                target->translate_instances(offset);
+                for (size_t i = 0; i < target->instances.size(); ++i) {
+                    ModelInstance *instance = target->instances[i];
+                    // Imported print labels can overlap the range of newly
+                    // allocated object IDs. Keep every new print label distinct.
+                    while (!instance_ids.insert(instance->id().id).second) {
+                        instance = target->add_instance(*instance);
+                        std::swap(target->instances[i], target->instances.back());
+                        target->delete_last_instance();
+                    }
+                    instance->loaded_id = 0;
+                    instance->use_loaded_id_for_label = false;
+                    instance->set_assemble_transformation(instance->get_transformation());
+                }
+            }
+        }
+        finish_clipboard_edit(s, std::move(staged));
+        return destination;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not paste the model selection"));
+        return -2;
+    }
 }
 
 // Desktop copies share height, tilt and scale (Selection::synchronize_unselected_instances).

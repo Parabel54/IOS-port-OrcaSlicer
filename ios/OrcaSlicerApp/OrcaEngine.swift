@@ -2466,6 +2466,101 @@ final class OrcaEngine: ObservableObject {
         return await editMesh(.duplicate(selectedObjectIndex >= 0 ? selectedObjectIndex : nil))
     }
 
+    enum ModelClipboardAction: Sendable {
+        case cut, copy, paste
+    }
+
+    private enum ModelClipboardContents { case objects, part }
+    @Published private var modelClipboardContents: ModelClipboardContents?
+
+    var canPasteModel: Bool {
+        switch modelClipboardContents {
+        case .objects: true
+        case .part: objectNames.indices.contains(selectedObjectIndex)
+        case nil: false
+        }
+    }
+
+    /// The persistent native session owns copied geometry across plates. Only
+    /// Cut and Paste edit the destination and need an Undo snapshot.
+    @MainActor
+    @discardableResult
+    func editModelClipboard(_ action: ModelClipboardAction, target: TransformTarget = .object) async -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        guard action == .paste ? canPasteModel : hasModel else {
+            lastMessage = String(localized: "Select model geometry to edit the clipboard.")
+            return false
+        }
+
+        let selection: (copy: Int, part: Int)
+        switch target {
+        case .object: selection = (-1, -1)
+        case .copy(let index): selection = (index, -1)
+        case .part(let index): selection = (-1, index)
+        }
+        guard let object = Int32(exactly: selectedObjectIndex), let instance = Int32(exactly: selection.copy),
+              let part = Int32(exactly: selection.part) else {
+            lastMessage = String(localized: "The selected model geometry is unavailable.")
+            return false
+        }
+        let snapshot = action == .copy ? nil : undoSnapshotURL(prefix: "clipboard")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Updating model clipboard…")
+        defer { sessionBusy = false }
+
+        let result = await Task.detached(priority: .userInitiated) {
+            let worker = OpaquePointer(bitPattern: bits)!
+            if let snapshot, !Self.writeUndoSnapshot(session: worker, to: snapshot) {
+                return (code: Int32(-1), error: String(localized: "Could not save an Undo step. Check available storage."))
+            }
+            let code: Int32
+            if action == .paste {
+                code = orca_session_paste_model_selection(worker, object)
+            } else {
+                code = orca_session_capture_model_selection(worker, object, instance, part, action == .cut ? 1 : 0)
+            }
+            if code < 0, let snapshot { try? FileManager.default.removeItem(at: snapshot) }
+            let error = orca_session_last_error(worker).map { String(cString: $0) } ?? ""
+            return (code: code, error: error)
+        }.value
+
+        guard result.code >= 0 else {
+            lastMessage = result.error.isEmpty ? String(localized: "Could not edit the model clipboard.") : result.error
+            return false
+        }
+        if action != .paste { modelClipboardContents = part >= 0 ? .part : .objects }
+        if let snapshot {
+            let label = action == .cut ? String(localized: "Cut model selection") : String(localized: "Paste model selection")
+            recordUndoSnapshot(snapshot, label: label)
+            selectedObjectIndex = action == .paste ? Int(result.code) : -1
+            refreshObjectList()
+            hasModel = objectCount > 0
+            if hasModel {
+                if modelName == nil { modelName = objectNames.first }
+            } else {
+                modelName = nil
+                restoreCalibration(nil, in: session)
+            }
+            explodeFactor = 0
+            clearPaintOverlay()
+            refreshMesh()
+            refreshBounds()
+            refreshModelInfo()
+        }
+        switch action {
+        case .cut: lastMessage = String(localized: "Cut model selection")
+        case .copy: lastMessage = String(localized: "Copied model selection")
+        case .paste: lastMessage = String(localized: "Pasted model selection")
+        }
+        return true
+        #else
+        return false
+        #endif
+    }
+
     @discardableResult
     func deleteObject(at index: Int) async -> Bool {
         guard requireIdleSession() else { return false }
@@ -3808,21 +3903,33 @@ final class OrcaEngine: ObservableObject {
     }
 
     private func writeSnapshotFile(session s: OpaquePointer, prefix: String) -> URL? {
+        #if ORCA_LINKED
+        let url = undoSnapshotURL(prefix: prefix)
+        return Self.writeUndoSnapshot(session: s, to: url) ? url : nil
+        #else
+        return nil
+        #endif
+    }
+
+    private func undoSnapshotURL(prefix: String) -> URL {
         // Native 3MF saving requires a model. An empty plate still needs its
         // configuration in history, using the existing native JSON serializer.
         let suffix = hasModel ? "3mf" : "json"
-        let url = undoDir().appendingPathComponent("\(prefix)_\(UUID().uuidString).\(suffix)")
-        let rc = url.path.withCString { hasModel ? orca_session_snapshot(s, $0) : orca_session_export_config(s, $0) }
-        guard rc == 0 else { return nil }
-        // A successful return without data cannot be used as a history entry.
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber, size.intValue > 64
-        else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        return url
+        return undoDir().appendingPathComponent("\(prefix)_\(UUID().uuidString).\(suffix)")
     }
+
+    #if ORCA_LINKED
+    private static func writeUndoSnapshot(session: OpaquePointer, to url: URL) -> Bool {
+        let rc = url.path.withCString {
+            url.pathExtension == "3mf" ? orca_session_snapshot(session, $0) : orca_session_export_config(session, $0)
+        }
+        guard rc == 0, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        return true
+    }
+    #endif
 
     private func applySnapshotFile(_ url: URL) -> Bool {
         #if ORCA_LINKED
@@ -4108,6 +4215,32 @@ final class OrcaEngine: ObservableObject {
               objectInstanceCounts == [originalCopies] else {
             return "FAIL: plate switch lost the original or crossed Undo histories"
         }
+        selectedObjectIndex = 0
+        guard await editModelClipboard(.copy), !canUndo, await addPlate(), !hasModel, canPasteModel else {
+            return "FAIL: copying model geometry changed history or lost clipboard on plate switch"
+        }
+        setOption("layer_height", value: "0.31")
+        guard await editModelClipboard(.paste), hasModel, canUndo, objectInstanceCounts == [originalCopies],
+              getOption("layer_height") == "0.31" else {
+            return "FAIL: paste did not preserve the empty destination plate's configuration and copy count"
+        }
+        undo()
+        guard !hasModel, canRedo, canPasteModel, getOption("layer_height") == "0.31" else {
+            return "FAIL: paste Undo lost empty-plate state or clipboard"
+        }
+        redo()
+        guard hasModel, await editModelClipboard(.cut), !hasModel, canUndo, canPasteModel else {
+            return "FAIL: paste Redo or cut"
+        }
+        undo()
+        guard hasModel, canRedo, objectInstanceCounts == [originalCopies] else {
+            return "FAIL: cut Undo did not recover geometry"
+        }
+        redo()
+        guard !hasModel, await removeCurrentPlate(), currentPlateIndex == 0, plateCount == 1,
+              objectInstanceCounts == [originalCopies], !canUndo, canPasteModel else {
+            return "FAIL: cut Redo or source plate changed"
+        }
         let previousRecents = recentModelPaths
         defer {
             recentModelPaths = previousRecents
@@ -4126,7 +4259,7 @@ final class OrcaEngine: ObservableObject {
               await loadDocumentModel(url: saved, append: false), objectInstanceCounts == [originalCopies] else {
             return "FAIL: save both plates, new project, and reopen saved project"
         }
-        return "PASS: distinct plate histories and slots, Duplicate plate, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        return "PASS: distinct plate histories and slots, clipboard Undo/Redo, save and reopen, Duplicate plate, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif

@@ -188,6 +188,111 @@ static bool test_model_exports(const std::string &directory, const char *resourc
     return true;
 }
 
+static bool test_model_clipboard(const std::string &directory, const char *resources,
+                                 const std::string &preview_file)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+        session(orca_session_create(resources), orca_session_destroy);
+    if (!session) return false;
+    auto *s = session.get();
+    auto require = [s](bool condition, const char *message) {
+        if (!condition)
+            std::fprintf(stderr, "Model clipboard %s: %s\n", message, orca_session_last_error(s));
+        return condition;
+    };
+
+    const std::string model = directory + "/model-export.3mf";
+    const std::string source_plate = directory + "/clipboard-source.3mf";
+    const std::string destination_plate = directory + "/clipboard-destination.3mf";
+    float before[2][3]{}, after[2][3]{};
+    char value[64]{};
+    int painted = 0;
+    if (!require(orca_session_paste_model_selection(s, -1) < 0 &&
+                 orca_session_load_model(s, model.c_str()) == 0 &&
+                 orca_session_set_override(s, 0, 0, 0, "wall_loops", "5") == 0 &&
+                 orca_session_set_override(s, 0, 1, 0, "wall_loops", "7") == 0 &&
+                 orca_session_paint_fill(s, 0, 1, 1) >= 0 &&
+                 orca_session_set_object_instances(s, 0, 2) == 0 &&
+                 orca_session_rotate_object_z(s, 0, 37) == 0 &&
+                 orca_session_object_instance_center(s, 0, 0, before[0]) == 0 &&
+                 orca_session_object_instance_center(s, 0, 1, before[1]) == 0 &&
+                 orca_session_snapshot(s, source_plate.c_str()) == 0 &&
+                 orca_session_load_gcode(s, preview_file.c_str()) == 0,
+                 "create source with copies, modifiers, annotations and overrides") ||
+        !require(orca_session_capture_model_selection(s, 0, -1, -1, 0) == 0 &&
+                 orca_session_preview_metadata_json(s) != nullptr &&
+                 orca_session_object_count(s) == 1 &&
+                 orca_session_set_override(s, 0, 0, 0, "wall_loops", "3") == 0 &&
+                 orca_session_paint_clear(s, 0, 1) == 0 &&
+                 orca_session_clear_model(s) == 0 &&
+                 orca_session_set_option(s, "layer_height", "0.27") == 0 &&
+                 orca_session_paste_model_selection(s, -1) == 0 &&
+                 orca_session_object_volume_count(s, 0) == 3 &&
+                 orca_session_object_instance_count(s, 0) == 2 &&
+                 orca_session_get_option(s, "layer_height", value, sizeof(value)) == 0 &&
+                 std::abs(std::strtod(value, nullptr) - 0.27) < 1e-6 &&
+                 orca_session_get_override(s, 0, 0, 0, "wall_loops", value, sizeof(value)) == 0 &&
+                 std::string(value) == "5" &&
+                 orca_session_get_override(s, 0, 1, 0, "wall_loops", value, sizeof(value)) == 0 &&
+                 std::string(value) == "7" &&
+                 orca_session_paint_stats(s, 0, 1, 1, &painted) == 0 && painted > 0 &&
+                 orca_session_object_instance_center(s, 0, 0, after[0]) == 0 &&
+                 orca_session_object_instance_center(s, 0, 1, after[1]) == 0,
+                 "paste into an empty plate without replacing its global settings"))
+        return false;
+    for (size_t axis = 0; axis < 3; ++axis)
+        if (!require(std::abs((before[1][axis] - before[0][axis]) - (after[1][axis] - after[0][axis])) < 0.001f,
+                     "retain linked copies' relative transforms"))
+            return false;
+
+    if (!require(orca_session_snapshot(s, destination_plate.c_str()) == 0 &&
+                 orca_session_load_gcode(s, preview_file.c_str()) == 0 &&
+                 orca_session_capture_model_selection(s, 0, 1, -1, 1) == 0 &&
+                 orca_session_preview_metadata_json(s) == nullptr &&
+                 orca_session_object_instance_count(s, 0) == 1 &&
+                 orca_session_restore_snapshot(s, destination_plate.c_str()) == 0 &&
+                 orca_session_object_instance_count(s, 0) == 2 &&
+                 orca_session_load_gcode(s, preview_file.c_str()) == 0 &&
+                 orca_session_paste_model_selection(s, -1) == 1 &&
+                 orca_session_preview_metadata_json(s) == nullptr &&
+                 orca_session_object_instance_count(s, 1) == 1 &&
+                 orca_session_paste_model_selection(s, -1) == 2 &&
+                 orca_session_paint_clear(s, 1, 1) == 0 &&
+                 orca_session_paint_stats(s, 2, 1, 1, &painted) == 0 && painted > 0 &&
+                 orca_session_restore_snapshot(s, source_plate.c_str()) == 0 &&
+                 orca_session_paste_model_selection(s, -1) == 1 &&
+                 orca_session_object_instance_count(s, 0) == 2 &&
+                 orca_session_object_instance_count(s, 1) == 1,
+                 "cut one copy, restore snapshots, and paste independently on both plates"))
+        return false;
+
+    const std::string parts = directory + "/part-names.STP";
+    if (!require(orca_session_load_model(s, parts.c_str()) == 0 &&
+                 orca_session_model_part_count(s, 0) == 3 &&
+                 orca_session_set_override(s, 0, 1, 1, "wall_loops", "8") == 0 &&
+                 orca_session_capture_model_selection(s, 0, -1, 1, 1) == 0 &&
+                 orca_session_model_part_count(s, 0) == 2 &&
+                 orca_session_capture_model_selection(s, 0, -1, 99, 1) < 0 &&
+                 orca_session_model_part_count(s, 0) == 2 &&
+                 orca_session_paste_model_selection(s, -1) < 0 &&
+                 orca_session_add_primitive(s, 0, 5, 5, 5) == 1 &&
+                 orca_session_paste_model_selection(s, 1) == 1 &&
+                 orca_session_model_part_count(s, 1) == 2 &&
+                 orca_session_get_override(s, 1, 1, 1, "wall_loops", value, sizeof(value)) == 0 &&
+                 std::string(value) == "8",
+                 "paste a distinct solid part onto another object with its own settings"))
+        return false;
+
+    if (!require(orca_session_capture_model_selection(s, -1, -1, -1, 1) == 0 &&
+                 orca_session_object_count(s) == 0 &&
+                 orca_session_paste_model_selection(s, -1) == 0 &&
+                 orca_session_object_count(s) == 2, "cut and paste All"))
+        return false;
+
+    std::printf("PASS: native model clipboard, independent copies, preserved overrides and annotations, and plate transfer\n");
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
@@ -1295,6 +1400,8 @@ int main(int argc, char **argv)
     if (!require(orca_session_export_sliced_3mf(session.get(), output.c_str(), sliced_3mf.c_str()) != 0,
                  "sliced 3MF requires a completed local slice") ||
         !require(orca_session_slice_to_gcode(session.get(), output.c_str()) == 0, "slice"))
+        return 6;
+    if (!test_model_clipboard(directory, argv[2], output))
         return 6;
     char flush[2048]{};
     if (!require(orca_session_get_option(session.get(), "flush_volumes_matrix", flush, sizeof(flush)) == 0,
