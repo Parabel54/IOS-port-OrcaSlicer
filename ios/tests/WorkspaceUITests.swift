@@ -450,7 +450,34 @@ final class WorkspaceUITests: XCTestCase {
         waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
         attachScreenshot("toolpath-preview")
         app.buttons["Prepare"].tap()
-        app.buttons["model-library-shortcut"].tap()
+        let tools = app.scrollViews["viewport-tools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 10))
+        let assembly = app.buttons["assembly-view"]
+        for _ in 0..<4 {
+            if assembly.isHittable { break }
+            tools.swipeLeft()
+        }
+        XCTAssertTrue(assembly.isHittable)
+        assembly.tap()
+        let back = app.buttons["assembly-back"]
+        let reset = app.buttons["assembly-reset"]
+        waitForStableLayout(app, elements: [back, reset])
+        attachScreenshot("assembly-view")
+        reset.tap()
+        back.tap()
+        waitForStableLayout(app, elements: workspaceNavigation(app))
+        app.buttons["Preview"].tap()
+        let export = app.buttons["Export G-code"]
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [export])
+        XCTAssertTrue(app.sliders["Upper preview layer"].exists, "Assembly inspection must preserve the slice")
+        app.buttons["Prepare"].tap()
+        let add = app.buttons["model-library-shortcut"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 10))
+        for _ in 0..<4 {
+            if add.isHittable { break }
+            tools.swipeRight()
+        }
+        add.tap()
         XCTAssertTrue(app.buttons["add-primitive"].waitForExistence(timeout: 10))
         app.buttons["add-primitive"].tap()
         XCTAssertTrue(slice.waitForExistence(timeout: 10))

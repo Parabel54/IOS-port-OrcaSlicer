@@ -734,6 +734,123 @@ static bool replace_project_plate_metadata(const std::filesystem::path &source,
     return ok;
 }
 
+static bool test_assembly_view(const std::string &directory, const char *resources)
+{
+    namespace fs = std::filesystem;
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> session(orca_session_create(resources), orca_session_destroy);
+    auto *s = session.get();
+    const auto require = [s](bool condition, const char *message) {
+        if (!condition) std::fprintf(stderr, "Assembly %s: %s\n", message, orca_session_last_error(s));
+        return condition;
+    };
+    const fs::path source = fs::path(directory) / "model-export.3mf";
+    const fs::path snapshot = fs::path(directory) / "assembly-base.3mf";
+    const fs::path fixture = fs::path(directory) / "assembly-poses.3mf";
+    if (!require(s && orca_session_assembly_count(s) == 0 && orca_session_load_model(s, source.c_str()) == 0 &&
+                 orca_session_capture_model_selection(s, 0, -1, 0, 0) == 0 &&
+                 orca_session_paste_model_selection(s, 0) == 0 &&
+                 orca_session_transform_selection(s, 0, -1, 1, ORCA_TRANSFORM_MOVE, 0, 31, 4, 2) == 0 &&
+                 orca_session_set_object_instances(s, 0, 4) == 0 && orca_session_snapshot(s, snapshot.c_str()) == 0,
+                 "writes two solids, modifier volumes and four copies to a native 3MF")) return false;
+
+    mz_zip_archive archive{};
+    if (!require(mz_zip_reader_init_file(&archive, snapshot.c_str(), 0), "opens the native snapshot")) return false;
+    size_t size = 0;
+    std::unique_ptr<void, decltype(&mz_free)> xml(
+        mz_zip_reader_extract_file_to_heap(&archive, "Metadata/model_settings.config", &size, 0), mz_free);
+    mz_zip_reader_end(&archive);
+    if (!require(bool(xml), "reads desktop assembly metadata")) return false;
+    std::string metadata(static_cast<const char *>(xml.get()), size);
+    const std::string object_tag = "<object id=\"";
+    const size_t object_tag_start = metadata.find(object_tag);
+    const size_t assemble_start = metadata.find("<assemble>");
+    const size_t assemble_end = metadata.find("</assemble>", assemble_start);
+    if (!require(object_tag_start != std::string::npos && assemble_start != std::string::npos && assemble_end != std::string::npos,
+                 "finds the desktop object and assembly elements")) return false;
+    const size_t id_start = object_tag_start + object_tag.size();
+    const size_t id_end = metadata.find('"', id_start);
+    if (!require(id_end != std::string::npos, "reads the generated object ID")) return false;
+    const std::string item = "<assemble_item object_id=\"" + metadata.substr(id_start, id_end - id_start) + "\" ";
+    const std::string poses = "<assemble>\n" +
+        item + R"(instance_id="0" transform="1 0 0 0 1 0 0 0 1 10 20 30" offset="1 2 3"/>)" + "\n" +
+        item + R"(instance_id="1" transform="0 2 0 3 0 0 0 0 4 90 80 70" offset="7 11 13"/>)" + "\n" +
+        item + R"(instance_id="2" transform="0 0 0 0 1 0 0 0 1 50 60 70" offset="0 0 0"/>)" + "\n</assemble>";
+    metadata.replace(assemble_start, assemble_end + std::strlen("</assemble>") - assemble_start, poses);
+    if (!require(replace_project_plate_metadata(snapshot, fixture, metadata) &&
+                 orca_session_restore_snapshot(s, fixture.c_str()) == 0 && orca_session_object_volume_count(s, 0) == 4 &&
+                 orca_session_model_part_count(s, 0) == 2 && orca_session_assembly_count(s) == 8,
+                 "imports saved poses and enumerates only the solid parts of each linked instance")) return false;
+
+    using Point = std::array<float, 3>;
+    struct Part { std::vector<float> positions; std::vector<uint32_t> indices; Point explode{}; };
+    std::array<Part, 8> parts;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        float *positions = nullptr;
+        uint32_t *indices = nullptr;
+        size_t vertex_count = 0, index_count = 0;
+        int object = -1, solid = -1, instance = -1;
+        const int rc = orca_session_export_assembly_part(s, int(i), &positions, &vertex_count, &indices, &index_count,
+            parts[i].explode.data(), &object, &solid, &instance);
+        std::unique_ptr<float, decltype(&orca_free)> position_guard(positions, orca_free);
+        std::unique_ptr<uint32_t, decltype(&orca_free)> index_guard(indices, orca_free);
+        if (!require(rc == 0 && positions && indices && vertex_count == 8 && index_count == 36 &&
+                     object == 0 && solid == int(i % 2) && instance == int(i / 2) &&
+                     *std::max_element(indices, indices + index_count) < vertex_count,
+                     "returns cube topology and solid-part ordinals in instance order")) return false;
+        parts[i].positions.assign(positions, positions + 3 * vertex_count);
+        parts[i].indices.assign(indices, indices + index_count);
+    }
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.002f; };
+    const auto near_point = [&near](const Point &a, const Point &b) {
+        return std::equal(a.begin(), a.end(), b.begin(), near);
+    };
+    const auto reflected_linear = [](const Point &p) { return Point{3 * p[1], 2 * p[0], 4 * p[2]}; };
+    for (size_t i = 0; i < 2; ++i) {
+        const Part &original = parts[i], &reflected = parts[i + 2];
+        for (size_t p = 0; p < original.positions.size(); p += 3) {
+            const auto &v = original.positions;
+            const Point transformed = reflected_linear({v[p] - 10, v[p + 1] - 20, v[p + 2] - 30});
+            if (!require(near_point({transformed[0] + 90, transformed[1] + 80, transformed[2] + 70},
+                         {reflected.positions[p], reflected.positions[p + 1], reflected.positions[p + 2]}),
+                         "uses the saved reflected, rotated and scaled pose at ratio 1")) return false;
+        }
+        for (size_t p = 0; p < original.indices.size(); p += 3)
+            if (!require(reflected.indices[p] == original.indices[p] && reflected.indices[p + 1] == original.indices[p + 2] &&
+                         reflected.indices[p + 2] == original.indices[p + 1], "preserves outward winding under reflection")) return false;
+        const Point &v = original.explode;
+        if (!require(near_point(reflected.explode, reflected_linear({v[0] + 6, v[1] + 9, v[2] + 10})),
+                     "applies the combined linear transform to the saved explode offset")) return false;
+    }
+    if (!require(near_point({parts[1].explode[0] - parts[0].explode[0], parts[1].explode[1] - parts[0].explode[1],
+                             parts[1].explode[2] - parts[0].explode[2]}, {31, 4, 2}),
+                 "includes the volume's local offset in the explode vector")) return false;
+
+    float *positions = nullptr;
+    uint32_t *indices = nullptr;
+    size_t vertex_count = 0, index_count = 0;
+    const int rc = orca_session_export_object_mesh(s, 0, &positions, &vertex_count, &indices, &index_count);
+    std::unique_ptr<float, decltype(&orca_free)> prepare_positions(positions, orca_free);
+    std::unique_ptr<uint32_t, decltype(&orca_free)> prepare_indices(indices, orca_free);
+    if (!require(rc == 0 && vertex_count == 8 * 8 && index_count == 8 * 36,
+                 "editing geometry retains all eight solids")) return false;
+    for (size_t i = 4; i < parts.size(); ++i)
+        if (!require(std::equal(parts[i].positions.begin(), parts[i].positions.end(), positions + i * 24, near),
+                     "singular and uninitialized assembly poses fall back to editing coordinates")) return false;
+    if (!require(orca_session_add_primitive(s, 0, 3, 4, 5) == 1 && orca_session_assembly_count(s) == 9,
+                 "count includes solid parts across objects")) return false;
+    int other_object = -1;
+    const int last = orca_session_export_assembly_part(s, 8, &positions, &vertex_count, &indices, &index_count,
+                                                      nullptr, &other_object, nullptr, nullptr);
+    std::unique_ptr<float, decltype(&orca_free)> last_positions(positions, orca_free);
+    std::unique_ptr<uint32_t, decltype(&orca_free)> last_indices(indices, orca_free);
+    if (!require(last == 0 && other_object == 1, "returns the second object with optional metadata omitted") ||
+        !require(orca_session_export_assembly_part(s, 9, &positions, &vertex_count, &indices, &index_count,
+                    nullptr, nullptr, nullptr, nullptr) < 0 && !positions && !indices && vertex_count == 0 && index_count == 0,
+                 "rejects an out-of-range part without returning partial buffers")) return false;
+    std::puts("PASS: native assembly poses, offsets, reflected meshes and current-transform fallback");
+    return true;
+}
+
 static bool test_opened_project_plates(orca_session_t *source, orca_session_t *opened,
                                       const std::filesystem::path &outputs,
                                       const std::filesystem::path &archive,
@@ -1416,11 +1533,14 @@ int main(int argc, char **argv)
         return test_support_reference(argv[1], argv[2]) ? 0 : 4;
     if (argc == 4 && std::string_view(argv[3]) == "--clone-selection")
         return test_clone_selection(argv[1], argv[2]) ? 0 : 4;
+    if (argc == 4 && std::string_view(argv[3]) == "--assembly-view")
+        return test_assembly_view(argv[1], argv[2]) ? 0 : 4;
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
     if (!test_support_reference(directory, argv[2]) || !test_clone_selection(directory, argv[2]) ||
+        !test_assembly_view(directory, argv[2]) ||
         !test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
         !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
         !test_pressure_advance_calibration(directory, argv[2]) || !test_temperature_calibration(directory, argv[2]))

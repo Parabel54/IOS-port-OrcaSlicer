@@ -528,6 +528,8 @@ struct PlateSceneView: UIViewRepresentable {
     /// Per-object meshes for tap-to-select (same order as engine.objectNames).
     var objectMeshes: [MeshGeometry] = []
     var objectColors: [UIColor] = []
+    /// Assembly parts are already in assembled world space. Move the nodes only.
+    var assemblyOffsets: [SIMD3<Float>]? = nil
     var paintedFilaments: [PaintedFilamentRegion] = []
     var filamentColors: [UIColor] = []
     var filamentPaintRevision: Int = 0
@@ -1174,7 +1176,10 @@ struct PlateSceneView: UIViewRepresentable {
                 context.coordinator.frameCameraOnBed(view: view, bedSize: bedSize)
             }
         }
-        if let bed = content.childNode(withName: "bed", recursively: false) { updateBedVisibility(bed) }
+        if let bed = content.childNode(withName: "bed", recursively: false) {
+            bed.isHidden = assemblyOffsets != nil
+            updateBedVisibility(bed)
+        }
 
         let visibleCutPlane = showGCode ? nil : cutPlane
         if context.coordinator.lastCutPlane != visibleCutPlane {
@@ -1243,6 +1248,14 @@ struct PlateSceneView: UIViewRepresentable {
                         ? UIColor(red: 0.10, green: 0.10, blue: 0.10, alpha: 1)
                         : UIColor.black
                 }
+            }
+        }
+
+        if let assemblyOffsets, let model = content.childNode(withName: "model", recursively: false) {
+            for child in model.childNodes {
+                guard let name = child.name, name.hasPrefix("object_"),
+                      let index = Int(name.dropFirst("object_".count)), assemblyOffsets.indices.contains(index) else { continue }
+                child.simdPosition = assemblyOffsets[index]
             }
         }
 
@@ -1807,6 +1820,10 @@ struct PlateSceneView: UIViewRepresentable {
     private func fitBounds(for target: CameraFitRequest.Target) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
         if target == .selection, objectMeshes.indices.contains(selectedObjectIndex) {
             let selected = objectMeshes[selectedObjectIndex]
+            if let assemblyOffsets, assemblyOffsets.indices.contains(selectedObjectIndex) {
+                let offset = assemblyOffsets[selectedObjectIndex]
+                return (selected.min + offset, selected.max + offset)
+            }
             return (selected.min, selected.max)
         }
         if target == .content {
@@ -2493,8 +2510,9 @@ struct PlateSceneView: UIViewRepresentable {
             let mesh = parent.objectMeshes.indices.contains(index) ? parent.objectMeshes[index] : parent.mesh
             guard let mesh else { return nil }
             let snap: PlateMeasurement.Snap = parent.measurement.mode == .faces ? .surface : parent.measurement.snap
+            let offset = parent.assemblyOffsets.flatMap { $0.indices.contains(index) ? $0[index] : nil }
             return PlateMeasurement.pick(slic3rFromWorld(hit.worldCoordinates), face: hit.faceIndex,
-                positions: mesh.positions, indices: mesh.indices, snap: snap)
+                positions: mesh.positions, indices: mesh.indices, snap: snap, offset: offset ?? .zero)
         }
 
         private func paintHit(view: SCNView, screen: CGPoint) -> PaintHit? {
@@ -2562,7 +2580,8 @@ struct PlateSceneView: UIViewRepresentable {
             if parent.measureMode {
                 if let pick = measureHit(view: view, screen: screen, parent: parent) {
                     parent.onMeasurePick?(pick)
-                } else if parent.measurement.mode == .faces || parent.measurement.snap == .surface,
+                } else if parent.assemblyOffsets == nil,
+                          parent.measurement.mode == .faces || parent.measurement.snap == .surface,
                           let bedXY = projectToBedXY(view: view, screen: screen),
                           bedXY.x >= 0, bedXY.y >= 0, bedXY.x <= parent.bedSize.x, bedXY.y <= parent.bedSize.y {
                     parent.onMeasurePick?(.init(point: SIMD3(bedXY.x, bedXY.y, 0), normal: SIMD3(0, 0, 1)))
@@ -2570,7 +2589,7 @@ struct PlateSceneView: UIViewRepresentable {
                 return
             }
             // Tap object on plate → select; tap empty bed → deselect
-            if parent.selectMode {
+            if parent.selectMode || parent.assemblyOffsets != nil {
                 if let idx = hitObjectIndex(view: view, screen: screen) {
                     parent.onSelectObject?(idx)
                 } else {

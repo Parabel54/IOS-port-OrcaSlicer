@@ -566,6 +566,21 @@ ORCA_API int orca_session_export_object_mesh(
     uint32_t **out_indices,
     size_t *out_index_count);
 
+/** Number of renderable assembly parts, or <0 on error. The list follows object,
+ * instance, then solid part order and skips empty meshes. Serialize access to the
+ * session and keep the editing model unchanged while reading the list. */
+ORCA_API int orca_session_assembly_count(orca_session_t *s);
+
+/** Export one assembly part at explode ratio 1, in world slicer XYZ mm.
+ * Positions and triangle indices use the same layout as export_object_mesh.
+ * Free both buffers with orca_free(). Optional out_explode_xyz holds three floats
+ * giving the world offset to add per +1 of the explode ratio. Optional IDs identify the object,
+ * its solid-part ordinal (as in model_part_name), and its instance.
+ * Returns 0 on success or <0 on error. The editing model and preview are read-only. */
+ORCA_API int orca_session_export_assembly_part(orca_session_t *s, int part_index,
+    float **out_positions, size_t *out_vertex_count, uint32_t **out_indices, size_t *out_index_count,
+    float *out_explode_xyz, int *out_object_index, int *out_volume_index, int *out_instance_index);
+
 /**
  * Save project as 3MF (model + DynamicPrintConfig).
  * Implementation: Slic3r::store_3mf

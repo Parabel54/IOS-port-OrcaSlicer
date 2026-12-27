@@ -4399,6 +4399,144 @@ int orca_session_export_object_mesh(
     }
 }
 
+static bool is_assembly_part(const ModelVolume *volume)
+{
+    return volume && volume->is_model_part() && !volume->mesh().empty();
+}
+
+int orca_session_assembly_count(orca_session_t *s)
+{
+    if (!s) return -1;
+    if (!s->has_model) return 0;
+    size_t total = 0;
+    for (const ModelObject *object : s->model.objects) {
+        if (!object) continue;
+        const size_t parts = std::count_if(object->volumes.begin(), object->volumes.end(), is_assembly_part);
+        const size_t copies = std::count_if(object->instances.begin(), object->instances.end(),
+                                           [](const ModelInstance *instance) { return instance != nullptr; });
+        if (copies != 0 && parts > (size_t(std::numeric_limits<int>::max()) - total) / copies) return -1;
+        total += parts * copies;
+    }
+    return int(total);
+}
+
+struct AssemblyPart {
+    ModelInstance *instance;
+    const ModelVolume *volume;
+    int object_index;
+    int part_ordinal;
+    int instance_index;
+};
+
+static std::optional<AssemblyPart> find_assembly_part(const Model &model, size_t remaining)
+{
+    for (size_t object_idx = 0; object_idx < model.objects.size(); ++object_idx) {
+        const ModelObject *object = model.objects[object_idx];
+        if (!object) continue;
+        const size_t parts = std::count_if(object->volumes.begin(), object->volumes.end(), is_assembly_part);
+        if (parts == 0) continue;
+        for (size_t instance_idx = 0; instance_idx < object->instances.size(); ++instance_idx) {
+            ModelInstance *instance = object->instances[instance_idx];
+            if (!instance) continue;
+            if (remaining >= parts) {
+                remaining -= parts;
+                continue;
+            }
+            int part_ordinal = -1;
+            for (const ModelVolume *volume : object->volumes) {
+                if (!volume || !volume->is_model_part()) continue;
+                ++part_ordinal;
+                if (!is_assembly_part(volume)) continue;
+                if (remaining == 0)
+                    return AssemblyPart{instance, volume, int(object_idx), part_ordinal, int(instance_idx)};
+                --remaining;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+int orca_session_export_assembly_part(orca_session_t *s, int part_index,
+    float **out_positions, size_t *out_vertex_count, uint32_t **out_indices, size_t *out_index_count,
+    float *out_explode_xyz, int *out_object_index, int *out_volume_index, int *out_instance_index)
+{
+    if (!out_positions || !out_vertex_count || !out_indices || !out_index_count) return -1;
+    *out_positions = nullptr;
+    *out_vertex_count = 0;
+    *out_indices = nullptr;
+    *out_index_count = 0;
+    if (out_explode_xyz) std::fill_n(out_explode_xyz, 3, 0.f);
+    if (out_object_index) *out_object_index = -1;
+    if (out_volume_index) *out_volume_index = -1;
+    if (out_instance_index) *out_instance_index = -1;
+    if (!s || !s->has_model || part_index < 0) return -1;
+    s->clear_error();
+
+    try {
+        const auto part = find_assembly_part(s->model, size_t(part_index));
+        if (!part) {
+            s->set_error(_u8L("Assembly part is unavailable"));
+            return -2;
+        }
+        ModelInstance *instance = part->instance;
+        const ModelVolume *volume = part->volume;
+        const Transform3d &assembly = instance->get_assemble_transformation().get_matrix();
+        const double assembly_det = assembly.linear().determinant();
+        const bool use_assembly = instance->is_assemble_initialized() && assembly.matrix().allFinite() &&
+            std::isfinite(assembly_det) && assembly_det != 0.;
+        const Transform3d world = (use_assembly ? assembly : instance->get_matrix()) * volume->get_matrix();
+        const double det = world.linear().determinant();
+        // GLVolume::world_matrix post-translates the combined matrix.
+        // The explosion vector is thus transformed by both linear matrices.
+        const Vec3d assembly_offset = instance->get_offset_to_assembly();
+        const Vec3f explode = (world.linear() *
+            ((assembly_offset.allFinite() ? assembly_offset : Vec3d::Zero()) + volume->get_offset())).cast<float>();
+        if (!world.matrix().allFinite() || !std::isfinite(det) || det == 0. || !explode.allFinite())
+            throw std::runtime_error(_u8L("Invalid assembly part transform"));
+
+        const auto &mesh = volume->mesh().its;
+        const size_t vertex_count = mesh.vertices.size(), triangle_count = mesh.indices.size();
+        if (vertex_count > std::numeric_limits<uint32_t>::max() ||
+            vertex_count > std::numeric_limits<size_t>::max() / (3 * sizeof(float)) ||
+            triangle_count > std::numeric_limits<size_t>::max() / (3 * sizeof(uint32_t)))
+            throw std::length_error(_u8L("Assembly part exceeds viewport mesh capacity"));
+        std::unique_ptr<float[], decltype(&std::free)> positions(
+            static_cast<float *>(std::malloc(vertex_count * 3 * sizeof(float))), &std::free);
+        std::unique_ptr<uint32_t[], decltype(&std::free)> indices(
+            static_cast<uint32_t *>(std::malloc(triangle_count * 3 * sizeof(uint32_t))), &std::free);
+        if (!positions || !indices) throw std::bad_alloc();
+        for (size_t i = 0; i < vertex_count; ++i) {
+            const Vec3f point = (world * mesh.vertices[i].cast<double>()).cast<float>();
+            if (!point.allFinite()) throw std::runtime_error(_u8L("Invalid assembly vertex position"));
+            std::copy_n(point.data(), 3, positions.get() + 3 * i);
+        }
+        for (size_t i = 0; i < triangle_count; ++i) {
+            const auto &face = mesh.indices[i];
+            if ((face.array() < 0).any() || size_t(face.maxCoeff()) >= vertex_count)
+                throw std::runtime_error(_u8L("Invalid assembly triangle"));
+            // Desktop reverses the OpenGL front-face convention for mirrored volumes.
+            // Baked positions need the corresponding winding in SceneKit's mesh.
+            indices[3 * i] = uint32_t(face[0]);
+            indices[3 * i + 1] = uint32_t(face[det < 0 ? 2 : 1]);
+            indices[3 * i + 2] = uint32_t(face[det < 0 ? 1 : 2]);
+        }
+        *out_positions = positions.release();
+        *out_indices = indices.release();
+        *out_vertex_count = vertex_count;
+        *out_index_count = triangle_count * 3;
+        if (out_explode_xyz) std::copy_n(explode.data(), 3, out_explode_xyz);
+        if (out_object_index) *out_object_index = part->object_index;
+        if (out_volume_index) *out_volume_index = part->part_ordinal;
+        if (out_instance_index) *out_instance_index = part->instance_index;
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+    } catch (...) {
+        s->set_error(_u8L("Could not export assembly part"));
+    }
+    return -2;
+}
+
 int orca_session_save_3mf(orca_session_t *s, const char *path)
 {
     if (!s || !path)

@@ -69,14 +69,15 @@ struct PlateMeasurement: Equatable {
 
     /// Use the indexed triangle already picked by SceneKit. Work is bounded
     /// by three edges even on plates with millions of faces.
-    static func pick(_ point: Point, face: Int, positions: [Float], indices: [UInt32], snap: Snap) -> Pick? {
+    static func pick(_ point: Point, face: Int, positions: [Float], indices: [UInt32], snap: Snap,
+                     offset: Point = .zero) -> Pick? {
         guard finite(point), face >= 0, face < indices.count / 3 else { return nil }
         var corners: [Point] = []
         for i in 0..<3 {
             let index = Int(indices[3 * face + i])
             guard index < positions.count / 3 else { return nil }
             let start = index * 3
-            let corner = Point(positions[start], positions[start + 1], positions[start + 2])
+            let corner = Point(positions[start], positions[start + 1], positions[start + 2]) + offset
             guard finite(corner) else { return nil }
             corners.append(corner)
         }

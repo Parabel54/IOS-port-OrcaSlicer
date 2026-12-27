@@ -5922,6 +5922,50 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    /// Own a read-only snapshot independently of the mutable plate. Moving the
+    /// slider must never export another mesh, mutate print placement or invalidate a slice.
+    func assemblySnapshot() -> AssemblySnapshot? {
+        #if ORCA_LINKED
+        guard let session, hasModel, !sessionBusy, !sliceRunning, !presetsLoading else { return nil }
+        let count = orca_session_assembly_count(session)
+        guard count > 0 else { return nil }
+        var parts: [AssemblySnapshot.Part] = []
+        for index in 0..<count {
+            var positions: UnsafeMutablePointer<Float>?
+            var indices: UnsafeMutablePointer<UInt32>?
+            var vertices = 0, elements = 0
+            var offset = [Float](repeating: 0, count: 3)
+            var object: Int32 = 0, volume: Int32 = 0, instance: Int32 = 0
+            let result = orca_session_export_assembly_part(session, index, &positions, &vertices, &indices, &elements,
+                                                          &offset, &object, &volume, &instance)
+            defer {
+                if let positions { orca_free(positions) }
+                if let indices { orca_free(indices) }
+            }
+            guard result == 0, let positions, let indices, vertices > 0, elements > 0 else { return nil }
+            var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+            var high = -low
+            for i in 0..<vertices {
+                let point = SIMD3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
+                low = min(low, point)
+                high = max(high, point)
+            }
+            let mesh = MeshGeometry(positions: Array(UnsafeBufferPointer(start: positions, count: vertices * 3)),
+                                   indices: Array(UnsafeBufferPointer(start: indices, count: elements)), min: low, max: high)
+            let slot = (Int(getObjectOption(index: Int(object), key: "extruder", target: .part(Int(volume))) ?? "") ?? 0) - 1
+            let base = objectFilamentColors.indices.contains(Int(object)) ? objectFilamentColors[Int(object)] : UIColor.systemTeal
+            let color = projectDisplayColors.indices.contains(slot) ? projectDisplayColors[slot] : base
+            let name = orca_session_model_part_name(session, object, volume).map { String(cString: $0) } ?? ""
+            let label = name.isEmpty ? "Part \(volume + 1)" : name
+            parts.append(.init(mesh: mesh, offset: SIMD3(offset[0], offset[1], offset[2]), color: color,
+                               title: "\(object + 1).\(instance + 1).\(volume + 1) · \(label)"))
+        }
+        return AssemblySnapshot(parts: parts)
+        #else
+        return nil
+        #endif
+    }
+
     // MARK: - Assembly explode and 3D text
 
     /// Explode objects radially from bed center. factor 0 = collapse to saved layout.

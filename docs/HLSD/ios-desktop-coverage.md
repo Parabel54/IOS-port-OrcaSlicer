@@ -22,11 +22,11 @@ Desktop registers these actions in `GLCanvas3D::_init_main_toolbar`. The iOS act
 
 ## Assembly toolbar
 
-Desktop opens a dedicated Assembly View canvas with its own return control. The iOS plate tools operate on the regular Prepare viewport. [Desktop assembly toolbar](../../src/slic3r/GUI/GLCanvas3D.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+Desktop opens a dedicated Assembly View canvas with its own return control. On iOS, Prepare → Assembly opens a separate full-screen viewport. Back returns to the untouched workspace. [Desktop assembly toolbar](../../src/slic3r/GUI/GLCanvas3D.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
 
 | Desktop ID | iOS entry point and limits |
 | --- | --- |
-| `assembly_view` | `plateToolsRow` exposes Explode, Explode+ and Collapse through `OrcaEngine.explode`. These change the object layout on the active plate. The dedicated assembly canvas, assembled part transforms, connectors and the associated return workflow are missing. |
+| `assembly_view` | `AssemblyWorkspace` uses assembled transforms, per-part colors and a 1×–3× explosion ratio. Tap or choose a part, fit the selection, orbit, pan, zoom, toggle X-Ray or wireframe, then reset or go back. Offsets move scene nodes only. The separate Spread on bed command changes print placement. Desktop connector editing and cross-plate assemblies remain open. |
 
 The desktop settings sidebar collapse action maps to the adaptive sidebar and sheet in `OrcaRootView`. The iOS Object Settings, part settings, height ranges, Undo and Redo are separate native controls. Desktop bulk object-list gestures and the separate Design/CAD modelling page are absent. STEP import does not expose the Design feature tree or editable sketches on iOS. [Settings and document design](ios-native-import-and-cloud.md) · [Desktop Design](design-tab.md)
 
@@ -107,7 +107,7 @@ The rows follow active constructors in `GLGizmosManager::init`. Selection, orbit
 | `GLGizmoEmboss` | — | `modelLibrary` → 3D text → `OrcaEngine.addText` → `orca_session_add_text` builds a solid from the bundled font using native Emboss geometry. Desktop font/style controls, projection onto surfaces and re-editing the text are missing. |
 | `GLGizmoSVG` | — | Files accepts SVG and the C bridge imports a planar solid from printable outlines. Desktop editing, face placement and conformal projection are missing. |
 | `GLGizmoMeasure` | `measure` | `PlateMeasurement` measures distance, XYZ deltas, three-point angles and the acute angle between face planes. It snaps to a picked mesh triangle’s vertices, edges or midpoints. Merged planar features, fitted circles and desktop scale-to-measure are still missing. |
-| `GLGizmoAssembly` | — | iOS exposes native layout explode/collapse. Desktop assembly relationship selection and constraints are missing. |
+| `GLGizmoAssembly` | — | Assembly View exposes part selection, an exploded inspection view and distance, angle and snapping tools in displayed coordinates. Desktop assembly relationship selection and constraints are missing. |
 | `GLGizmoSimplify` | — | `MeshToolsPanel` → Simplify through `orca_session_simplify_mesh` sets a target triangle count. Desktop live error/quality controls and visualization are missing. |
 | `GLGizmoBrimEars` | `paintBrimEars` | `plateToolsRow` adds, erases and clears native brim-ear points using a plate tap and adjustable radius. Desktop automatic and interactive placement workflow differs. |
 

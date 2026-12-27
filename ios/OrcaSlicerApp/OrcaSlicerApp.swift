@@ -89,6 +89,7 @@ struct OrcaRootView: View {
     @State private var operationError: String?
     @State private var showProcess = false
     @State private var showPlateInspector = false
+    @State private var assembly: AssemblySnapshot?
     @State private var showArrangeOptions = false
     @State private var cloneSelection: CloneSelectionTarget?
     @State private var showDialArrange = false
@@ -419,6 +420,9 @@ struct OrcaRootView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showPlateInspector = false }.disabled(engine.sessionBusy) } }
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
                 .interactiveDismissDisabled(engine.sessionBusy)
+        }
+        .fullScreenCover(item: $assembly, onDismiss: { importPendingDocuments(); importCloudPresetsIfReady() }) {
+            AssemblyWorkspace(snapshot: $0)
         }
         .sheet(isPresented: $showMeasurements) {
             SelectionMeasurementsPanel(engine: engine)
@@ -985,6 +989,7 @@ struct OrcaRootView: View {
                 chooseGizmo(mode)
             }
         }
+        add("assembly", String(localized: "Assembly View"), prepare, "explode inspect parts", enabled: model) { openAssembly() }
         add("objects", String(localized: "Objects and tools"), prepare, "plate inspector") { selectWorkspace(.prepare); showPlateInspector = true }
         add("arrange", String(localized: "Arrange options"), prepare, "spacing", enabled: model) { selectWorkspace(.prepare); showDialArrange = true }
         add("mesh", String(localized: "Mesh tools"), prepare, "split cut repair", enabled: model) { showMeshTools = true }
@@ -4725,6 +4730,15 @@ struct OrcaRootView: View {
         }
     }
 
+    private func openAssembly() {
+        guard !workspaceActionBusy else { return }
+        guard let snapshot = engine.assemblySnapshot() else {
+            status = String(localized: "No solid parts are available for Assembly View.")
+            return
+        }
+        assembly = snapshot
+    }
+
     private var plateToolsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -4779,7 +4793,7 @@ struct OrcaRootView: View {
                     engine.clearSelection(); status = engine.lastMessage
                 }
                 toolChip(
-                    engine.explodeFactor > 0.001 ? "Collapse" : "Explode",
+                    engine.explodeFactor > 0.001 ? "Restore on bed" : "Spread on bed",
                     engine.explodeFactor > 0.001
                         ? "arrow.down.forward.and.arrow.up.backward"
                         : "arrow.up.backward.and.arrow.down.forward",
@@ -4794,7 +4808,7 @@ struct OrcaRootView: View {
                     status = engine.lastMessage
                 }
                 if engine.explodeFactor > 0.001 {
-                    toolChip("Explode+", "plus.magnifyingglass") {
+                    toolChip("Spread farther", "plus.magnifyingglass") {
                         let sp = Float(explodeSpacing) ?? 20
                         engine.explode(factor: engine.explodeFactor + 0.5, spacingMm: sp)
                         status = engine.lastMessage
@@ -4961,6 +4975,9 @@ struct OrcaRootView: View {
                                 toolChip("Add", "plus") { showModelLibrary = true }.accessibilityIdentifier("model-library-shortcut")
                                 toolChip("Transform", "slider.horizontal.3") { showPlateInspector = true }
                                 copiesMenu
+                                toolChip("Assembly", "cube.transparent.fill") { openAssembly() }
+                                    .disabled(!engine.hasModel || workspaceActionBusy)
+                                    .accessibilityIdentifier("assembly-view")
                                 toolChip("Cut", "scissors", selected: gizmoMode == .cut) { chooseGizmo(.cut) }
                                     .disabled(!engine.objectNames.indices.contains(engine.selectedObjectIndex))
                                     .accessibilityIdentifier("plane-cut-shortcut")
@@ -4971,7 +4988,7 @@ struct OrcaRootView: View {
                                     .accessibilityIdentifier("layer-height-shortcut")
                             }
                         }.padding(8)
-                    }
+                    }.accessibilityIdentifier("viewport-tools")
                     if mainTab == .prepare { viewportPaintMenu }
                     modelInformationMenu
                     toolChip("Home", "house") { selectCameraView(.home) }
@@ -6961,7 +6978,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        showMMUPalette ||
+        assembly != nil || showMMUPalette ||
         slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || cloneSelection != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
@@ -7189,6 +7206,130 @@ struct OrcaRootView: View {
         }
     }
 
+}
+
+struct AssemblySnapshot: Identifiable {
+    struct Part {
+        let mesh: MeshGeometry
+        let offset: SIMD3<Float>
+        let color: UIColor
+        let title: String
+    }
+
+    let id = UUID()
+    let parts: [Part]
+
+    func bounds(offsets: [SIMD3<Float>]) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
+        var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var high = -low
+        for (part, offset) in zip(parts, offsets) {
+            low = simd_min(low, part.mesh.min + offset)
+            high = simd_max(high, part.mesh.max + offset)
+        }
+        return (low, high)
+    }
+}
+
+private struct AssemblyWorkspace: View {
+    let snapshot: AssemblySnapshot
+    @Environment(\.dismiss) private var dismiss
+    @State private var ratio: Float = 1
+    @State private var measuring = false
+    @State private var measurement = PlateMeasurement()
+    @AppStorage("orca.inspectorInches") private var inches = false
+    @State private var selection = -1
+    @State private var camera = CameraPreset.home
+    @State private var fit = CameraFitRequest()
+    @State private var mode = PlateTouchMode.orbit
+    @State private var xRay = false
+    @State private var wireframe = false
+
+    private var canSeparate: Bool {
+        snapshot.parts.contains { $0.offset != .zero }
+    }
+
+    private var scene: some View {
+        let offsets = snapshot.parts.map { $0.offset * (ratio - 1) }
+        return PlateSceneView(mesh: nil, framingBounds: snapshot.bounds(offsets: offsets),
+            objectMeshes: snapshot.parts.map(\.mesh), objectColors: snapshot.parts.map(\.color),
+            assemblyOffsets: offsets, selectedObjectIndex: selection, allowsWholePlateGestures: false,
+            showAxes: false, showGridlines: false, showWireframe: wireframe, showXRay: xRay,
+            touchMode: mode, fitRequest: fit, cameraView: camera,
+            onCameraView: { camera = $0; fit = .init() }, measureMode: measuring, measurement: measurement,
+            onMeasurePick: { _ = measurement.add($0) }, onSelectObject: { selection = $0 })
+            .overlay(alignment: .topTrailing) {
+                if measuring {
+                    MeasurementControls(measurement: $measurement, inches: $inches, hasBed: false).padding(8)
+                }
+            }
+            .onChange(of: ratio) { _ in measurement.clear() }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                scene
+                HStack {
+                    Picker("Gesture", selection: $mode) {
+                        Text("Orbit").tag(PlateTouchMode.orbit)
+                        Text("Pan").tag(PlateTouchMode.pan)
+                    }.pickerStyle(.segmented).frame(maxWidth: 180)
+                    Button {
+                        measuring.toggle()
+                        measurement.clear()
+                    } label: {
+                        Image(systemName: "ruler").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Measure parts")
+                        .accessibilityValue(measuring ? "On" : "Off")
+                        .foregroundStyle(measuring ? Color.accentColor : Color.primary)
+                    Spacer(minLength: 0)
+                    Menu {
+                        Picker("Part", selection: $selection) {
+                            Text("All parts").tag(-1)
+                            ForEach(snapshot.parts.indices, id: \.self) { index in
+                                Text(snapshot.parts[index].title).tag(index)
+                            }
+                        }
+                        Button("Fit selection") { fit = .init(.selection) }.disabled(selection < 0)
+                        Toggle("X-Ray", isOn: $xRay)
+                        Toggle("Wireframe", isOn: $wireframe)
+                    } label: {
+                        Label(snapshot.parts.indices.contains(selection) ? snapshot.parts[selection].title : String(localized: "Parts"),
+                              systemImage: "square.3.layers.3d").lineLimit(1)
+                    }
+                }.padding(.horizontal).frame(minHeight: 44)
+                if canSeparate {
+                    HStack {
+                        Text("Explode")
+                        Slider(value: $ratio, in: 1...3, step: 0.01) { editing in
+                            if !editing { fit = .init() }
+                        }.accessibilityLabel("Explosion ratio")
+                        Text(String(format: "%.2f×", ratio)).monospacedDigit()
+                    }.padding(.horizontal).padding(.bottom, 6)
+                } else {
+                    Text("These parts have no assembly offsets.").font(.footnote)
+                        .foregroundStyle(.secondary).padding(.bottom, 6)
+                }
+            }
+            .navigationTitle("Assembly View")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") { dismiss() }.accessibilityIdentifier("assembly-back")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        camera = .home
+                        ratio = 1
+                        measurement.clear()
+                        selection = -1
+                        fit = .init()
+                    } label: { Label("Reset view", systemImage: "house") }
+                    .accessibilityIdentifier("assembly-reset")
+                }
+            }
+        }.preferredColorScheme(.dark)
+    }
 }
 
 private struct PreviewMoveDetails: View {
@@ -8166,12 +8307,13 @@ private struct LayerHeightPanel: View {
 private struct MeasurementControls: View {
     @Binding var measurement: PlateMeasurement
     @Binding var inches: Bool
+    var hasBed = true
 
     private var prompt: String {
         if let angle = measurement.angle { return String(format: "%.2f°", angle) }
         if let distance = measurement.distance { return String(format: "%.3f %@", distance / divisor, inches ? "in" : "mm") }
         switch measurement.mode {
-        case .faces: return measurement.picks.isEmpty ? "Tap a face or the bed" : "Tap the second face"
+        case .faces: return measurement.picks.isEmpty ? (hasBed ? "Tap a face or the bed" : "Tap a face") : "Tap the second face"
         case .distance: return measurement.picks.isEmpty ? "Tap the first point" : "Tap the second point"
         case .angle: return ["Tap the first point", "Tap the angle vertex", "Tap the third point"][min(2, measurement.picks.count)]
         }

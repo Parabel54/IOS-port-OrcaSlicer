@@ -13,6 +13,12 @@ struct MeasurementSmoke {
         precondition(tap(.edge)?.point == P(16, 20, 5))
         precondition(tap(.midpoint)?.point == P(20, 20, 5))
         precondition(tap(.surface)?.point == P(16, 21, 5))
+        let offset = P(80, -60, 2)
+        for snap in PlateMeasurement.Snap.allCases {
+            let moved = PlateMeasurement.pick(P(16, 21, 5) + offset, face: 0,
+                positions: points, indices: indices, snap: snap, offset: offset)
+            precondition(moved?.point == tap(snap)!.point + offset && moved?.normal == tap(snap)?.normal)
+        }
         precondition(tap(.vertex, -1) == nil && tap(.edge, Int.max) == nil)
         precondition(PlateMeasurement.pick(.zero, face: 0, positions: points, indices: [0, 1, 999], snap: .edge) == nil)
         var ruler = PlateMeasurement()
