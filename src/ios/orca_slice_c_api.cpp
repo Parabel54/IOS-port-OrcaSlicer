@@ -2877,6 +2877,14 @@ int orca_session_duplicate_object(orca_session_t *s, int index)
     }
 }
 
+int orca_session_object_volume_count(orca_session_t *s, int index)
+{
+    if (!s || !s->has_model || index < 0 || index >= int(s->model.objects.size()))
+        return -1;
+    const ModelObject *object = s->model.objects[size_t(index)];
+    return object ? int(object->volumes.size()) : -1;
+}
+
 int orca_session_object_instance_count(orca_session_t *s, int index)
 {
     if (!s || !s->has_model || index < 0 || index >= int(s->model.objects.size()))

@@ -634,6 +634,9 @@ typedef struct orca_selection_info {
 ORCA_API int orca_session_selection_info(orca_session_t *s, int object_index, int instance_index,
                                          int part_index, orca_selection_info *result);
 
+/** Desktop plugin volume_count includes helpers and modifiers. Returns -1 on invalid input. */
+ORCA_API int orca_session_object_volume_count(orca_session_t *s, int index);
+
 /** Solid model parts (excludes modifiers/negative/support volumes).
  * part_index is an ordinal in this filtered list, not a raw volume index.
  * Names remain valid until the model changes; invalid queries return 0/NULL.

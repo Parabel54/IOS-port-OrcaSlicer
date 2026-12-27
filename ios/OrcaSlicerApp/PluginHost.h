@@ -10,3 +10,13 @@ int orca_run_bundled_postprocess(const char *library, const char *file,
 int orca_stream_bundled_gcode_stamp(const char *library, const char *source, const char *target,
                                    const char *name, const char *host, const char *json,
                                    char *error, size_t capacity);
+
+// Dispatch open, message or close to the bundled Dock Panel Demo. Requests include
+// objects (name, volumes, instances) for the current plate. Message and close also
+// require panel_id, and message carries a page message object. Responses report
+// panel_id, visible, closed and messages. Open adds html, title, width, height and dock.
+// Release a successful JSON response with orca_free_plugin_response. On failure the
+// response is NULL and error receives the diagnostic.
+char *orca_dispatch_bundled_dock_panel(const char *library, const char *request_json,
+                                      char *error, size_t capacity);
+void orca_free_plugin_response(char *response);

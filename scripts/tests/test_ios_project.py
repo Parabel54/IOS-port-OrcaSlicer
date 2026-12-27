@@ -96,7 +96,8 @@ class ProjectGenerationTests(unittest.TestCase):
         self.assertNotEqual(generate().returncode, 0)
         for name in ('Python.framework/Python', 'Python.framework/Headers/Python.h', 'Python.framework/Info.plist',
                      'OrcaPython/encodings/__init__.py', 'OrcaPython/LICENSE.txt',
-                     'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py'):
+                     'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py',
+                     'OrcaPython/orca_dock_panel_plugin_any.py'):
             asset = self.root / 'ios/OrcaSlicerApp/Resources' / name
             asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(b'fixture')
@@ -107,10 +108,11 @@ class ProjectGenerationTests(unittest.TestCase):
         self.assertEqual(pbx.count('ORCA_LINKED ORCA_BUNDLED_PLUGINS'), 2)
         self.assertIn('RemoveHeadersOnCopy', pbx)
         self.assertIn('path = PluginHost.c;', pbx)
+        self.assertIn('path = BundledDockPanel.swift;', pbx)
         self.assertIn('path = Resources/Python.framework;', pbx)
         self.assertIn('OrcaPython in Resources', pbx)
         self.assertEqual(self.generate('iphoneos').returncode, 0)
-        for token in ('Python.framework', 'PluginHost.c', 'OrcaPython', 'ORCA_BUNDLED_PLUGINS'):
+        for token in ('Python.framework', 'PluginHost.c', 'BundledDockPanel.swift', 'OrcaPython', 'ORCA_BUNDLED_PLUGINS'):
             self.assertNotIn(token, project.read_text())
 
     def test_marketing_version_tracks_desktop_and_requires_numeric_components(self):
@@ -314,6 +316,13 @@ class AppResourceAuditTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'Missing embedded'):
                     audit.main()
                 runtime.write_bytes(b'framework')
+                panel = 'orca_dock_panel_plugin_any.py'
+                with self.assertRaisesRegex(SystemExit, 'Missing bundled plugin resource'):
+                    audit.main()
+                (library / panel).write_text('unreviewed')
+                with self.assertRaisesRegex(SystemExit, 'Unreviewed'):
+                    audit.main()
+                shutil.copy(SOURCE.parents[1] / 'sandboxes' / panel, library)
                 audit.main()
                 platform = 'IOSSIMULATOR'
                 with self.assertRaisesRegex(SystemExit, 'Wrong platform'):

@@ -3,6 +3,8 @@
 #include <Python.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "PluginHost.h"
 
 static pthread_mutex_t plugin_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -36,30 +38,37 @@ static int init_runtime(const char *library, char *error, size_t capacity)
     return 1;
 }
 
+static int lock_runtime(const char *library, char *error, size_t capacity)
+{
+    error[0] = '\0';
+    pthread_mutex_lock(&plugin_lock);
+    if (init_runtime(library, error, capacity)) return 1;
+    pthread_mutex_unlock(&plugin_lock);
+    return 0;
+}
+
+static void report_python_error(char *error, size_t capacity)
+{
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *text = exc ? PyObject_Str(exc) : NULL;
+    const char *detail = text ? PyUnicode_AsUTF8(text) : NULL;
+    snprintf(error, capacity, "%s", detail ? detail : "Bundled plugin failed");
+    Py_XDECREF(text);
+    Py_XDECREF(exc);
+    PyErr_Clear();
+}
+
 static int dispatch(const char *library, const char *file, const char *target,
                     const char *name, const char *host, const char *json,
                     char *error, size_t capacity)
 {
     if (!library || !file || !name || !host || !json || !error || !capacity) return -1;
-    error[0] = 0;
-    pthread_mutex_lock(&plugin_lock);
-    if (!init_runtime(library, error, capacity)) {
-        pthread_mutex_unlock(&plugin_lock);
-        return -1;
-    }
+    if (!lock_runtime(library, error, capacity)) return -1;
     PyGILState_STATE state = PyGILState_Ensure();
     PyObject *module = PyImport_ImportModule("orca");
     PyObject *result = module ? PyObject_CallMethod(module, "dispatch", "ssssz", file, name, host, json, target) : NULL;
     const int ok = result == Py_True;
-    if (!ok) {
-        PyObject *exc = PyErr_GetRaisedException();
-        PyObject *text = exc ? PyObject_Str(exc) : NULL;
-        const char *detail = text ? PyUnicode_AsUTF8(text) : NULL;
-        snprintf(error, capacity, "%s", detail ? detail : "Bundled plugin failed");
-        Py_XDECREF(text);
-        Py_XDECREF(exc);
-        PyErr_Clear();
-    }
+    if (!ok) report_python_error(error, capacity);
     Py_XDECREF(result);
     Py_XDECREF(module);
     PyGILState_Release(state);
@@ -80,4 +89,33 @@ int orca_stream_bundled_gcode_stamp(const char *library, const char *source, con
 {
     if (!target) return -1;
     return dispatch(library, source, target, name, host, json, error, capacity);
+}
+
+char *orca_dispatch_bundled_dock_panel(const char *library, const char *request_json,
+                                      char *error, size_t capacity)
+{
+    if (!library || !request_json || !error || !capacity) return NULL;
+    if (!lock_runtime(library, error, capacity)) return NULL;
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("orca");
+    PyObject *result = module ? PyObject_CallMethod(module, "dispatch_dock_panel", "s", request_json) : NULL;
+    Py_ssize_t length;
+    const char *json = result ? PyUnicode_AsUTF8AndSize(result, &length) : NULL;
+    char *response = NULL;
+    if (json) {
+        response = malloc((size_t)length + 1);
+        if (response) memcpy(response, json, (size_t)length + 1);
+        else PyErr_NoMemory();
+    }
+    if (!response) report_python_error(error, capacity);
+    Py_XDECREF(result);
+    Py_XDECREF(module);
+    PyGILState_Release(state);
+    pthread_mutex_unlock(&plugin_lock);
+    return response;
+}
+
+void orca_free_plugin_response(char *response)
+{
+    free(response);
 }

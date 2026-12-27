@@ -137,6 +137,29 @@ final class WorkspaceUITests: XCTestCase {
     }
 
     @MainActor
+    private func exerciseDockPlugin(_ app: XCUIApplication) {
+        let files = app.buttons["File and project actions"]
+        for action in ["Hide", "Close"] {
+            waitForStableLayout(app, elements: [files])
+            files.tap()
+            let run = app.buttons["Dock Panel Demo"]
+            XCTAssertTrue(run.waitForExistence(timeout: 12))
+            run.tap()
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 20))
+            let populated = page.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS 'object(s), refreshed' AND NOT (label BEGINSWITH '0 ')")).firstMatch
+            XCTAssertTrue(populated.waitForExistence(timeout: 20), "The plugin must see the imported model")
+            let button = page.buttons[action]
+            waitForStableLayout(app, elements: [page.buttons["Refresh"], button])
+            if action == "Hide" { attachScreenshot("bundled-plugin-plate") }
+            button.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: page)], timeout: 10), .completed)
+        }
+    }
+
+    @MainActor
     func testPreviewNavigation() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -232,6 +255,7 @@ final class WorkspaceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["camera-home"].isHittable, "Home must remain visible in Prepare without scrolling tools")
         app.buttons["camera-home"].tap()
         exerciseObjectSettings(app)
+        exerciseDockPlugin(app)
         app.buttons["Preview"].tap()
         XCTAssertTrue(app.sliders["Upper preview layer"].exists)
     }

@@ -114,6 +114,8 @@ int main(int argc, char **argv)
         if (!require(orca_session_load_model(drawing.get(), svg.c_str()) != 0 &&
                      orca_session_object_count(drawing.get()) == 1, "invalid SVG must leave the plate intact") ||
             !require(orca_session_add_model(drawing.get(), (directory + "/part-names.STP").c_str()) == 0 &&
+                     orca_session_object_volume_count(drawing.get(), 1) == 3 &&
+                     orca_session_object_volume_count(drawing.get(), -1) == -1 &&
                      orca_session_model_part_count(drawing.get(), 1) == 3, "append STEP assembly as three named parts")) return 4;
         const char *name = orca_session_model_part_name(drawing.get(), 1, 0);
         if (!require(name && std::string(name) == u8"pièce", "preserve STEP part names") ||

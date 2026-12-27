@@ -85,6 +85,7 @@ struct OrcaRootView: View {
     @State private var confirmPlateDeletion = false
     @State private var showMeasurements = false
     @State private var showMeshTools = false
+    @State private var showDockPanel = false
     @State private var showModelLibrary = false
     @State private var primitiveKind = 0
     @State private var primitiveX = "20"
@@ -359,6 +360,12 @@ struct OrcaRootView: View {
         .sheet(isPresented: $showMeasurements) {
             SelectionMeasurementsPanel(engine: engine)
         }
+        #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+        .sheet(isPresented: $showDockPanel) {
+            BundledDockPanel(plate: { engine.pluginPlate() }, dismiss: { showDockPanel = false })
+                .presentationDetents([.medium, .large])
+        }
+        #endif
         .sheet(isPresented: $showModelLibrary) { modelLibrary }
         .sheet(isPresented: $showMeshTools, onDismiss: {
             presentPendingDocumentPicker(); importPendingDocuments(); importCloudPresetsIfReady()
@@ -2472,6 +2479,14 @@ struct OrcaRootView: View {
                 UIAction(title: "Add model…") { _ in requestDocumentPicker(.model(append: true)) },
                 UIAction(title: "Add from model library…") { _ in showModelLibrary = true }
             ])
+            var sections = [models]
+            #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+            let panel = UIAction(title: String(localized: "Dock Panel Demo"), image: UIImage(systemName: "list.bullet.rectangle"),
+                                 attributes: engine.sessionBusy || engine.presetsLoading || isSlicing ? .disabled : []) { _ in
+                showDockPanel = true
+            }
+            sections.append(UIMenu(title: String(localized: "Plugins"), options: .displayInline, children: [panel]))
+            #endif
             var presets: [UIMenuElement] = [
                 UIAction(title: "Import process preset…") { _ in requestDocumentPicker(.settings(preset: 0)) },
                 UIAction(title: "Import filament preset…") { _ in requestDocumentPicker(.settings(preset: 1)) },
@@ -2502,7 +2517,7 @@ struct OrcaRootView: View {
                 })
             }
             project.append(UIAction(title: "Calibration…") { _ in showCalibration = true })
-            return UIMenu(children: [models, UIMenu(options: .displayInline, children: presets),
+            return UIMenu(children: sections + [UIMenu(options: .displayInline, children: presets),
                                     UIMenu(options: .displayInline, children: project)])
         }.frame(width: 44, height: 44))
     }
@@ -4570,7 +4585,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {

@@ -4299,6 +4299,21 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+    // Take the snapshot on the UI thread. Neither Python nor the web page receives the engine handle.
+    @MainActor func pluginPlate() -> [DockPlateObject]? {
+        guard let session, !sessionBusy, !sliceRunning, !presetsLoading else { return nil }
+        var result = [DockPlateObject]()
+        for (i, name) in objectNames.enumerated() {
+            let volumes = Int(orca_session_object_volume_count(session, Int32(i)))
+            let instances = Int(orca_session_object_instance_count(session, Int32(i)))
+            guard volumes >= 0, instances >= 0 else { return nil }
+            result.append(DockPlateObject(name: name, volumes: volumes, instances: instances))
+        }
+        return result
+    }
+    #endif
+
     func modelPartNames(object index: Int) -> [String] {
         #if ORCA_LINKED
         guard let session, !sessionBusy, !sliceRunning, !presetsLoading else { return [] }

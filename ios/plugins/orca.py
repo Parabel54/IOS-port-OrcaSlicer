@@ -1,4 +1,4 @@
-"""Bundled Orca slicing-pipeline API for the post-export step only.
+"""Orca API subset for the bundled G-code Stamp and Dock Panel Demo.
 
 Only reviewed modules inside the application bundle are on the search path.
 This implements registration and dispatch. It is not a Python sandbox.
@@ -7,8 +7,13 @@ import json
 from types import SimpleNamespace
 
 _registered = []
+_script_capabilities = []
 _packages = []
 _BLOCK_SIZE = 64 * 1024
+_dock_capability = None
+_panel = None
+_next_panel_id = 1
+_dock_request = None
 
 
 class base:
@@ -47,13 +52,163 @@ class _Step:
     psGCodePostProcess = "psGCodePostProcess"
 
 
+class _Script:
+    pass
+
+
 slicing = SimpleNamespace(SlicingPipelineCapabilityBase=_Pipeline, Step=_Step)
+script = SimpleNamespace(ScriptPluginCapabilityBase=_Script)
 
 
 def register_capability(capability):
-    if not issubclass(capability, _Pipeline):
-        raise TypeError("This build supports only G-code post-processing")
-    _registered.append(capability)
+    if issubclass(capability, _Pipeline):
+        _registered.append(capability)
+    elif issubclass(capability, _Script):
+        _script_capabilities.append(capability)
+    else:
+        raise TypeError("Unsupported bundled plugin capability")
+
+
+def _require_success(result):
+    if not isinstance(result, ExecutionResult) or not result.ok:
+        raise RuntimeError(getattr(result, "message", "Plugin failed"))
+
+
+class _ModelObject:
+    def __init__(self, record):
+        if not isinstance(record, dict):
+            raise TypeError("Invalid plate object")
+        self.name = record.get("name")
+        self._volumes = record.get("volumes")
+        self._instances = record.get("instances")
+        if not isinstance(self.name, str) or any(
+            type(count) is not int or count < 0 for count in (self._volumes, self._instances)
+        ):
+            raise TypeError("Invalid plate object")
+
+    def volume_count(self):
+        return self._volumes
+
+    def instance_count(self):
+        return self._instances
+
+
+class _Plate:
+    def __init__(self, records):
+        if not isinstance(records, list):
+            raise TypeError("Expected an object list for the current plate")
+        self._objects = tuple(_ModelObject(record) for record in records)
+
+    def objects(self):
+        return self._objects
+
+
+class _DockRequest:
+    def __init__(self, objects):
+        self.plate = _Plate(objects)
+        self.messages = []
+
+
+class _DockPanel:
+    def __init__(self, panel_id, page, on_message, on_close):
+        self.id = panel_id
+        self.page = page
+        self.visible = True
+        self.on_message = on_message
+        self.on_close = on_close
+
+    def is_open(self):
+        return _panel is self
+
+    def show(self):
+        if self.is_open():
+            self.visible = True
+
+    def hide(self):
+        if self.is_open():
+            self.visible = False
+
+    def close(self):
+        global _panel
+        if self.is_open():
+            _panel = None
+            self.visible = False
+            if self.on_close is not None:
+                self.on_close()
+
+    def post(self, message):
+        if self.is_open():
+            _dock_request.messages.append(message)
+
+
+def _create_dock_panel(html, title="OrcaSlicer", width=320, height=480,
+                       on_message=None, on_close=None, dock="right"):
+    global _panel, _next_panel_id
+    if _panel is not None:
+        raise RuntimeError("A bundled dock panel is already open")
+    page = dict(html=html, title=title, width=width, height=height, dock=dock)
+    _panel = _DockPanel(_next_panel_id, page, on_message, on_close)
+    _next_panel_id += 1
+    return _panel
+
+
+def _current_model():
+    if _dock_request is None:
+        raise RuntimeError("No plate model is available")
+    return _dock_request.plate
+
+
+host = SimpleNamespace(model=_current_model, ui=SimpleNamespace(create_dock_panel=_create_dock_panel))
+
+
+def _open_dock_panel():
+    global _dock_capability
+    if _dock_capability is None:
+        from orca_dock_panel_plugin_any import DockPanelDemo
+
+        if DockPanelDemo not in _script_capabilities:
+            raise RuntimeError("Missing Dock Panel Demo capability")
+        _dock_capability = DockPanelDemo()
+    _require_success(_dock_capability.execute())
+    if _panel is None:
+        raise RuntimeError("Dock Panel Demo did not create a panel")
+    return _panel.id
+
+
+def dispatch_dock_panel(configuration):
+    global _dock_request
+    request = json.loads(configuration)
+    if not isinstance(request, dict):
+        raise TypeError("Invalid dock panel request")
+    action = request.get("action")
+    if action not in ("open", "message", "close"):
+        raise ValueError("Unknown dock panel action")
+    panel_id = request.get("panel_id")
+    if action != "open" and (type(panel_id) is not int or panel_id < 1):
+        raise ValueError("Invalid dock panel ID")
+    message = request.get("message")
+    if action == "message" and not isinstance(message, dict):
+        raise TypeError("Invalid dock panel message")
+
+    _dock_request = _DockRequest(request.get("objects"))
+    try:
+        if action == "open":
+            panel_id = _open_dock_panel()
+        elif _panel is not None and _panel.id == panel_id:
+            if action == "close":
+                _panel.close()
+            elif _panel.on_message is not None:
+                _panel.on_message(message)
+
+        # A queued message from a closed page must never reach a later panel.
+        panel = _panel if _panel is not None and _panel.id == panel_id else None
+        response = dict(panel_id=panel_id, visible=panel.visible if panel is not None else False,
+                        closed=panel is None, messages=_dock_request.messages)
+        if action == "open":
+            response.update(panel.page)
+        return json.dumps(response)
+    finally:
+        _dock_request = None
 
 
 def _single_line(text):
@@ -124,7 +279,5 @@ def dispatch(gcode_path, output_name, host, configuration, target_path=None):
         raise RuntimeError("Missing slicing-pipeline capability")
     for capability in _registered:
         instance = _configured(capability, settings)
-        result = instance.execute(context)
-        if not isinstance(result, ExecutionResult) or not result.ok:
-            raise RuntimeError(getattr(result, "message", "Plugin failed"))
+        _require_success(instance.execute(context))
     return True

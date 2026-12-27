@@ -1,9 +1,13 @@
 import CryptoKit
 import UIKit
+#if ORCA_BUNDLED_PLUGINS
+import SwiftUI
+import WebKit
+#endif
 
-// A simulator-only harness for the real SceneKit code. It does not link the
-// slicing engine, import a model, authenticate, or replace full app validation.
+// A simulator-only harness for the SceneKit renderer and bundled plugin bridges.
 @main
+@MainActor
 final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
@@ -13,11 +17,11 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
         self.window = window
-        DispatchQueue.main.async { self.runChecks() }
+        Task { await runChecks() }
         return true
     }
 
-    private func runChecks() {
+    private func runChecks() async {
         var diagnostics: [String: String] = [:]
         let layeredSnapshot = ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"].map { _ in
             FileManager.default.temporaryDirectory.appendingPathComponent("layered-beads.png")
@@ -38,15 +42,110 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             NSLog("%@: %@", results[name] == true ? "PASS" : "FAIL", name)
             writeReceipt(results, diagnostics: diagnostics, completed: false)
         }
+        #if ORCA_BUNDLED_PLUGINS
+        let dockFailure = await bundledDockPanelFailure()
+        diagnostics["bundled_dock_panel"] = dockFailure
+        results["bundled_dock_panel"] = dockFailure == nil
+        NSLog("%@: bundled_dock_panel", dockFailure == nil ? "PASS" : "FAIL")
+        #endif
         writeReceipt(results, diagnostics: diagnostics, completed: true)
     }
+
+    #if ORCA_BUNDLED_PLUGINS
+    private func bundledDockPanelFailure() async -> String? {
+        guard let window, let previous = window.rootViewController else { return "Missing smoke test window" }
+        let initial = DockPlateObject(name: "Spool 東京 🐋 <img>", volumes: 3, instances: 2)
+        let updated = DockPlateObject(name: "Updated plate", volumes: 1, instances: 5)
+        var plate = [initial]
+        var dismissed = false
+        let hosting = UIHostingController(rootView: BundledDockPanel(plate: { plate }, dismiss: { dismissed = true }))
+        window.rootViewController = hosting
+        defer { window.rootViewController = previous }
+
+        let initialDeadline = ContinuousClock.now + .seconds(15)
+        guard let webView = await waitForDockValue(until: initialDeadline, poll: { dockWebView(in: hosting.view) }) else {
+            return "No WKWebView appeared for the bundled dock panel"
+        }
+        if let failure = await dockRowsFailure(in: webView, expecting: initial, until: initialDeadline) {
+            return "Initial page refresh: \(failure)"
+        }
+
+        plate = [updated]
+        webView.evaluateJavaScript("document.getElementById('refresh').click()", completionHandler: nil)
+        if let failure = await dockRowsFailure(in: webView, expecting: updated, until: .now + .seconds(8)) {
+            return "Refresh button: \(failure)"
+        }
+
+        webView.evaluateJavaScript("document.getElementById('close').click()", completionHandler: nil)
+        guard await waitForDockValue(until: .now + .seconds(5), poll: { dismissed ? true : nil }) != nil else {
+            return "The plugin's Close button did not dismiss the panel"
+        }
+        return nil
+    }
+
+    private func dockWebView(in view: UIView) -> WKWebView? {
+        if let webView = view as? WKWebView { return webView }
+        for subview in view.subviews {
+            if let webView = dockWebView(in: subview) { return webView }
+        }
+        return nil
+    }
+
+    private struct DockSnapshot: Decodable {
+        let headings: [String]
+        let rows: [[String]]
+        let containsImage: Bool
+    }
+
+    private func dockRowsFailure(in webView: WKWebView, expecting object: DockPlateObject,
+                                 until deadline: ContinuousClock.Instant) async -> String? {
+        let script = """
+            JSON.stringify({
+                headings: Array.from(document.querySelectorAll('thead th'), cell => cell.textContent),
+                rows: Array.from(document.querySelectorAll('#rows tr'), row =>
+                    Array.from(row.cells, cell => cell.textContent)),
+                containsImage: document.querySelector('#rows img') !== null,
+                status: document.getElementById('status')?.textContent ?? ''
+            })
+            """
+        let columns = ["Name", "Parts", "Copies"]
+        let rows = [[object.name, String(object.volumes), String(object.instances)]]
+        var pending = false
+        var lastResult = "No JavaScript response from WebKit"
+        var matched = false
+        let success = await waitForDockValue(until: deadline) {
+            if matched { return true }
+            // Keep polling bounded if WebKit never replies and avoid queueing duplicate reads.
+            if !pending {
+                pending = true
+                webView.evaluateJavaScript(script) { result, error in
+                    pending = false
+                    lastResult = result as? String ?? error?.localizedDescription ?? "Missing page data"
+                    if let page = try? JSONDecoder().decode(DockSnapshot.self, from: Data(lastResult.utf8)) {
+                        matched = page.headings == columns && page.rows == rows && !page.containsImage
+                    }
+                }
+            }
+            return nil
+        }
+        return success == nil ? lastResult : nil
+    }
+
+    private func waitForDockValue<Value>(until deadline: ContinuousClock.Instant, poll: () -> Value?) async -> Value? {
+        while .now < deadline {
+            if let value = poll() { return value }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+    #endif
 
     private func writeReceipt(_ results: [String: Bool], diagnostics: [String: String], completed: Bool) {
         var receipt: [String: Any] = [
             "source": ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] ?? "unknown",
             "tests": results, "diagnostics": diagnostics, "completed": completed,
             "passed": completed && results.values.allSatisfy { $0 },
-            "scope": "SceneKit camera, geometry, GPU and bundled Python post-processing. Excludes the full app and slicing engine."
+            "scope": "SceneKit camera, geometry, GPU, bundled Python post-processing, and the embedded Dock Panel Demo."
         ]
         do {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-renderer.json")

@@ -58,10 +58,12 @@ def main():
         if (python.parent / 'Headers').exists():
             raise SystemExit('Remove Python development headers before packaging')
         library = args.app / 'OrcaPython'
-        for file in ('LICENSE.txt', 'encodings/__init__.py', 'orca.py', 'orca_gcode_stamp_plugin_any.py'):
+        for file in ('LICENSE.txt', 'encodings/__init__.py', 'orca.py', 'orca_gcode_stamp_plugin_any.py',
+                     'orca_dock_panel_plugin_any.py'):
             if not (library / file).is_file():
                 raise SystemExit(f'Missing bundled plugin resource: {file}')
         for script, reference in [('orca.py', 'ios/plugins/orca.py'),
+                                  ('orca_dock_panel_plugin_any.py', 'sandboxes/orca_dock_panel_plugin_any.py'),
                                   ('orca_gcode_stamp_plugin_any.py', 'sandboxes/orca_gcode_stamp_plugin_any.py')]:
             if (library / script).read_bytes() != (Path(__file__).resolve().parents[1] / reference).read_bytes():
                 raise SystemExit(f'Unreviewed bundled plugin source: {script}')

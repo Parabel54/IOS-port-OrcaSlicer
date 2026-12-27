@@ -12,7 +12,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 URL = 'https://github.com/beeware/Python-Apple-support/releases/download/3.13-b20/Python-3.13-iOS-support.b20.tar.gz'
 DIGEST = '817b564fc4cc89be39ae1b165c8e1840efcbbfa3dfdd4e66dc2937319ce229a5'
-PLUGIN = 'orca_gcode_stamp_plugin_any.py'
+PLUGINS = ('orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py')
 
 
 def stage_library(stdlib, library):
@@ -29,7 +29,8 @@ def stage_library(stdlib, library):
         if f.exists():
             shutil.copyfile(f, library / f.name)
     shutil.copyfile(ROOT / 'ios/plugins/orca.py', library / 'orca.py')
-    shutil.copyfile(ROOT / 'sandboxes' / PLUGIN, library / PLUGIN)
+    for plugin in PLUGINS:
+        shutil.copyfile(ROOT / 'sandboxes' / plugin, library / plugin)
 
 
 def stage(archive, sdk, arch, destination):

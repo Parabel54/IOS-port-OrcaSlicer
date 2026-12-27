@@ -76,6 +76,15 @@ class RendererReceiptTests(unittest.TestCase):
     def test_accepts_all_required_checks_from_current_source(self):
         self.assertEqual(set(self.module.validate(self.receipt(), 'current-checkout')), self.module.EXPECTED_TESTS)
 
+    def test_requires_the_embedded_dock_panel_result(self):
+        receipt = self.receipt()
+        self.assertTrue(receipt['tests'].pop('bundled_dock_panel'))
+        with self.assertRaisesRegex(ValueError, 'missing required tests'):
+            self.module.validate(receipt, 'current-checkout')
+        receipt['tests']['bundled_dock_panel'] = False
+        with self.assertRaisesRegex(ValueError, 'Renderer tests failed'):
+            self.module.validate(receipt, 'current-checkout')
+
     def test_requires_the_frame_written_by_this_renderer_run(self):
         with tempfile.TemporaryDirectory() as directory:
             receipt = Path(directory) / 'preview-renderer.json'

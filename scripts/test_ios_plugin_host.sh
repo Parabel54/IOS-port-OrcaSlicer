@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Desktop host exercise of the C entry point, isolated Python search path,
-# unmodified Orca plugin registration and post-processing. Requires CPython 3.12+.
+# Desktop exercise of the embedded C host, isolated Python search path and
+# the original Stamp and Dock Panel plugins. Requires CPython 3.12+.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
