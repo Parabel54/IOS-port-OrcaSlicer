@@ -4121,10 +4121,11 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    /// Save each selected plate in its own directory. A failed write never
-    /// replaces an earlier 3MF or clears the plate being edited.
+    /// Desktop projects share a global configuration. If independent plates
+    /// cannot be expressed by a single project, preserve every occupied slot in
+    /// its own file. A failed write never replaces a previously saved project.
     @MainActor
-    func saveProject3MF(allPlates: Bool = false, title: String? = nil) async -> URL? {
+    func saveProject3MF(allPlates: Bool = false, title: String? = nil) async -> [URL]? {
         #if ORCA_LINKED
         guard requireIdleSession(), let session else { return nil }
         let active = currentPlateIndex
@@ -4139,7 +4140,7 @@ final class OrcaEngine: ObservableObject {
         let name = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = name.lowercased().hasSuffix(".3mf") ? String(name.dropLast(4)) : name
         let base = stem.isEmpty ? "OrcaSlicer" : stem
-        guard allPlates || !base.lowercased().hasSuffix(".gcode") else {
+        guard !base.lowercased().hasSuffix(".gcode") else {
             lastMessage = String(localized: "Choose a name without .gcode. That ending identifies a sliced file.")
             return nil
         }
@@ -4152,13 +4153,51 @@ final class OrcaEngine: ObservableObject {
         sessionBusy = true
         sessionBusyMessage = String(localized: "Saving project…")
         defer { sessionBusy = false }
+        let snapshots: [String?] = plates.indices.map { index in
+            guard index != active, let file = plates[index].snapshot, file.pathExtension == "3mf" else { return nil }
+            return file.path
+        }
+        let names: [String] = plates.indices.map { index in
+            let name = index == active ? modelName : plates[index].name
+            return name ?? String(localized: "Plate \(index + 1)")
+        }
+        let combined = allPlates && plates.count > 1
         do {
-            let files = try await Task.detached(priority: .userInitiated) {
+            let files: [URL] = try await Task.detached(priority: .userInitiated) { () throws -> [URL] in
                 let manager = FileManager.default
                 try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                if combined {
+                    let output = folder.appendingPathComponent(base).appendingPathExtension("3mf")
+                    let worker = OpaquePointer(bitPattern: bits)
+                    let paths = snapshots.map { $0.flatMap { strdup($0) } }
+                    let titles = names.map { strdup($0) }
+                    defer { paths.forEach { free($0) }; titles.forEach { free($0) } }
+                    guard zip(snapshots, paths).allSatisfy({ $0.0 == nil || $0.1 != nil }),
+                          titles.allSatisfy({ $0 != nil }) else { throw CocoaError(.fileWriteUnknown) }
+                    let inputs: [UnsafePointer<CChar>?] = paths.map { $0.map { UnsafePointer($0) } }
+                    let labels: [UnsafePointer<CChar>?] = titles.map { $0.map { UnsafePointer($0) } }
+                    let code = inputs.withUnsafeBufferPointer { input in
+                        labels.withUnsafeBufferPointer { names in
+                            orca_session_save_project(worker, output.path, input.baseAddress, names.baseAddress,
+                                                      Int32(input.count), Int32(active))
+                        }
+                    }
+                    if code == 0 {
+                        guard let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                        return [output]
+                    }
+                    // Only the native writer can determine whether a difference
+                    // in settings is representable by a desktop plate override.
+                    guard code == 1 else {
+                        throw SliceError(message: orca_session_last_error(worker).map { String(cString: $0) } ??
+                                         String(localized: "Could not save the project."))
+                    }
+                }
                 var results: [URL] = []
                 for (index, input) in sources {
-                    let stem = allPlates ? "\(base) - Plate \(index + 1)" : base
+                    let stem = combined ? "\(base) - Plate \(index + 1)" : base
                     let output = folder.appendingPathComponent(stem).appendingPathExtension("3mf")
                     if let input {
                         try manager.copyItem(at: input, to: output)
@@ -4177,8 +4216,12 @@ final class OrcaEngine: ObservableObject {
                 return results
             }.value
             for file in files.reversed() { rememberRecent(url: file) }
-            lastMessage = String(localized: "Saved to OrcaSlicer/Projects · \(files.count) file(s)")
-            return files.first
+            if combined && files.first?.lastPathComponent != base + ".3mf" {
+                lastMessage = String(localized: "Different plate settings required separate 3MF files. All saved in OrcaSlicer/Projects.")
+            } else {
+                lastMessage = String(localized: "Saved \(base).3mf in OrcaSlicer/Projects")
+            }
+            return files
         } catch {
             try? FileManager.default.removeItem(at: folder)
             lastMessage = error.localizedDescription
@@ -4783,7 +4826,8 @@ final class OrcaEngine: ObservableObject {
             UserDefaults.standard.set(previousRecents, forKey: Self.recentKey)
         }
         guard await duplicateCurrentPlate(), await saveProject3MF(title: "../unsafe") == nil,
-              let saved = await saveProject3MF(allPlates: true, title: "Fixture.3mf") else {
+              let files = await saveProject3MF(allPlates: true, title: "Fixture.3mf"), files.count == 1,
+              let saved = files.first else {
             return "FAIL: project save and path validation"
         }
         guard let exported = await exportModels(.generic3MF), let project = exported.files.first else {
@@ -4803,10 +4847,11 @@ final class OrcaEngine: ObservableObject {
         let savedFolder = saved.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: savedFolder) }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: savedFolder.path))?.sorted()
-        guard names == ["Fixture - Plate 1.3mf", "Fixture - Plate 2.3mf"],
+        guard names == ["Fixture.3mf"],
               RecentProjectFiles.shared.reachable(saved), recentModelPaths.first == RecentProjectFiles.shared.key(for: saved),
               await startNewProject(), !hasModel, plateCount == 1, objectCount == 0, !canUndo, !canRedo,
-              await loadDocumentModel(url: saved, append: false), objectInstanceCounts == [originalCopies] else {
+              await loadDocumentModel(url: saved, append: false), plateCount == 2, currentPlateIndex == 0,
+              objectInstanceCounts == [originalCopies], await selectPlate(1), objectInstanceCounts == [originalCopies] else {
             return "FAIL: save both plates, new project, and reopen saved project"
         }
         return "PASS: distinct plate histories and slots, clipboard Undo/Redo, save and reopen, Duplicate plate, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"

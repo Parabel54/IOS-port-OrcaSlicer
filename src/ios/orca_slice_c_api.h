@@ -539,6 +539,14 @@ ORCA_API int orca_session_export_object_mesh(
  * @return 0 on success
  */
 ORCA_API int orca_session_save_3mf(orca_session_t *s, const char *path);
+/** Save one editable desktop 3MF with ordered plate slots. Inactive NULL
+ * snapshots represent empty plates. Active geometry comes from the session
+ * and does not require a snapshot. Optional names align with the same slots.
+ * Returns 0 on success, +1 if the plates require separate 3MF files, or a
+ * negative error on invalid input or failure. Never replaces an existing file. */
+ORCA_API int orca_session_save_project(orca_session_t *s, const char *path,
+                                      const char *const *snapshots, const char *const *plate_names,
+                                      int plate_count, int active_plate);
 
 /** Active-plate publish settings, grouped by process, printer and material slot.
  * Session-owned JSON remains valid until the next query or session destruction. */

@@ -4448,6 +4448,188 @@ int orca_session_publish_3mf(orca_session_t *s, const char *path, const char *se
     return -2;
 }
 
+// The desktop archive has one project config and this explicit set of
+// per-plate overrides. Mobile plates can have independent full configs.
+static const std::set<std::string> project_plate_overrides = {
+    "curr_bed_type", "print_sequence", "first_layer_print_sequence", "other_layers_print_sequence",
+    "other_layers_print_sequence_nums", "spiral_mode", "skirt_start_angle",
+    "imex_parallel_mode", "imex_head_filament_map", "filament_map_mode", "filament_map",
+    "filament_volume_map", "wipe_tower_x", "wipe_tower_y"
+};
+
+static void copy_project_metadata(Model &target, const Model &source)
+{
+    target.model_info = source.model_info ? std::make_shared<ModelInfo>(*source.model_info) : nullptr;
+    if (target.model_info) {
+        auto &items = target.model_info->metadata_items;
+        for (const char *key : {ORCA_PUBLISHED_TAG, ORCA_PUBLISHED_KEYS_TAG, ORCA_PUBLISHED_MATERIAL_TAG,
+                                ORCA_PUBLISHED_CONFIG_TAG, ORCA_PUBLISHED_LAYOUT_TAG})
+            items.erase(key);
+    }
+    target.design_info = source.design_info;
+    target.profile_info = source.profile_info;
+    target.mk_name = source.mk_name;
+    target.mk_version = source.mk_version;
+    target.md_name = source.md_name;
+    target.md_value = source.md_value;
+    target.cad_recipe = source.cad_recipe;
+}
+
+int orca_session_save_project(orca_session_t *s, const char *path, const char *const *snapshots,
+                              const char *const *plate_names, int plate_count, int active_plate)
+{
+    if (!s || !path || !*path || plate_count < 1 || plate_count > 36 ||
+        active_plate < 0 || active_plate >= plate_count || (!snapshots && plate_count > 1))
+        return -1;
+    s->clear_error();
+    try {
+        const fs::path target = fs::absolute(path).lexically_normal();
+        if (fs::exists(fs::symlink_status(target)))
+            throw std::runtime_error("The project destination already exists");
+
+        Model output;
+        copy_project_metadata(output, s->model);
+        std::vector<PlateData> plates(size_t(plate_count), PlateData{});
+        std::vector<double> wipe_x(size_t(plate_count), 0.0), wipe_y(size_t(plate_count), 0.0);
+        DynamicPrintConfig common;
+        Vec2d stride = Vec2d::Zero();
+        const int columns = int(std::ceil(std::sqrt(double(plate_count))));
+        const DynamicPrintConfig defaults = DynamicPrintAndCLIConfig::full_print_config();
+        bool has_common_config = false;
+
+        for (int index = 0; index < plate_count; ++index) {
+            PlateData &plate = plates[size_t(index)];
+            plate.plate_index = index;
+            if (plate_names && plate_names[index])
+                plate.plate_name = plate_names[index];
+
+            Model snapshot;
+            const Model *model = nullptr;
+            DynamicPrintConfig config(defaults);
+            if (index == active_plate) {
+                if (!s->has_model || s->model.objects.empty())
+                    continue;
+                model = &s->model;
+                if (s->has_config)
+                    config.apply(s->config);
+            } else if (snapshots[index]) {
+                DynamicPrintConfig from_file;
+                ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+                if (!restore_3mf(snapshots[index], from_file, substitutions, &snapshot) || snapshot.objects.empty())
+                    throw std::runtime_error("Could not read an occupied plate snapshot");
+                config.apply(from_file);
+                model = &snapshot;
+            } else {
+                continue;
+            }
+            strip_mobile_connections(config);
+            config.erase("compatible_printers"); // excluded by project and snapshot writers
+            if (config.opt_string("imex_parallel_mode").empty())
+                config.apply_only(defaults, {"imex_parallel_mode"});
+            if (!has_common_config) {
+                common = config;
+                // The desktop writer omits primary/empty overrides. Use those
+                // defaults globally and store any non-default value per plate.
+                common.apply_only(defaults, {"imex_parallel_mode", "imex_head_filament_map"});
+                stride = desktop_plate_stride(common, common, false);
+                has_common_config = true;
+            } else {
+                const auto changes = common.diff(config);
+                if (common.keys() != config.keys() || std::any_of(changes.begin(), changes.end(), [](const auto &key) {
+                        return !project_plate_overrides.count(key);
+                    })) {
+                    s->set_error("These plates use different project settings. Save them as separate 3MF files.");
+                    return 1;
+                }
+            }
+
+            const auto differences = common.diff(config);
+            for (const auto &key : differences) {
+                if (key != "wipe_tower_x" && key != "wipe_tower_y")
+                    plate.config.set_key_value(key, config.option(key)->clone());
+            }
+            // The full desktop setting requires a map mode alongside an
+            // explicitly overridden filament map, even if the mode is shared.
+            if ((plate.config.has("filament_map") || plate.config.has("filament_volume_map")) &&
+                !plate.config.has("filament_map_mode"))
+                plate.config.set_key_value("filament_map_mode", config.option("filament_map_mode")->clone());
+
+            const int local_plate = model->curr_plate_index;
+            if (const auto *x = config.option<ConfigOptionFloats>("wipe_tower_x"); x && !x->values.empty())
+                wipe_x[size_t(index)] = x->get_at(local_plate);
+            if (const auto *y = config.option<ConfigOptionFloats>("wipe_tower_y"); y && !y->values.empty())
+                wipe_y[size_t(index)] = y->get_at(local_plate);
+            const auto events = model->plates_custom_gcodes.find(local_plate);
+            if (events != model->plates_custom_gcodes.end())
+                output.plates_custom_gcodes.emplace(index, events->second);
+
+            for (const auto &[id, material] : model->materials) {
+                auto material_config = material->config.get();
+                strip_mobile_connections(material_config);
+                const auto existing = output.materials.find(id);
+                if (existing != output.materials.end() &&
+                    (existing->second->attributes != material->attributes ||
+                     existing->second->config.get() != material_config)) {
+                    s->set_error("These plates have conflicting material definitions. Save them as separate 3MF files.");
+                    return 1;
+                }
+                if (existing == output.materials.end()) {
+                    auto *copy = output.add_material(id, *material);
+                    copy->config.assign_config(std::move(material_config));
+                }
+            }
+
+            const Vec3d origin((index % columns) * stride.x(), -(index / columns) * stride.y(), 0.0);
+            for (const ModelObject *object : model->objects) {
+                const int object_index = int(output.objects.size());
+                // The volume copies keep shared ownership of their meshes.
+                ModelObject *copy = output.add_object(*object);
+                copy->translate_instances(origin);
+                strip_mobile_connections(copy->config);
+                for (auto &[range, options] : copy->layer_config_ranges)
+                    strip_mobile_connections(options);
+                for (auto *volume : copy->volumes)
+                    strip_mobile_connections(volume->config);
+                for (size_t i = 0; i < copy->instances.size(); ++i)
+                    plate.objects_and_instances.emplace_back(object_index, int(i));
+            }
+        }
+
+        if (output.objects.empty())
+            throw std::runtime_error("There are no models to save");
+        common.set_key_value("wipe_tower_x", new ConfigOptionFloats(std::move(wipe_x)));
+        common.set_key_value("wipe_tower_y", new ConfigOptionFloats(std::move(wipe_y)));
+
+        const fs::path staging = target.parent_path() / fs::unique_path(".orca-project-%%%%%%%%-%%%%%%%%");
+        if (!fs::create_directory(staging))
+            throw std::runtime_error("Could not create a project staging directory");
+        ScopeGuard cleanup([&staging] {
+            boost::system::error_code ignored;
+            fs::remove_all(staging, ignored);
+        });
+        const fs::path staged_file = staging / "project.3mf";
+        StoreParams params;
+        params.path = staged_file.string();
+        params.model = &output;
+        params.config = &common;
+        params.strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::Silence |
+                          SaveStrategy::Zip64 | SaveStrategy::SkipAuxiliary;
+        for (auto &plate : plates)
+            params.plate_data_list.push_back(&plate);
+        if (!store_bbs_3mf(params) || !fs::is_regular_file(staged_file) || fs::file_size(staged_file) == 0)
+            throw std::runtime_error("Could not write the multi-plate project");
+        // Publish the completed file without overwriting a destination created
+        // while the archive was being generated. The stage is on the same volume.
+        fs::create_hard_link(staged_file, target);
+        return 0;
+    } catch (const std::exception &error) {
+        s->set_error(error.what());
+    } catch (...) {
+        s->set_error("Could not save the multi-plate project");
+    }
+    return -2;
+}
+
 int orca_session_export_models(orca_session_t *s, orca_model_export_format_t format,
                                const char *const *snapshots, int plate_count, int active_plate,
                                const char *destination)

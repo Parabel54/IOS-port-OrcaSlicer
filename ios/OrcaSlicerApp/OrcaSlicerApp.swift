@@ -116,7 +116,7 @@ struct OrcaRootView: View {
     @State private var showCalibration = false
     @State private var exportShareURL: URL?
     @State private var modelExportWarning: String?
-    @State private var projectURL: URL?
+    @State private var projectFiles: [URL] = []
     @State private var confirmNewProject = false
     @State private var showRecent = false
     @State private var recentUnavailable = false
@@ -874,7 +874,7 @@ struct OrcaRootView: View {
         add("append", String(localized: "Add model"), file, "import stl 3mf") { requestDocumentPicker(.model(append: true)) }
         add("zip", String(localized: "Import ZIP Archive"), file, "model") { requestDocumentPicker(.modelArchive) }
         add("library", String(localized: "Model library"), file, "add primitive handy cube cylinder") { showModelLibrary = true }
-        add("save", String(localized: "Save project"), file, "3mf", enabled: model) { promptProjectName() }
+        add("save", String(localized: "Save project"), file, "3mf", enabled: engine.hasModelsToExport) { promptProjectName() }
         add("publish-3mf", String(localized: "Publish 3MF"), file, "publish embedded settings material export Files",
             enabled: engine.canPublish3MF) { showPublish3MF = true }
         add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
@@ -3629,7 +3629,7 @@ struct OrcaRootView: View {
                 operationError = engine.lastMessage
                 return
             }
-            projectURL = nil
+            projectFiles = []
             mainTab = .prepare
             gizmoMode = .select
             moveMode = false
@@ -3720,7 +3720,7 @@ struct OrcaRootView: View {
                 })
             }
             var project: [UIMenuElement] = [
-                UIAction(title: "Save project…", attributes: engine.hasModel ? [] : .disabled) { _ in
+                UIAction(title: "Save project…", attributes: engine.hasModelsToExport ? [] : .disabled) { _ in
                     promptProjectName()
                 },
                 UIAction(title: String(localized: "Publish 3MF…"), attributes: engine.canPublish3MF && !isSlicing ? [] : .disabled) { _ in
@@ -3736,9 +3736,9 @@ struct OrcaRootView: View {
                     exportModels(format, from: button)
                 }
             }))
-            if let url = projectURL {
-                project.append(UIAction(title: "Share project") { [weak button] _ in
-                    if let button { NativeProjectMenu.share(url, from: button) }
+            if !projectFiles.isEmpty {
+                project.append(UIAction(title: projectFiles.count > 1 ? "Share saved plates" : "Share project") { [weak button] _ in
+                    if let button { NativeProjectMenu.share(projectFiles, from: button) }
                 })
             }
             if engine.gcodeURL != nil && !engine.previewFromFile {
@@ -3769,20 +3769,20 @@ struct OrcaRootView: View {
                 Button("Discard project and start new", role: .destructive) { beginProject(savePlates: false) }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This resets all plates and Undo history. Save keeps each nonempty plate as a separate 3MF in OrcaSlicer/Projects. Your current print presets stay selected.")
+                Text("This resets all plates and Undo history. Save keeps the project in OrcaSlicer/Projects. Incompatible settings require separate plate files. Your current print presets stay selected.")
             }
-            .alert("Save current plate", isPresented: $showProjectName) {
+            .alert("Save project", isPresented: $showProjectName) {
                 TextField("Project name", text: $projectName)
                 Button("Save") {
                     Task { @MainActor in
-                        projectURL = await engine.saveProject3MF(title: projectName)
+                        projectFiles = await engine.saveProject3MF(allPlates: true, title: projectName) ?? []
                         status = engine.lastMessage
-                        if projectURL == nil { operationError = engine.lastMessage }
+                        if projectFiles.isEmpty { operationError = engine.lastMessage }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Save a new 3MF in OrcaSlicer/Projects. Use Recent files to open it again.")
+                Text("Save all plates in OrcaSlicer/Projects. If their settings need separate files, Share sends all of them. Reopen from Recent files.")
             }
             .alert(String(localized: "Model export warning"), isPresented: Binding(
                 get: { modelExportWarning != nil },
@@ -6372,7 +6372,7 @@ struct OrcaRootView: View {
                 Section {
                     Text(document.url.lastPathComponent).font(.headline)
                     if document.replacesProject {
-                        Text("Opening this 3MF replaces all plates and their Undo histories. Save keeps each nonempty plate as a separate 3MF in OrcaSlicer/Projects.")
+                        Text("Opening this 3MF replaces all plates and their Undo histories. Save keeps the project in OrcaSlicer/Projects. Incompatible settings require separate plate files.")
                     } else {
                         Text("This replaces the active plate and its Undo history. Other plates stay in the project.")
                     }
@@ -6466,7 +6466,7 @@ struct OrcaRootView: View {
                 success = await engine.loadDocumentModel(url: document.url, append: append)
                 status = engine.lastMessage
                 if success {
-                    projectURL = nil
+                    projectFiles = []
                     engine.rememberRecent(url: document.url)
                     var failed = [String]()
                     // The first project owns the plate settings. Later models

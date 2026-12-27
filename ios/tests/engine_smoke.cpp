@@ -432,6 +432,87 @@ static bool test_opened_project_plates(orca_session_t *source, orca_session_t *o
     return true;
 }
 
+static bool test_saved_project_plates(orca_session_t *active, orca_session_t *other,
+                                      const std::filesystem::path &outputs,
+                                      const std::filesystem::path &original_plate)
+{
+    namespace fs = std::filesystem;
+    const auto require = [active, other](bool condition, const char *label) {
+        if (!condition)
+            std::fprintf(stderr, "Save multi-plate project %s: %s / %s\n", label,
+                         orca_session_last_error(active), orca_session_last_error(other));
+        return condition;
+    };
+    const fs::path staged = outputs / "reopen-desktop-project";
+    const fs::path override_plate = outputs / "override-plate.3mf";
+    const fs::path project = outputs / "desktop-project.3mf";
+    const char *names[] = {"Active", "Empty", "Café & tea"};
+    if (!require(fs::create_directory(staged) &&
+                 orca_session_restore_snapshot(other, original_plate.c_str()) == 0 &&
+                 orca_session_set_option(other, "skirt_start_angle", "22.5") == 0 &&
+                 orca_session_set_layer_action(other, 0.4, ORCA_LAYER_CUSTOM, 0, "; Check fixture") == 0 &&
+                 orca_session_snapshot(other, override_plate.c_str()) == 0, "write an independently configured plate"))
+        return false;
+    const char *snapshots[] = {nullptr, nullptr, override_plate.c_str()};
+    if (!require(orca_session_save_project(active, project.c_str(), snapshots, names, 3, 0) == 0 &&
+                 orca_session_save_project(active, project.c_str(), snapshots, names, 3, 0) < 0 &&
+                 orca_session_object_instance_count(active, 0) == 2,
+                 "write one editable project without overwriting or changing the current model"))
+        return false;
+
+    mz_zip_archive archive{};
+    if (!require(mz_zip_reader_init_file(&archive, project.c_str(), 0), "inspect the project archive"))
+        return false;
+    size_t size = 0;
+    std::unique_ptr<void, decltype(&mz_free)> config(
+        mz_zip_reader_extract_file_to_heap(&archive, "Metadata/project_settings.config", &size, 0), mz_free);
+    mz_zip_reader_end(&archive);
+    if (!require(config && std::string(static_cast<const char *>(config.get()), size).find("model-export-private-") == std::string::npos,
+                 "project copy excludes live printer credentials") ||
+        !require(orca_session_open_project(other, project.c_str(), staged.c_str()) == 0,
+                 "reopen the saved desktop project"))
+        return false;
+    const char *layout = orca_session_opened_plates_json(other);
+    char value[96]{};
+    if (!require(layout && std::strstr(layout, R"("name":"Café & tea","occupied":true)") &&
+                 std::strstr(layout, R"("name":"Empty","occupied":false)") &&
+                 orca_session_object_instance_count(other, 0) == 2 &&
+                 orca_session_restore_snapshot(other, (staged / "2.3mf").c_str()) == 0 &&
+                 orca_session_get_option(other, "skirt_start_angle", value, sizeof(value)) == 0 &&
+                 std::abs(std::strtod(value, nullptr) - 22.5) < 1e-6,
+                 "restore names, blank slots and plate overrides"))
+        return false;
+    const char *events = orca_session_layer_actions_json(other);
+    if (!require(events && std::strstr(events, "Check fixture"), "restore per-plate layer events"))
+        return false;
+
+    const fs::path incompatible = outputs / "different-process.3mf";
+    const fs::path rejected = outputs / "incompatible-project.3mf";
+    if (!require(orca_session_set_option(other, "layer_height", "0.33") == 0 &&
+                 orca_session_snapshot(other, incompatible.c_str()) == 0, "write incompatible process settings"))
+        return false;
+    const char *different[] = {nullptr, incompatible.c_str()};
+    if (!require(orca_session_save_project(active, rejected.c_str(), different, nullptr, 2, 0) == 1 &&
+                 !fs::exists(rejected) && orca_session_object_instance_count(active, 0) == 2,
+                 "direct incompatible settings to separate files without writing or mutating the session"))
+        return false;
+
+    const fs::path blank = outputs / "blank-active-project.3mf";
+    const fs::path blank_staging = outputs / "reopen-blank-active";
+    const char *inactive_only[] = {nullptr, nullptr, original_plate.c_str()};
+    if (!require(orca_session_clear_model(other) == 0 &&
+                 orca_session_save_project(other, blank.c_str(), inactive_only, names, 3, 0) == 0 &&
+                 fs::create_directory(blank_staging) &&
+                 orca_session_open_project(other, blank.c_str(), blank_staging.c_str()) == 0 &&
+                 orca_session_opened_plates_json(other) &&
+                 std::strstr(orca_session_opened_plates_json(other), R"("active":2)") &&
+                 orca_session_object_instance_count(other, 0) == 1,
+                 "save occupied snapshots while the active plate is empty"))
+        return false;
+    std::puts("PASS: one desktop project round-trips named plates, overrides, layers and fallback");
+    return true;
+}
+
 static bool test_model_exports(const std::string &directory, const char *resources)
 {
     namespace fs = std::filesystem;
@@ -531,7 +612,8 @@ static bool test_model_exports(const std::string &directory, const char *resourc
                  "generic core model, scrubbed credentials and preserved editing session"))
         return false;
 
-    if (!test_opened_project_plates(source.get(), reloaded.get(), outputs, generic, snapshot, model_settings))
+    if (!test_opened_project_plates(source.get(), reloaded.get(), outputs, generic, snapshot, model_settings) ||
+        !test_saved_project_plates(source.get(), reloaded.get(), outputs, snapshot))
         return false;
 
     // Desktop's published format is tag-less and carries only an explicit
