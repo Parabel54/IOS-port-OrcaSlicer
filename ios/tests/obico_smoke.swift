@@ -117,7 +117,9 @@ struct ObicoSmoke {
         let client = try ObicoClient(address: base + "/obico/", token: "fixture-token")
         let printers = try await client.printers()
         precondition(printers.map(\.id) == ["42", "73"] && printers[0].name == "Workshop")
-        let stored = try await client.upload(source: source, printerID: "42", folder: "jobs/machine A", start: false)
+        let storage = SlicedPlateStorageRoute(endpoint: client.endpoint,
+            target: .obico(token: "fixture-token", printerID: "42", name: printers[0].name, folder: "jobs/machine A"))
+        let stored = try await storage.upload(source: source, beforeUpload: {}).filename
         let started = try await client.upload(source: source, printerID: "73", start: true)
         precondition(stored == source.lastPathComponent && started == stored)
         do {

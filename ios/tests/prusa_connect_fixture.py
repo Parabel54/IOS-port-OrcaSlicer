@@ -19,6 +19,7 @@ FOLDER = "Workshop jobs/v2"
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    batch_uploads = []
 
     def reply(self, status, body="", headers=()):
         data = body.encode()
@@ -40,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(307, headers=[("Location", "/forbidden/api/version")])
             else:
                 version = {"api": "0.1", "text": "OctoPrint 1.10"}
-                if service == "modern":
+                if service in ("modern", "batch"):
                     version["capabilities"] = {"upload-by-put": True}
                 elif service == "wrong":
                     version["text"] = "Other firmware"
@@ -49,8 +50,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, json.dumps(version))
             return
 
-        assert service in ("legacy", "modern", "rejected")
+        assert service in ("legacy", "modern", "rejected", "batch")
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if service == "batch":
+            expected = [1, 2, 4, 2]
+            index = len(self.batch_uploads)
+            assert index < len(expected)
+            plate = expected[index]
+            assert self.command == "PUT"
+            assert path == f"api/v1/files/local/Workshop%20jobs/v2/plate_{plate}.gcode"
+            assert "Print-After-Upload" not in self.headers
+            assert self.headers.get("Overwrite") == "?1"
+            assert body == f"; Plate {plate}\nG90\n".encode()
+            self.batch_uploads.append(plate)
+            if index == 0:
+                self.reply(202, json.dumps({"message": f"Check the sheet; key {KEY}"}))
+            elif index == 1:
+                self.reply(409, "Fixture rejected first attempt")
+            else:
+                self.reply(201, "Stored by batch")
+            return
         if self.command == "PUT":
             assert service == "modern"
             assert path == "api/v1/files/local/" + "/".join(quote(piece, safe="")

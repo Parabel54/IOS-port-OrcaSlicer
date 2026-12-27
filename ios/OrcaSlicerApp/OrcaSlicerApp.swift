@@ -2029,7 +2029,8 @@ struct OrcaRootView: View {
     }
 
     private var supportsSlicedPlateUpload: Bool {
-        [.moonraker, .octoprint, .flashforge, .flashforgeTCP].contains(hostType)
+        [.moonraker, .octoprint, .flashforge, .flashforgeTCP, .prusalink, .prusaConnect,
+         .duet, .repetier, .obico, .astrobox].contains(hostType)
     }
 
     private var slicedPlateUploadRoute: SlicedPlateUploadRoute? {
@@ -2044,11 +2045,47 @@ struct OrcaRootView: View {
         case .flashforgeTCP:
             guard let endpoint = PrinterConnection.validatedTCPURL(printerHost) else { return nil }
             return .flashforgeTCP(endpoint)
+        case .prusalink:
+            let authentication = prusaLinkAuthentication
+            guard let endpoint = printerBaseURL(), let storage = prusaLinkStorage,
+                  PrusaLinkClient.storagePath(storage) == storage,
+                  prusaLinkStorageChoices.isEmpty || prusaLinkStorageChoices.contains(where: { $0.path == storage }),
+                  (try? authentication.keychainValue()) != nil else { return nil }
+            if case .apiKey(let key) = authentication,
+               !key.trimmingCharacters(in: .whitespacesAndNewlines).utf8.allSatisfy({ (33...126).contains($0) }) {
+                return nil
+            }
+            return .storage(.init(endpoint: endpoint, target: .prusaLink(authentication, storage: storage)))
+        case .prusaConnect:
+            guard let endpoint = PrusaConnectClient.validatedEndpoint(printerHost),
+                  let key = try? PrusaConnectClient.validatedAPIKey(octoApiKey),
+                  let folder = try? PrinterHostHTTP.uploadFolder(uploadFolder) else { return nil }
+            return .storage(.init(endpoint: endpoint, target: .prusaConnect(key: key, folder: folder,
+                                                                            language: OrcaEngine.appLanguage)))
+        case .duet:
+            guard let endpoint = PrinterConnection.validatedAddress(printerHost, kind: DuetClient.kind) else { return nil }
+            return .storage(.init(endpoint: endpoint, target: .duet(password: octoApiKey)))
+        case .repetier:
+            guard let queue = selectedRepetierQueue,
+                  let client = try? RepetierClient(address: printerHost, apiKey: octoApiKey) else { return nil }
+            return .storage(.init(endpoint: client.endpoint,
+                                  target: .repetier(key: octoApiKey, queue: queue.slug, name: queue.displayLabel)))
+        case .obico:
+            guard let printer = selectedObicoPrinter, let endpoint = ObicoClient.validatedEndpoint(printerHost),
+                  let token = try? ObicoClient.validatedToken(octoApiKey),
+                  let folder = try? PrinterHostHTTP.uploadFolder(uploadFolder) else { return nil }
+            return .storage(.init(endpoint: endpoint, target: .obico(token: token, printerID: printer.id,
+                                                                      name: printer.name, folder: folder)))
+        case .astrobox:
+            guard let client = try? AstroBoxClient(address: printerHost, apiKey: octoApiKey),
+                  let folder = try? PrinterHostHTTP.uploadFolder(uploadFolder) else { return nil }
+            return .storage(.init(endpoint: client.endpoint, target: .astrobox(key: octoApiKey, folder: folder)))
         default:
             return nil
         }
     }
 
+    @ViewBuilder
     private var slicedPlateUploadButton: some View {
         Button {
             guard let route = slicedPlateUploadRoute, !engine.slicedPlates.isEmpty else { return }
@@ -2066,6 +2103,10 @@ struct OrcaRootView: View {
         }
         .disabled(slicedPlateUploadRoute == nil || isConnecting || isJobBusy || isSlicing)
         .accessibilityIdentifier("send-sliced-plates")
+        if hostType == .prusalink && prusaLinkStorage == nil {
+            Text("Connect and choose PrusaLink storage in Device to send sliced plates.")
+                .font(.footnote)
+        }
     }
 
     private func isSlicedPlateUploadCurrent(_ review: SlicedPlateUploadReview) -> Bool {
@@ -2074,13 +2115,14 @@ struct OrcaRootView: View {
     }
 
     private func uploadSlicedPlate(_ item: SlicedPlateUploadBatch.Item, to route: SlicedPlateUploadRoute,
-                                  validate: SlicedPlateUploadBatch.Validation) async throws -> String {
-        let filename: String
+                                  validate: SlicedPlateUploadBatch.Validation) async throws -> SlicedPlateUploadBatch.Receipt {
+        let receipt: SlicedPlateUploadBatch.Receipt
         switch route {
         case let .http(host, endpoint, key):
             let api: PrinterFileTransfer.API = host == .moonraker ? .moonraker : .octoPrint
-            filename = try await PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: key)
+            let filename = try await PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: key)
                 .send(source: item.source, start: false, beforeUpload: validate)
+            receipt = .init(filename: filename)
         case let .flashforge(endpoint, serial, code, leveling, useStation, toolSlots):
             guard FlashforgeClient.profileMatches(printerModel: item.printerModel) else {
                 throw SlicedPlateUploadError.flashforgeProfile
@@ -2099,7 +2141,7 @@ struct OrcaRootView: View {
             defer { try? FileManager.default.removeItem(at: upload.body) }
             try validate()
             invalidateFlashforgeUpload()
-            filename = try await client.upload(upload).filename
+            receipt = .init(filename: try await client.upload(upload).filename)
         case .flashforgeTCP(let endpoint):
             guard FlashforgeClient.profileMatches(printerModel: item.printerModel) else {
                 throw SlicedPlateUploadError.flashforgeProfile
@@ -2107,10 +2149,17 @@ struct OrcaRootView: View {
             let client = try FlashforgeTCPClient(address: endpoint.absoluteString)
             let klipper = item.gcodeFlavor.lowercased() == "klipper"
             invalidateFlashforgeUpload()
-            filename = try await client.upload(source: item.source, klipper: klipper, beforeUpload: validate).filename
+            let job = try await client.upload(source: item.source, klipper: klipper, beforeUpload: validate)
+            receipt = .init(filename: job.filename)
+        case .storage(let storage):
+            if case .duet = storage.target {
+                duetUploadedJob = nil
+                lastUploadedFilename = nil
+            }
+            receipt = try await storage.upload(source: item.source, beforeUpload: validate)
         }
-        engine.recordHostJob(host: route.endpoint.absoluteString, file: filename, hostType: route.host.rawValue)
-        return filename
+        engine.recordHostJob(host: route.endpoint.absoluteString, file: receipt.filename, hostType: route.kind)
+        return receipt
     }
 
     private func uploadGCodeToHost() async {
@@ -7215,12 +7264,14 @@ private enum SlicedPlateUploadRoute: Equatable {
     case http(OrcaRootView.PrinterHostType, URL, String)
     case flashforge(URL, String, String, leveling: Bool, useStation: Bool, toolSlots: [Int])
     case flashforgeTCP(URL)
+    case storage(SlicedPlateStorageRoute)
 
-    var host: OrcaRootView.PrinterHostType {
+    var kind: String {
         switch self {
-        case .http(let host, _, _): return host
-        case .flashforge: return .flashforge
-        case .flashforgeTCP: return .flashforgeTCP
+        case .http(let host, _, _): return host.rawValue
+        case .flashforge: return OrcaRootView.PrinterHostType.flashforge.rawValue
+        case .flashforgeTCP: return OrcaRootView.PrinterHostType.flashforgeTCP.rawValue
+        case .storage(let destination): return destination.kind
         }
     }
 
@@ -7228,7 +7279,13 @@ private enum SlicedPlateUploadRoute: Equatable {
         switch self {
         case .http(_, let endpoint, _), .flashforge(let endpoint, _, _, _, _, _), .flashforgeTCP(let endpoint):
             return endpoint
+        case .storage(let destination): return destination.endpoint
         }
+    }
+
+    var location: String? {
+        if case .storage(let destination) = self { return destination.location }
+        return nil
     }
 }
 
@@ -7251,7 +7308,7 @@ private struct SlicedPlateUploadSheet: View {
     typealias Batch = SlicedPlateUploadBatch
     let review: SlicedPlateUploadReview
     let isCurrent: () -> Bool
-    let upload: (Batch.Item, Batch.Validation) async throws -> String
+    let upload: (Batch.Item, Batch.Validation) async throws -> Batch.Receipt
     let setBusy: (Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -7261,7 +7318,7 @@ private struct SlicedPlateUploadSheet: View {
     @State private var reviewExpired = false
 
     init(review: SlicedPlateUploadReview, isCurrent: @escaping () -> Bool,
-         upload: @escaping (Batch.Item, Batch.Validation) async throws -> String,
+         upload: @escaping (Batch.Item, Batch.Validation) async throws -> Batch.Receipt,
          setBusy: @escaping (Bool) -> Void) {
         self.review = review
         self.isCurrent = isCurrent
@@ -7280,10 +7337,13 @@ private struct SlicedPlateUploadSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text(review.route.host.rawValue)
+                    Text(review.route.kind)
                     Text(review.route.endpoint.absoluteString)
                         .font(.footnote.monospaced())
-                    Text("Uploads G-code files only. Start prints from the printer.")
+                    if let location = review.route.location {
+                        LabeledContent("Storage destination", value: location)
+                    }
+                    Text("The selected G-code files will be uploaded to storage.")
                         .font(.footnote)
                 } header: {
                     Text("Destination")
@@ -7338,8 +7398,11 @@ private struct SlicedPlateUploadSheet: View {
             Text("Plate \(item.id + 1)")
             Text(item.source.lastPathComponent).lineLimit(1).truncationMode(.middle)
             switch outcomes[item.id] {
-            case .uploaded(let filename):
-                Text("Uploaded \(filename)").foregroundStyle(.green)
+            case .uploaded(let receipt):
+                Text("Uploaded \(receipt.filename)").foregroundStyle(.green)
+                if let warning = receipt.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
             case .failed(let message):
                 Text("Upload failed. \(message)").foregroundStyle(.red)
             case nil:

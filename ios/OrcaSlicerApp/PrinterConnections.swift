@@ -504,7 +504,7 @@ struct DuetClient {
         }
     }
 
-    func upload(source: URL) async throws -> DuetUploadedJob {
+    func upload(source: URL, beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> DuetUploadedJob {
         let filename = source.lastPathComponent
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\\"/:*?<>|"))
         guard source.isFileURL, ["gcode", "gco", "g"].contains(source.pathExtension.lowercased()),
@@ -513,6 +513,7 @@ struct DuetClient {
               values.isRegularFile == true, let size = values.fileSize, size > 0 else { throw DuetError.invalidFile }
 
         return try await withConnection { connection in
+            try await beforeUpload()
             switch connection.api {
             case .firmware:
                 let data = try await send("rr_upload", method: "POST", query: ["name": "0:/gcodes/\(filename)", "time": Self.timestamp()],
@@ -954,7 +955,8 @@ struct RepetierClient {
         return queues
     }
 
-    func upload(source: URL, queue: String, action: UploadAction) async throws -> String {
+    func upload(source: URL, queue: String, action: UploadAction,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
         guard Self.validQueueSlug(queue) else { throw RepetierError.queue }
         let upload = try prepareUpload(source: source, action: action)
         defer { try? FileManager.default.removeItem(at: upload.url) }
@@ -962,6 +964,7 @@ struct RepetierClient {
         guard available.contains(where: { $0.slug == queue }) else { throw RepetierError.queue }
         // As on desktop, sending a print is a separate operation from storing a model.
         let command = action == .print ? "job" : "model"
+        try await beforeUpload()
         _ = try await send("printer/\(command)/\(queue)", upload: upload)
         return upload.filename
     }
@@ -1186,7 +1189,8 @@ struct ObicoClient {
         return printers
     }
 
-    func upload(source: URL, printerID: String, folder: String = "", start: Bool) async throws -> String {
+    func upload(source: URL, printerID: String, folder: String = "", start: Bool,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
         guard ObicoPrinter.validID(printerID) else { throw ObicoError.printer }
         let path = try PrinterHostHTTP.uploadFolder(folder)
         let filename = source.lastPathComponent
@@ -1196,6 +1200,7 @@ struct ObicoClient {
         defer { try? FileManager.default.removeItem(at: body.url) }
         let available = try await printers()
         guard available.contains(where: { $0.id == printerID }) else { throw ObicoError.printer }
+        try await beforeUpload()
         _ = try await send("api/v1/g_code_files/", upload: body)
         return filename
     }
@@ -1251,8 +1256,13 @@ enum SlicedPlateUploadBatch {
         var size: Int { version.size }
     }
 
+    struct Receipt: Equatable {
+        let filename: String
+        var warning: String? = nil
+    }
+
     enum Outcome: Equatable {
-        case uploaded(String)
+        case uploaded(Receipt)
         case failed(String)
 
         var succeeded: Bool {
@@ -1271,7 +1281,7 @@ enum SlicedPlateUploadBatch {
     /// Returns false when the reviewed source or destination changed and a new review is required.
     @MainActor
     static func run(_ items: [Item], isCurrent: @escaping () -> Bool,
-                    upload: (Item, Validation) async throws -> String,
+                    upload: (Item, Validation) async throws -> Receipt,
                     report: (Item, Outcome) -> Void) async -> Bool {
         guard items.allSatisfy(\.isUnchanged) else { return false }
         for item in items {
@@ -1281,16 +1291,88 @@ enum SlicedPlateUploadBatch {
             }
             do {
                 try validate()
-                let filename = try await upload(item, validate)
-                report(item, .uploaded(filename))
+                let receipt = try await upload(item, validate)
+                report(item, .uploaded(receipt))
             } catch is StaleReview {
                 return false
             } catch {
+                guard isCurrent(), item.isUnchanged else { return false }
                 report(item, .failed(error.localizedDescription))
                 if Task.isCancelled { return false }
             }
         }
         return isCurrent()
+    }
+}
+
+/// A reviewed storage destination and its captured credentials. There is no
+/// print or queue action on this interface.
+struct SlicedPlateStorageRoute: Equatable {
+    enum Target: Equatable {
+        case prusaLink(PrusaLinkAuthentication, storage: String)
+        case prusaConnect(key: String, folder: String, language: String)
+        case duet(password: String)
+        case repetier(key: String, queue: String, name: String)
+        case obico(token: String, printerID: String, name: String, folder: String)
+        case astrobox(key: String, folder: String)
+    }
+
+    let endpoint: URL
+    let target: Target
+
+    var kind: String {
+        switch target {
+        case .prusaLink: return PrusaLinkClient.kind
+        case .prusaConnect: return PrusaConnectClient.kind
+        case .duet: return DuetClient.kind
+        case .repetier: return RepetierClient.kind
+        case .obico: return ObicoClient.kind
+        case .astrobox: return AstroBoxClient.kind
+        }
+    }
+
+    var location: String {
+        switch target {
+        case .prusaLink(_, let storage): return storage
+        case .prusaConnect(_, let folder, _), .astrobox(_, let folder):
+            return folder.isEmpty ? String(localized: "Default folder") : folder
+        case .duet: return "0:/gcodes"
+        case .repetier(_, _, let name): return name
+        case .obico(_, _, let name, let folder):
+            return folder.isEmpty ? name : String(localized: "\(name) · \(folder)")
+        }
+    }
+
+    func upload(source: URL, beforeUpload: SlicedPlateUploadBatch.Validation,
+                session: URLSession? = nil) async throws -> SlicedPlateUploadBatch.Receipt {
+        let address = endpoint.absoluteString
+        let filename: String
+        switch target {
+        case let .prusaLink(authentication, storage):
+            let client = try PrusaLinkClient(address: address, authentication: authentication, session: session)
+            filename = try await client.upload(source: source, storage: storage, start: false, beforeUpload: beforeUpload)
+        case let .prusaConnect(key, folder, language):
+            let client = try PrusaConnectClient(address: address, apiKey: key, language: language,
+                                               session: session ?? PrinterHostHTTP.session)
+            let receipt = try await client.upload(source: source, folder: folder, action: .store, beforeUpload: beforeUpload)
+            return .init(filename: receipt.filename, warning: receipt.warning
+                         ? (receipt.message ?? String(localized: "Prusa Connect accepted the upload with a warning."))
+                         : nil)
+        case let .duet(password):
+            let client = try DuetClient(address: address, password: password, session: session)
+            filename = try await client.upload(source: source, beforeUpload: beforeUpload).filename
+        case let .repetier(key, queue, _):
+            let client = try RepetierClient(address: address, apiKey: key, session: session)
+            filename = try await client.upload(source: source, queue: queue, action: .store, beforeUpload: beforeUpload)
+        case let .obico(token, printerID, _, folder):
+            let client = try ObicoClient(address: address, token: token, session: session)
+            filename = try await client.upload(source: source, printerID: printerID, folder: folder,
+                                               start: false, beforeUpload: beforeUpload)
+        case let .astrobox(key, folder):
+            let client = try AstroBoxClient(address: address, apiKey: key, session: session)
+            filename = try await client.upload(source: source, folder: folder, start: false, beforeUpload: beforeUpload)
+        }
+        return .init(filename: filename)
     }
 }
 
@@ -1406,13 +1488,15 @@ struct AstroBoxClient {
         return try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [("print", start ? "true" : "false"), ("path", path)])
     }
 
-    func upload(source: URL, folder: String = "", start: Bool) async throws -> String {
+    func upload(source: URL, folder: String = "", start: Bool,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
         let upload = try prepareUpload(source: source, folder: folder, start: start)
         defer { try? FileManager.default.removeItem(at: upload.url) }
         try await connect()
         var request = request("api/files/local", timeout: 120)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+        try await beforeUpload()
         _ = try await PrinterHostHTTP.performTransfer(request, session: session, file: upload.url)
         return upload.filename
     }
@@ -1844,7 +1928,8 @@ final class PrusaLinkClient {
         return Connection(version: version.text, usesPUT: version.usesPUT, storage: storage)
     }
 
-    func upload(source: URL, storage requestedStorage: String?, start: Bool) async throws -> String {
+    func upload(source: URL, storage requestedStorage: String?, start: Bool,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
         let size = try PrinterHostHTTP.gcodeFileSize(source)
         let connection = try await connect()
         let storage = Self.preferredStorage(requestedStorage, from: connection.storage)
@@ -1857,6 +1942,7 @@ final class PrusaLinkClient {
             upload.setValue("?1", forHTTPHeaderField: "Overwrite")
             // Older firmware treats the mere presence of Print-After-Upload as true.
             if start { upload.setValue("?1", forHTTPHeaderField: "Print-After-Upload") }
+            try await beforeUpload()
             _ = try await send(upload, file: source)
         } else {
             let body = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file",
@@ -1864,6 +1950,7 @@ final class PrusaLinkClient {
             defer { try? FileManager.default.removeItem(at: body.url) }
             var upload = request("api/files\(storage.path)", method: "POST", timeout: 120)
             upload.setValue("multipart/form-data; boundary=\(body.boundary)", forHTTPHeaderField: "Content-Type")
+            try await beforeUpload()
             _ = try await send(upload, file: body.url)
         }
         return filename
@@ -1920,7 +2007,7 @@ final class PrusaLinkClient {
                                bed: bed?["actual"] as? Double, bedTarget: bed?["target"] as? Double)
     }
 
-    private static func storagePath(_ path: String) -> String? {
+    static func storagePath(_ path: String) -> String? {
         let names = path.split(separator: "/")
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard !names.isEmpty, names.allSatisfy({ name in
@@ -2038,7 +2125,8 @@ final class PrusaConnectClient {
 
     func connect() async throws -> String { try await version().text }
 
-    func upload(source: URL, folder: String, action: Action) async throws -> Upload {
+    func upload(source: URL, folder: String, action: Action,
+                beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> Upload {
         // Preparing an upload never mutates the active slice. Recheck its file
         // identity after the asynchronous capability probe.
         let fileVersion = try PrinterHostHTTP.FileVersion(source)
@@ -2062,6 +2150,7 @@ final class PrusaConnectClient {
             put.setValue(String(fileVersion.size), forHTTPHeaderField: "Content-Length")
             put.setValue("?1", forHTTPHeaderField: "Overwrite")
             if action == .print { put.setValue("?1", forHTTPHeaderField: "Print-After-Upload") }
+            try await beforeUpload()
             reply = try await transfer(put, file: source)
         } else {
             // Queue is part of the Connect multipart protocol. PUT has a
@@ -2073,6 +2162,7 @@ final class PrusaConnectClient {
             defer { try? FileManager.default.removeItem(at: body.url) }
             var post = request(endpoint.appendingPathComponent("api/files/local"), method: "POST", timeout: 120)
             post.setValue("multipart/form-data; boundary=\(body.boundary)", forHTTPHeaderField: "Content-Type")
+            try await beforeUpload()
             reply = try await transfer(post, file: body.url)
         }
         return Upload(filename: source.lastPathComponent, warning: reply.status == 202, message: displayMessage(reply.data))

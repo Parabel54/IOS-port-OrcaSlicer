@@ -34,6 +34,8 @@ private final class SerialFixtureChannel: PrinterTCPChannel {
     func close() { closed = true }
 }
 
+private enum PlateUploadFixtureError: Error { case changedReview }
+
 @main
 struct PrinterConnectionsSmoke {
     @MainActor
@@ -236,6 +238,7 @@ struct PrinterConnectionsSmoke {
         let modelJob = #"{"file":{"fileName":"0:/gcodes/Fixture.gcode","size":400},"filePosition":100}"#
         var commands: [String] = []
         var firmwareDisconnects = 0
+        var firmwareUploads = 0
         var firmwareUploadError = 0
         PrinterFixtureProtocol.handler = { request in
             let url = request.url!
@@ -257,6 +260,7 @@ struct PrinterConnectionsSmoke {
                 precondition(query["key"] == "job" && query["flags"] == "d2")
                 return (200, "{\"result\":\(modelJob)}")
             case "rr_upload":
+                firmwareUploads += 1
                 precondition(request.httpMethod == "POST" && query["name"] == "0:/gcodes/\(filename)" && query["time"] != nil)
                 checkUpload(request, size: contents.count)
                 return (200, "{\"err\":\(firmwareUploadError)}")
@@ -284,6 +288,17 @@ struct PrinterConnectionsSmoke {
         do { _ = try await duet.upload(source: source); preconditionFailure("Firmware upload failure was ignored") }
         catch DuetError.uploadRejected {}
         precondition(firmwareDisconnects == 5 && commands.count == 2)
+
+        firmwareUploadError = 0
+        let batchRoute = SlicedPlateStorageRoute(endpoint: duet.endpoint, target: .duet(password: password))
+        let batchReceipt = try await batchRoute.upload(source: source, beforeUpload: {}, session: session)
+        precondition(batchReceipt.filename == filename && firmwareUploads == 3 && commands.count == 2)
+        do {
+            _ = try await batchRoute.upload(source: source, beforeUpload: { throw PlateUploadFixtureError.changedReview },
+                                            session: session)
+            preconditionFailure("Duet sent a file after the review changed")
+        } catch PlateUploadFixtureError.changedReview {}
+        precondition(firmwareDisconnects == 7 && firmwareUploads == 3 && commands.count == 2)
 
         let defaultDuet = try DuetClient(address: "http://duet-fixture.test", password: "", session: session)
         PrinterFixtureProtocol.handler = { request in
@@ -358,6 +373,11 @@ struct PrinterConnectionsSmoke {
         do { _ = try await defaultDuet.upload(source: source); preconditionFailure("Upload returned an unexpected status") }
         catch DuetError.http(200) {}
         precondition(frameworkCommands == ["M32 \"0:/gcodes/\(filename)\"", "M37 P\"0:/gcodes/\(filename)\""] && frameworkDisconnects == 5)
+        frameworkUploadStatus = 201
+        let frameworkBatchRoute = SlicedPlateStorageRoute(endpoint: defaultDuet.endpoint, target: .duet(password: ""))
+        let frameworkReceipt = try await frameworkBatchRoute.upload(source: source, beforeUpload: {}, session: session)
+        precondition(frameworkReceipt.filename == filename && frameworkCommands.count == 2 && frameworkDisconnects == 6)
+
 
         PrinterFixtureProtocol.handler = { _ in preconditionFailure("Invalid filename reached the network") }
         let unsafe = directory.appendingPathComponent("bad\"name.gcode")
@@ -450,6 +470,11 @@ struct PrinterConnectionsSmoke {
             catch RepetierError.queue {}
         }
         precondition(uploadPaths.count == 2)
+        let batchRoute = SlicedPlateStorageRoute(endpoint: client.endpoint,
+            target: .repetier(key: apiKey, queue: "tower", name: queues[0].displayLabel))
+        let batchReceipt = try await batchRoute.upload(source: source, beforeUpload: {}, session: session)
+        precondition(batchReceipt.filename == stored && uploadPaths.count == 3 &&
+                     uploadPaths.last == "/repetier/printer/model/tower")
         serverReply = #"{"name":"Repetier-Server Lite","version":"0.92.3"}"#
         let legacyQueues = try await client.queues()
         precondition(legacyQueues.map(\.slug) == queues.map(\.slug))
@@ -583,9 +608,9 @@ struct PrinterConnectionsSmoke {
 
             var outcomes: [Int: Batch.Outcome] = [:]
             var attempted: [Int] = []
-            let upload: (Batch.Item, Batch.Validation) async throws -> String = { item, validate in
+            let upload: (Batch.Item, Batch.Validation) async throws -> Batch.Receipt = { item, validate in
                 attempted.append(item.id)
-                return try await client.send(source: item.source, start: false, beforeUpload: validate)
+                return .init(filename: try await client.send(source: item.source, start: false, beforeUpload: validate))
             }
             func report(_ item: Batch.Item, _ outcome: Batch.Outcome) {
                 outcomes[item.id] = outcome
@@ -594,12 +619,12 @@ struct PrinterConnectionsSmoke {
             let first = Batch.pending(items, selected: selection, outcomes: outcomes)
             let completed = await Batch.run(first, isCurrent: { true }, upload: upload, report: report)
             precondition(completed && attempted == [0, 4, 5] && requests == 3)
-            precondition(outcomes[0] == .uploaded("received_1.gcode") && outcomes[5] == .uploaded("received_3.gcode"))
+            precondition(outcomes[0] == .uploaded(.init(filename: "received_1.gcode")) && outcomes[5] == .uploaded(.init(filename: "received_3.gcode")))
             guard case .failed? = outcomes[4] else { preconditionFailure("Missing failure for plate 5") }
             let retry = Batch.pending(items, selected: selection, outcomes: outcomes)
             let retried = await Batch.run(retry, isCurrent: { true }, upload: upload, report: report)
             precondition(retried && attempted == [0, 4, 5, 4] && requests == 4)
-            precondition(outcomes[4] == .uploaded("received_4.gcode"))
+            precondition(outcomes[4] == .uploaded(.init(filename: "received_4.gcode")))
             precondition(Batch.pending(items, selected: selection, outcomes: outcomes).isEmpty)
 
             var current = true
@@ -611,7 +636,7 @@ struct PrinterConnectionsSmoke {
             current = true
             let blocked = await Batch.run(first, isCurrent: { current }, upload: { item, validate in
                 current = false
-                return try await client.send(source: item.source, start: false, beforeUpload: validate)
+                return .init(filename: try await client.send(source: item.source, start: false, beforeUpload: validate))
             }, report: { _, _ in preconditionFailure("A changed route must prevent the staged request") })
             precondition(!blocked && requests == 5)
         }
@@ -643,7 +668,7 @@ struct PrinterConnectionsSmoke {
         let key = "prusa-api-fixture"
         let modern = try PrusaLinkClient(address: address, authentication: .apiKey(key), session: session)
         let modernVersion = #"{"api":"0.1","text":"PrusaLink MK4","capabilities":{"upload-by-put":true}}"#
-        let storageList = #"{"storage_list":[{"name":"USB drive","path":"/usb","available":true,"free_space":"512000"},{"name":"SD card","path":"/sdcard","ro":true},{"path":"/offline","available":false},{"path":"/full","available":true,"free_space":0},{"path":"/../wrong","available":true}]}"#
+        var storageList = #"{"storage_list":[{"name":"USB drive","path":"/usb","available":true,"free_space":"512000"},{"name":"SD card","path":"/sdcard","ro":true},{"path":"/offline","available":false},{"path":"/full","available":true,"free_space":0},{"path":"/../wrong","available":true}]}"#
         var rawUploads: [String?] = []
         var uploadStatus = 201
         var canceled = false
@@ -687,6 +712,18 @@ struct PrinterConnectionsSmoke {
         try await modern.cancel()
         precondition(canceled)
 
+        uploadStatus = 201
+        let batchRoute = SlicedPlateStorageRoute(endpoint: modern.endpoint,
+            target: .prusaLink(.apiKey(key), storage: "/usb"))
+        let batchReceipt = try await batchRoute.upload(source: source, beforeUpload: {}, session: session)
+        precondition(batchReceipt.filename == filename && rawUploads == [nil, "?1", "?1", nil])
+        storageList = #"{"storage_list":[{"name":"Local","path":"/local","available":true}]}"#
+        do {
+            _ = try await batchRoute.upload(source: source, beforeUpload: {}, session: session)
+            preconditionFailure("Batch switched away from the reviewed storage")
+        } catch PrusaLinkError.storage {}
+        precondition(rawUploads.count == 4)
+
         guard case .digest(let credentials) = options.authentication else { preconditionFailure("Digest credentials missing") }
         let digest = PrinterHostDigest(endpoint: modern.endpoint, credentials: credentials)
         func protectionSpace(host: String = "proxy-fixture.test", port: Int = 443, method: String = NSURLAuthenticationMethodHTTPDigest) -> URLProtectionSpace {
@@ -724,6 +761,10 @@ struct PrinterConnectionsSmoke {
         _ = try await compatible.upload(source: source, storage: nil, start: false)
         _ = try await compatible.upload(source: source, storage: "/local", start: true)
         precondition(legacyUploads == 2)
+        let legacyBatch = SlicedPlateStorageRoute(endpoint: compatible.endpoint,
+            target: .prusaLink(options.authentication, storage: "/local"))
+        let legacyReceipt = try await legacyBatch.upload(source: source, beforeUpload: {}, session: session)
+        precondition(legacyReceipt.filename == filename && legacyUploads == 3)
         PrinterFixtureProtocol.handler = { _ in (401, "private fixture details") }
         do { _ = try await compatible.upload(source: source, storage: nil, start: true); preconditionFailure("Failed credentials permitted an upload") }
         catch PrusaLinkError.credentials {}
@@ -765,6 +806,7 @@ struct PrinterConnectionsSmoke {
         try await testPrusaConnectLoopback(fixture: fixture)
     }
 
+    @MainActor
     static func testPrusaConnectLoopback(fixture: URL) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -838,6 +880,48 @@ struct PrinterConnectionsSmoke {
             _ = try await modern.upload(source: source, folder: "../wrong", action: .print)
             preconditionFailure("An invalid upload folder was accepted")
         } catch PrinterFileTransferError.invalidFolder {}
+        typealias Batch = SlicedPlateUploadBatch
+        let cleanFolder = try PrinterHostHTTP.uploadFolder(folder)
+        let legacyBatch = SlicedPlateStorageRoute(endpoint: legacy.endpoint,
+            target: .prusaConnect(key: key, folder: cleanFolder, language: "cs-CZ"))
+        let legacyReceipt = try await legacyBatch.upload(source: source, beforeUpload: {})
+        precondition(legacyReceipt.filename == source.lastPathComponent && legacyReceipt.warning == nil)
+
+        let batchRoute = SlicedPlateStorageRoute(endpoint: try client("batch").endpoint,
+            target: .prusaConnect(key: key, folder: cleanFolder, language: "cs-CZ"))
+        let plates = try [0, 1, 3, 7].map { index in
+            let file = directory.appendingPathComponent("plate_\(index + 1).gcode")
+            try Data("; Plate \(index + 1)\nG90\n".utf8).write(to: file)
+            return try Batch.Item(id: index, source: file, printerModel: "", gcodeFlavor: "marlin")
+        }
+        let selection: Set<Int> = [0, 1, 3]
+        var outcomes: [Int: Batch.Outcome] = [:]
+        let send: (Batch.Item, Batch.Validation) async throws -> Batch.Receipt = { item, validate in
+            try await batchRoute.upload(source: item.source, beforeUpload: validate)
+        }
+        func report(_ item: Batch.Item, _ outcome: Batch.Outcome) {
+            outcomes[item.id] = outcome
+        }
+
+        let reviewed = Batch.pending(plates, selected: selection, outcomes: outcomes)
+        let completed = await Batch.run(reviewed, isCurrent: { true }, upload: send, report: report)
+        precondition(completed && outcomes.count == 3)
+        precondition(outcomes[0] == .uploaded(.init(filename: "plate_1.gcode", warning: "Check the sheet; key ••••")))
+        guard case .failed? = outcomes[1] else { preconditionFailure("The failed batch upload was not reported") }
+        precondition(outcomes[3] == .uploaded(.init(filename: "plate_4.gcode")))
+        let retry = Batch.pending(plates, selected: selection, outcomes: outcomes)
+        precondition(retry.map(\.id) == [1])
+        let retried = await Batch.run(retry, isCurrent: { true }, upload: send, report: report)
+        precondition(retried && outcomes[1] == .uploaded(.init(filename: "plate_2.gcode")))
+
+        var isCurrent = true
+        let stopped = await Batch.run([plates[3]], isCurrent: { isCurrent }, upload: { item, validate in
+            try await batchRoute.upload(source: item.source, beforeUpload: {
+                isCurrent = false
+                try validate()
+            })
+        }, report: { _, _ in preconditionFailure("A stale review sent a Prusa Connect upload") })
+        precondition(!stopped)
         print("PASS: Prusa Connect API key and language, exact streamed PUT and multipart bytes, queue, 202 warning and HTTP failures")
     }
 
@@ -902,6 +986,12 @@ struct PrinterConnectionsSmoke {
         do { _ = try await client.upload(source: source, start: true); preconditionFailure("Endpoint error was ignored") }
         catch PrinterFileTransferError.invalidResponse {}
         precondition(requests.count == 10)
+        uploadReply = (201, "")
+        let batchRoute = SlicedPlateStorageRoute(endpoint: client.endpoint,
+            target: .astrobox(key: key, folder: "jobs/print + #é"))
+        let batchReceipt = try await batchRoute.upload(source: source, beforeUpload: {}, session: session)
+        precondition(batchReceipt.filename == source.lastPathComponent && requests.count == 12 &&
+                     requests.last == "/astro/api/files/local")
         do {
             _ = try AstroBoxClient(address: address, apiKey: "bad\r\nheader", session: session)
             preconditionFailure("An invalid API key was accepted")
