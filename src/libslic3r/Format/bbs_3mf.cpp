@@ -4561,6 +4561,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             };
             if (key == PLATERID_ATTR)
             {
+                if (!m_curr_plater)
+                    return false;
                 const int index = parse_index();
                 if (m_curr_plater->plate_index != -1 || index <= 0)
                     m_curr_plater->invalid_instance_membership = true;
@@ -4679,6 +4681,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
             else if (key == INSTANCEID_ATTR)
             {
+                if (!m_curr_plater)
+                    return false;
                 const int index = parse_index();
                 if (m_curr_instance.instance_id != -1 || index < 0)
                     m_curr_plater->invalid_instance_membership = true;
@@ -4690,6 +4694,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
             else if (key == OBJECT_ID_ATTR)
             {
+                if (!m_curr_plater)
+                    return false;
                 const int index = parse_index();
                 if (m_curr_instance.object_id != -1 || index <= 0)
                     m_curr_plater->invalid_instance_membership = true;

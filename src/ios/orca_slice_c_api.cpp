@@ -896,6 +896,8 @@ static Vec2d desktop_plate_stride(const DynamicPrintConfig &file_config, const D
         throw std::runtime_error("Multi-plate project has invalid bed dimensions");
     const Vec2d axes = Vec2d::Constant(0.1f * static_cast<float>(std::max({size.x(), size.y(), height})));
     const Vec2d extent = bounds.max.cwiseMax(axes) - bounds.min.cwiseMin(axes);
+    if (!extent.allFinite() || extent.maxCoeff() > std::numeric_limits<int>::max() / 2.)
+        throw std::runtime_error("Multi-plate project has invalid bed coordinates");
     // The desktop loader temporarily adds the 1.25 mm axes-tip radius
     // to integer bed dimensions when migrating files before 1.5.9.
     const int legacy_margin = legacy_origins ? 1 : 0;
