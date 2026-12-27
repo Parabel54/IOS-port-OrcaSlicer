@@ -77,6 +77,20 @@ ORCA_API int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_ou
  */
 ORCA_API int orca_session_export_sliced_3mf(orca_session_t *s, const char *gcode_path, const char *output_path);
 
+/** Detach a plate's export metadata, independent of the worker session and meshes.
+ * Keep the finalized G-code file in place until export. Indices are zero-based.
+ * Destroy each successful result exactly once with orca_sliced_plate_release.
+ */
+typedef struct orca_plate_export orca_plate_export_t;
+ORCA_API orca_plate_export_t *orca_session_retain_sliced_plate(orca_session_t *s, int index);
+ORCA_API void orca_sliced_plate_release(orca_plate_export_t *record);
+
+/** Store an ascending set of retained plates, preserving gaps from empty slots.
+ * The session carries diagnostics. The caller owns the records throughout the call.
+ */
+ORCA_API int orca_session_export_sliced_plates(orca_session_t *s, const orca_plate_export_t *const *records,
+                                               int count, const char *output_path);
+
 /** Enumerate the positive plate IDs in a sliced 3MF in ascending order.
  * Copies up to capacity IDs to plate_ids and returns the total number of IDs.
  * Pass NULL and 0 to obtain the count. A ZIP with no matching plates returns 0.

@@ -1542,6 +1542,29 @@ int main(int argc, char **argv)
                      "keep printer credentials out of both the project settings and G-code") ||
             !require(model.find("<build") != std::string::npos && model.find("<item ") == std::string::npos,
                      "write the desktop sliced plate format with an empty model build")) return 11;
+        using Record = std::unique_ptr<orca_plate_export_t, decltype(&orca_sliced_plate_release)>;
+        Record first(orca_session_retain_sliced_plate(session.get(), 0), orca_sliced_plate_release);
+        Record third(orca_session_retain_sliced_plate(session.get(), 2), orca_sliced_plate_release);
+        const orca_plate_export_t *ordered[] = {first.get(), third.get()};
+        const orca_plate_export_t *duplicates[] = {third.get(), third.get()};
+        const auto all_path = directory + "/all.gcode.3mf";
+        int ids[2] = {};
+        if (!require(first && third &&
+                     orca_session_export_sliced_plates(session.get(), duplicates, 2, all_path.c_str()) != 0 &&
+                     orca_session_export_sliced_plates(session.get(), ordered, 2, output.c_str()) != 0,
+                     "reject duplicate plate numbers and overwriting G-code") ||
+            !require(orca_session_export_sliced_plates(session.get(), ordered, 2, all_path.c_str()) == 0 &&
+                     orca_session_export_sliced_plates(session.get(), ordered, 2, all_path.c_str()) == 0 &&
+                     orca_sliced_3mf_read(all_path.c_str(), ids, 2) == 2 && ids[0] == 1 && ids[1] == 3,
+                     "repeat sliced plate export without renumbering empty slots")) return 11;
+        archive = {};
+        if (!require(mz_zip_reader_init_file(&archive, all_path.c_str(), 0), "open multi-plate slice")) return 11;
+        const bool all_match = member("Metadata/plate_1.gcode") == gcode && member("Metadata/plate_3.gcode") == gcode &&
+            member("Metadata/plate_3.gcode.md5") == md5 && member("Metadata/plate_3.statistics.json") == statistics &&
+            member("Metadata/_rels/model_settings.config.rels").find("/Metadata/plate_3.gcode") != std::string::npos &&
+            member("Metadata/project_settings.config").find("smoke-private-") == std::string::npos;
+        mz_zip_reader_end(&archive);
+        if (!require(all_match, "all plate bytes, checksums, statistics and relationships")) return 11;
         std::printf("PASS: sliced 3MF contains the finalized G-code and native plate metadata\n");
     }
     // A failed next slice must invalidate the prior successful statistics/preview.

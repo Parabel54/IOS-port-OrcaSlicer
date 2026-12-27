@@ -2516,6 +2516,11 @@ struct OrcaRootView: View {
                     exportSlicedProject(from: button)
                 })
             }
+            if !engine.slicedPlates.isEmpty {
+                project.append(UIAction(title: String(localized: "Export all sliced plates (.gcode.3mf)…")) { [weak button] _ in
+                    exportSlicedProject(allPlates: true, from: button)
+                })
+            }
             project.append(UIAction(title: "Calibration…") { _ in showCalibration = true })
             return UIMenu(children: sections + [UIMenu(options: .displayInline, children: presets),
                                     UIMenu(options: .displayInline, children: project)])
@@ -3964,6 +3969,10 @@ struct OrcaRootView: View {
                         .accessibilityLabel("Export plate \(file.id + 1)")
                     }
                 }
+                Button { exportSlicedProject(allPlates: true) } label: {
+                    Label("Export all sliced plates (.gcode.3mf)", systemImage: "shippingbox")
+                }
+                .accessibilityIdentifier("export-all-sliced-plates")
                 ShareLink(items: engine.slicedPlates.map(\.url)) {
                     Label("Export all G-code files", systemImage: "square.and.arrow.up.on.square")
                 }
@@ -4498,9 +4507,10 @@ struct OrcaRootView: View {
         .buttonStyle(.plain)
     }
 
-    private func exportSlicedProject(from source: UIView? = nil) {
+    private func exportSlicedProject(allPlates: Bool = false, from source: UIView? = nil) {
         Task { @MainActor in
-            if let file = await engine.exportSlicedProject() {
+            let result = allPlates ? await engine.exportAllSlicedPlates() : await engine.exportSlicedProject()
+            if let file = result {
                 NativeProjectMenu.share(file, from: source)
             } else {
                 operationError = engine.lastMessage

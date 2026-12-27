@@ -27,6 +27,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <tbb/task_arena.h>
 #include <atomic>
 #include <string>
 #include <utility>
@@ -1134,6 +1135,123 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
     } catch (...) {
         s->set_error("slice: unknown error");
         return -5;
+    }
+}
+
+// Preserve lightweight label metadata for the desktop slice-info writer. The
+// slice worker, full meshes and toolpath buffers can all be released immediately.
+struct orca_plate_export {
+    struct Label { std::string name; size_t identify_id; };
+    SlicedPlateExport sliced;
+    std::vector<Label> labels;
+};
+
+orca_plate_export_t *orca_session_retain_sliced_plate(orca_session_t *s, int index)
+{
+    if (!s || !s->has_slice_stats || !s->sliced_plate || index < 0 || index == std::numeric_limits<int>::max())
+        return nullptr;
+    try {
+        auto record = std::make_unique<orca_plate_export>();
+        record->sliced.config = s->sliced_plate->config;
+        auto &plate = record->sliced.plate;
+        plate = s->sliced_plate->plate;
+        plate.plate_index = index;
+        for (const auto &[object_index, instance_index] : plate.objects_and_instances) {
+            const ModelObject *object = s->model.objects.at(object_index);
+            if (!object) return nullptr;
+            const ModelInstance *instance = object->instances.at(instance_index);
+            if (!instance) return nullptr;
+            record->labels.push_back({object->name, instance->id().id});
+        }
+        return record.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void orca_sliced_plate_release(orca_plate_export_t *record)
+{
+    delete record;
+}
+
+int orca_session_export_sliced_plates(orca_session_t *s, const orca_plate_export_t *const *records,
+                                      int count, const char *output_path)
+{
+    if (!s || !records || count < 1 || !output_path || !*output_path)
+        return -1;
+    s->clear_error();
+    try {
+        const auto destination = fs::absolute(output_path).lexically_normal();
+        Model labels;
+        std::vector<PlateData> plates;
+        plates.reserve(size_t(count));
+        DynamicPrintConfig config;
+        StoreParams params;
+        params.path = destination.string();
+        params.model = &labels;
+        params.config = &config;
+        params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode
+            | SaveStrategy::SkipModel | SaveStrategy::WithStatistics | SaveStrategy::Zip64 | SaveStrategy::UseLoadedId;
+        for (int i = 0; i < count; ++i) {
+            const auto *record = records[i];
+            if (!record || (i && record->sliced.plate.plate_index <= plates.back().plate_index)) {
+                s->set_error(_u8L("Select each sliced plate once, in ascending order"));
+                return -2;
+            }
+            const auto &snapshot = record->sliced;
+            if (i == 0) {
+                config = snapshot.config;
+            } else {
+                // There is one machine and one extruder layout per desktop archive.
+                for (const auto *key : {"printer_model", "printer_variant", "gcode_flavor", "nozzle_diameter",
+                                         "extruder_type", "nozzle_volume_type", "extruder_max_nozzle_count"}) {
+                    const auto *a = config.option(key);
+                    const auto *b = snapshot.config.option(key);
+                    if ((a == nullptr) != (b == nullptr) || (a && a->serialize() != b->serialize())) {
+                        s->set_error(_u8L("These plates use different printer configurations. Export their G-code separately."));
+                        return -2;
+                    }
+                }
+            }
+            const auto &source = snapshot.plate.gcode_file;
+            boost::system::error_code ignored;
+            if (!fs::is_regular_file(source) ||
+                std::ifstream(source, std::ios::binary).peek() == std::char_traits<char>::eof() ||
+                fs::equivalent(source, destination, ignored) || fs::equivalent(source, destination.string() + ".tmp", ignored)) {
+                s->set_error(_u8L("A sliced plate is unavailable or has the same path as the export"));
+                return -3;
+            }
+            // The writer rewrites gcode_file in place. Keep the retained record reusable.
+            auto &plate = plates.emplace_back(snapshot.plate);
+            int previous = -1;
+            ModelObject *object = nullptr;
+            for (size_t j = 0; j < plate.objects_and_instances.size(); ++j) {
+                auto &entry = plate.objects_and_instances[j];
+                const auto &label = record->labels.at(j);
+                if (!object || entry.first != previous) {
+                    previous = entry.first;
+                    object = labels.add_object();
+                    object->name = label.name;
+                }
+                entry = {int(labels.objects.size()) - 1, int(object->instances.size())};
+                object->add_instance()->loaded_id = label.identify_id;
+            }
+            params.plate_data_list.push_back(&plate);
+        }
+        // The desktop writer stages each compressed plate in memory. Serialize
+        // that parallel_for on mobile so concurrent plates cannot multiply its peak.
+        tbb::task_arena writer(1);
+        if (!writer.execute([&params] { return store_bbs_3mf(params); })) {
+            s->set_error(_u8L("Could not write the sliced plates"));
+            return -4;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("export_sliced_plates: ") + ex.what());
+        return -4;
+    } catch (...) {
+        s->set_error(_u8L("Could not write the sliced plates"));
+        return -4;
     }
 }
 

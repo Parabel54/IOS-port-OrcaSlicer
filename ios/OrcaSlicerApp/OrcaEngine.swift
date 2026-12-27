@@ -337,7 +337,9 @@ final class OrcaEngine: ObservableObject {
               currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
             return "FAIL: batch outputs or active plate · " + report
         }
-        guard await loadGCode(url: slicedPlates[0].url), previewFromFile, slicedPlates.count == 2,
+        let firstPlate = slicedPlates[0].url
+        guard await loadGCode(url: firstPlate), previewFromFile, slicedPlates.count == 2,
+              let allPlates = await exportAllSlicedPlates(),
               await loadGCode(url: current), !previewFromFile, let archive = await exportSlicedProject(),
               await loadSlicedArchive(url: archive), previewArchive?.plateIDs == [1],
               previewFromFile, let extracted = gcodeURL, gcodeGeometry != nil,
@@ -345,6 +347,11 @@ final class OrcaEngine: ObservableObject {
               currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
             return "FAIL: sliced project round trip · " + lastMessage
         }
+        guard await loadSlicedArchive(url: allPlates), previewArchive?.plateIDs == [1, 3],
+              let extractedFirst = gcodeURL, FileManager.default.contentsEqual(atPath: firstPlate.path, andPath: extractedFirst.path),
+              await loadSlicedArchive(url: allPlates, plateID: 3), previewArchive?.selectedID == 3,
+              let extractedLast = gcodeURL, FileManager.default.contentsEqual(atPath: current.path, andPath: extractedLast.path)
+              else { return "FAIL: all-plates archive did not preserve plate IDs and contents · " + lastMessage }
         undo()
         guard !hasModel, gcodeURL == nil, previewArchive == nil else { return "FAIL: stale preview after Undo" }
         redo()
@@ -2535,11 +2542,27 @@ final class OrcaEngine: ObservableObject {
     private var postProcessingTask: Task<ProcessedPreview?, Error>?
     private var sliceCancelRequested = false
 
+    #if ORCA_LINKED
+    // Immutable metadata survives disposal of an inactive plate's slicing worker.
+    // Only the native writer receives the handle. Keep the owner through the call.
+    final class PlateExportRecord: @unchecked Sendable {
+        let handle: OpaquePointer
+        init?(_ session: OpaquePointer, index: Int) {
+            guard let snapshot = orca_session_retain_sliced_plate(session, Int32(index)) else { return nil }
+            handle = snapshot
+        }
+        deinit { orca_sliced_plate_release(handle) }
+    }
+    #endif
+
     struct SlicedPlate: Identifiable {
         let id: Int
         let url: URL
         let seconds: Float
         let layers: Int
+        #if ORCA_LINKED
+        let record: PlateExportRecord?
+        #endif
     }
     @Published private(set) var slicedPlates: [SlicedPlate] = []
     @Published private(set) var slicingPlate: Int?
@@ -2731,7 +2754,8 @@ final class OrcaEngine: ObservableObject {
         var seconds: Float = 0
         var layers: Int32 = 0
         _ = orca_session_last_slice_stats(s, &seconds, nil, &layers)
-        return SlicedPlate(id: index, url: out, seconds: seconds, layers: Int(layers))
+        let record = slicingPlate == nil ? nil : PlateExportRecord(s, index: index)
+        return SlicedPlate(id: index, url: out, seconds: seconds, layers: Int(layers), record: record)
     }
     #endif
 
@@ -3055,6 +3079,43 @@ final class OrcaEngine: ObservableObject {
             return nil
         }
         lastMessage = String(localized: "Saved sliced project.")
+        return output
+        #else
+        lastMessage = "Engine not linked"
+        return nil
+        #endif
+    }
+
+    @MainActor
+    func exportAllSlicedPlates() async -> URL? {
+        guard requireIdleSession() else { return nil }
+        #if ORCA_LINKED
+        let records = slicedPlates.compactMap(\.record)
+        guard let session, let first = slicedPlates.first, records.count == slicedPlates.count else {
+            lastMessage = String(localized: "Slice all plates again before exporting.")
+            return nil
+        }
+        let directory = first.url.deletingLastPathComponent()
+        let output = directory.appendingPathComponent("plates_\(directory.lastPathComponent).gcode.3mf")
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Saving sliced plates…")
+        defer { sessionBusy = false }
+        let bits = UInt(bitPattern: session)
+        let code = await Task.detached(priority: .userInitiated) {
+            withExtendedLifetime(records) {
+                let pointers: [OpaquePointer?] = records.map { $0.handle }
+                return pointers.withUnsafeBufferPointer { buffer in
+                    orca_session_export_sliced_plates(OpaquePointer(bitPattern: bits), buffer.baseAddress,
+                                                       Int32(buffer.count), output.path)
+                }
+            }
+        }.value
+        guard code == 0 else {
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) }
+                ?? String(localized: "Unable to save sliced plates.")
+            return nil
+        }
+        lastMessage = String(localized: "Saved all sliced plates.")
         return output
         #else
         lastMessage = "Engine not linked"
