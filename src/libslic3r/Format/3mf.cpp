@@ -9,6 +9,7 @@
 
 #include "../I18N.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/BrimEarsPoint.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/SLA/SupportPoint.hpp"
@@ -37,6 +38,7 @@
 #include <boost/spirit/home/support/common_terminals.hpp>
 #include <boost/spirit/home/karma.hpp>
 #include <limits>
+#include <locale>
 #include <miniz.h>
 #include <map>
 #include <sstream>
@@ -123,6 +125,7 @@ static constexpr const char* METADATA_TAG = "metadata";
 
 static constexpr const char* CONFIG_TAG = "config";
 static constexpr const char* VOLUME_TAG = "volume";
+static constexpr const char* BRIM_EAR_TAG = "brim_ear";
 
 static constexpr const char* UNIT_ATTR = "unit";
 static constexpr const char* NAME_ATTR = "name";
@@ -394,25 +397,29 @@ std::string PrusaFileParser::get_attribute_value_string(const char **attributes,
     return (text != nullptr) ? text : "";
 }
 
+static constexpr std::pair<ModelVolumeType, const char*> prusa_volume_types[] = {
+    {ModelVolumeType::MODEL_PART, "ModelPart"},
+    {ModelVolumeType::NEGATIVE_VOLUME, "NegativeVolume"},
+    {ModelVolumeType::PARAMETER_MODIFIER, "ParameterModifier"},
+    {ModelVolumeType::SUPPORT_ENFORCER, "SupportEnforcer"},
+    {ModelVolumeType::SUPPORT_BLOCKER, "SupportBlocker"},
+};
+
 ModelVolumeType type_from_string(const std::string &s)
 {
-    // Legacy support
     if (s == "1") return ModelVolumeType::PARAMETER_MODIFIER;
-    // New type (supporting the support enforcers & blockers)
-    if (s == "ModelPart") return ModelVolumeType::MODEL_PART;
-    if (s == "NegativeVolume") return ModelVolumeType::NEGATIVE_VOLUME;
-    if (s == "ParameterModifier") return ModelVolumeType::PARAMETER_MODIFIER;
-    if (s == "SupportEnforcer") return ModelVolumeType::SUPPORT_ENFORCER;
-    if (s == "SupportBlocker") return ModelVolumeType::SUPPORT_BLOCKER;
-    // Precise Seam types (snake_case strings from ModelVolume::type_to_string)
-    if (s == "precise_seam_center")   return ModelVolumeType::PRECISE_SEAM_CENTER;
-    if (s == "precise_seam_left")     return ModelVolumeType::PRECISE_SEAM_LEFT;
-    if (s == "precise_seam_right")    return ModelVolumeType::PRECISE_SEAM_RIGHT;
-    if (s == "precise_seam_enforced") return ModelVolumeType::PRECISE_SEAM_ENFORCED;
-    if (s == "precise_seam_blocked")  return ModelVolumeType::PRECISE_SEAM_BLOCKED;
-    if (s == "precise_seam_neutral")  return ModelVolumeType::PRECISE_SEAM_NEUTRAL;
-    // Default value if invalid type string received.
-    return ModelVolumeType::MODEL_PART;
+    for (const auto &[type, name] : prusa_volume_types)
+        if (s == name) return type;
+    // Earlier Orca exports used native names such as negative_part in this format.
+    return ModelVolume::type_from_string(s);
+}
+
+static const char *prusa_volume_type_name(ModelVolumeType type)
+{
+    for (const auto &[value, name] : prusa_volume_types)
+        if (type == value) return name;
+    // Precise seam helpers retain their subtype in a separate metadata entry.
+    return is_precise_seam(type) ? "ParameterModifier" : "ModelPart";
 }
 
     // Base class with error messages management
@@ -548,6 +555,7 @@ ModelVolumeType type_from_string(const std::string &s)
 
             MetadataList metadata;
             VolumeMetadataList volumes;
+            BrimPoints brim_points;
         };
 
         // Map from a 1 based 3MF object ID to a 0 based ModelObject index inside m_model->objects.
@@ -685,6 +693,7 @@ ModelVolumeType type_from_string(const std::string &s)
 
         bool _handle_start_config_object(const char** attributes, unsigned int num_attributes);
         bool _handle_end_config_object();
+        bool _handle_start_config_brim_ear(const char** attributes, unsigned int num_attributes);
 
         bool _handle_start_config_volume(const char** attributes, unsigned int num_attributes);
         bool _handle_start_config_volume_mesh(const char** attributes, unsigned int num_attributes);
@@ -939,6 +948,7 @@ ModelVolumeType type_from_string(const std::string &s)
             IdToMetadataMap::iterator obj_metadata = m_objects_metadata.find(object.first);
             if (obj_metadata != m_objects_metadata.end()) {
                 // config data has been found, this model was saved using slic3r pe
+                model_object->brim_points = std::move(obj_metadata->second.brim_points);
 
                 // apply object's name and config data
                 for (const Metadata& metadata : obj_metadata->second.metadata) {
@@ -1593,6 +1603,8 @@ ModelVolumeType type_from_string(const std::string &s)
             res = _handle_start_config_object(attributes, num_attributes);
         else if (::strcmp(VOLUME_TAG, name) == 0)
             res = _handle_start_config_volume(attributes, num_attributes);
+        else if (m_restore_project && ::strcmp(BRIM_EAR_TAG, name) == 0)
+            res = _handle_start_config_brim_ear(attributes, num_attributes);
         else if (::strcmp(MESH_TAG, name) == 0)
             res = _handle_start_config_volume_mesh(attributes, num_attributes);
         else if (::strcmp(METADATA_TAG, name) == 0)
@@ -2030,7 +2042,23 @@ ModelVolumeType type_from_string(const std::string &s)
 
     bool _3MF_Importer::_handle_end_config_object()
     {
-        // do nothing
+        m_curr_config.object_id = -1;
+        return true;
+    }
+
+    bool _3MF_Importer::_handle_start_config_brim_ear(const char** attributes, unsigned int num_attributes)
+    {
+        auto object = m_objects_metadata.find(m_curr_config.object_id);
+        std::istringstream values(get_attribute_value_string(attributes, num_attributes, VALUE_ATTR));
+        values.imbue(std::locale::classic());
+        BrimPoint point;
+        if (object == m_objects_metadata.end() ||
+            !(values >> point.pos.x() >> point.pos.y() >> point.pos.z() >> point.head_front_radius) ||
+            !(values >> std::ws).eof() || !point.pos.allFinite() || !std::isfinite(point.head_front_radius)) {
+            add_error("Invalid brim ear in model config");
+            return false;
+        }
+        object->second.brim_points.push_back(point);
         return true;
     }
 
@@ -3179,6 +3207,7 @@ ModelVolumeType type_from_string(const std::string &s)
     bool _3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archive, const Model& model, const IdToObjectDataMap &objects_data)
     {
         std::stringstream stream;
+        stream.imbue(std::locale::classic());
         // Store mesh transformation in full precision, as the volumes are stored transformed and they need to be transformed back
         // when loaded as accurately as possible.
 		stream << std::setprecision(std::numeric_limits<double>::max_digits10);
@@ -3200,6 +3229,10 @@ ModelVolumeType type_from_string(const std::string &s)
                     stream << "  <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << OBJECT_TYPE << "\" " << KEY_ATTR << "=\"" << key << "\" " << VALUE_ATTR << "=\"" << obj->config.opt_serialize(key) << "\"/>\n";
                 }
 
+                for (const BrimPoint &point : obj->brim_points)
+                    stream << "  <" << BRIM_EAR_TAG << " " << VALUE_ATTR << "=\"" << point.pos.x() << " "
+                           << point.pos.y() << " " << point.pos.z() << " " << point.head_front_radius << "\"/>\n";
+
                 for (const ModelVolume* volume : obj_metadata.second.object->volumes) {
                     if (volume != nullptr) {
                         const VolumeToOffsetsMap& offsets = obj_metadata.second.volumes_offsets;
@@ -3218,12 +3251,8 @@ ModelVolumeType type_from_string(const std::string &s)
                             // Readers with only the legacy flag still see helper geometry as a modifier.
                             if (volume->is_modifier() || volume->is_precise_seam())
                                 stream << "   <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << VOLUME_TYPE << "\" " << KEY_ATTR << "=\"" << MODIFIER_KEY << "\" " << VALUE_ATTR << "=\"1\"/>\n";
-                            // This Prusa-format reader uses ParameterModifier, not Bambu's modifier_part.
-                            // The base type overrides the legacy flag, so it must also be backward-compatible.
-                            // Use the same spelling for ordinary modifiers, including a downgraded seam helper.
-                            const bool store_as_modifier = volume->is_modifier() || volume->is_precise_seam();
                             stream << "   <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << VOLUME_TYPE << "\" " << KEY_ATTR << "=\"" << VOLUME_TYPE_KEY << "\" " <<
-                                VALUE_ATTR << "=\"" << (store_as_modifier ? "ParameterModifier" : ModelVolume::type_to_string(volume->type())) << "\"/>\n";
+                                VALUE_ATTR << "=\"" << prusa_volume_type_name(volume->type()) << "\"/>\n";
                             if (volume->is_precise_seam())
                                 stream << "   <" << METADATA_TAG << " " << TYPE_ATTR << "=\"" << VOLUME_TYPE << "\" " << KEY_ATTR << "=\"" << PRECISE_SEAM_TYPE_KEY << "\" " <<
                                     VALUE_ATTR << "=\"" << ModelVolume::type_to_string(volume->type()) << "\"/>\n";

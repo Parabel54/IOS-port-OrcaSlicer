@@ -189,13 +189,18 @@ int main(int argc, char **argv)
                      orca_session_get_object_option(objects.get(), 0, "support_type", value, sizeof(value)) == 0 &&
                      std::string(value) == "tree(auto)", "invalid edits preserve existing object values")) return 4;
         const std::string object_snapshot = directory + "/object-settings.3mf";
+        int ear_count = 0;
         if (!require(orca_session_set_option(objects.get(), "layer_height", "0.17") == 0 &&
+                     orca_session_brim_ear_add(objects.get(), 0, 3.25f, 7.5f, 2.0f) >= 0 &&
                      orca_session_snapshot(objects.get(), object_snapshot.c_str()) == 0 &&
+                     orca_session_brim_ear_clear(objects.get(), 0) == 0 &&
                      orca_session_set_option(objects.get(), "layer_height", "0.29") == 0 &&
                      orca_session_erase_object_option(objects.get(), 0, "wall_loops") == 0 &&
                      orca_session_get_object_option(objects.get(), 0, "wall_loops", value, sizeof(value)) != 0,
                      "reset object setting removes the override") ||
             !require(orca_session_restore_snapshot(objects.get(), object_snapshot.c_str()) == 0 &&
+                     orca_session_brim_ear_count(objects.get(), 0, &ear_count) == 0 && ear_count == 1 &&
+                     orca_session_brim_ear_count(objects.get(), 1, &ear_count) == 0 && ear_count == 0 &&
                      orca_session_get_object_option(objects.get(), 0, "wall_loops", value, sizeof(value)) == 0 &&
                      std::string(value) == "5" &&
                      orca_session_get_object_option(objects.get(), 0, "enable_support", value, sizeof(value)) == 0 &&

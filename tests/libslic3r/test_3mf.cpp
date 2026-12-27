@@ -7,6 +7,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "catch2/generators/catch_generators_range.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/BrimEarsPoint.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
@@ -114,6 +115,62 @@ namespace Catch {
 using namespace Slic3r;
 
 static bool replace_in_3mf_entry(const std::string& path, const std::string& suffix, const std::string& from, const std::string& to);
+
+TEST_CASE("Plate snapshots retain helper volume types and painted brim ears", "[3MF][Regression]")
+{
+    const bool previous_orca_names = GENERATE(false, true);
+    CAPTURE(previous_orca_names);
+    ScopedTemporaryFile file(".3mf");
+    Model original;
+    ModelObject *object = original.add_object();
+    const std::pair<ModelVolumeType, const char*> types[] = {
+        {ModelVolumeType::MODEL_PART, "ModelPart"},
+        {ModelVolumeType::NEGATIVE_VOLUME, "NegativeVolume"},
+        {ModelVolumeType::PARAMETER_MODIFIER, "ParameterModifier"},
+        {ModelVolumeType::SUPPORT_ENFORCER, "SupportEnforcer"},
+        {ModelVolumeType::SUPPORT_BLOCKER, "SupportBlocker"},
+    };
+    for (const auto &entry : types)
+        object->add_volume(make_cube(5, 5, 5))->set_type(entry.first);
+    object->add_instance();
+    object->add_instance()->set_offset(Vec3d(20, 0, 0));
+    ModelObject *neighbor = original.add_object();
+    neighbor->add_volume(make_cube(3, 3, 3));
+    neighbor->add_instance();
+    neighbor->brim_points.emplace_back(1.23456789f, -0.01020304f, 0.000000175f, 1.20123458f);
+    neighbor->brim_points.emplace_back(-2.125f, 0.f, 0.25f, 3.5f);
+    REQUIRE(store_3mf(file.string().c_str(), &original, nullptr, false));
+    if (previous_orca_names) {
+        for (const auto &[type, name] : types)
+            REQUIRE(replace_in_3mf_entry(file.string(), "Slic3r_PE_model.config",
+                std::string("value=\"") + name + "\"", "value=\"" + ModelVolume::type_to_string(type) + "\""));
+    }
+
+    Model restored;
+    DynamicPrintConfig restored_config;
+    ConfigSubstitutionContext context{ForwardCompatibilitySubstitutionRule::EnableSilent};
+    REQUIRE(restore_3mf(file.string().c_str(), restored_config, context, &restored));
+    REQUIRE(restored.objects.size() == 2);
+    const ModelObject &first = *restored.objects.front();
+    REQUIRE(first.instances.size() == 2);
+    REQUIRE(first.volumes.size() == object->volumes.size());
+    for (size_t index = 0; index < first.volumes.size(); ++index)
+        CHECK(first.volumes[index]->type() == object->volumes[index]->type());
+    CHECK(first.brim_points.empty());
+    const BrimPoints &ears = restored.objects.back()->brim_points;
+    REQUIRE(ears.size() == neighbor->brim_points.size());
+    for (size_t index = 0; index < ears.size(); ++index) {
+        const BrimPoint &expected = neighbor->brim_points[index];
+        for (int axis = 0; axis < 3; ++axis)
+            CHECK_THAT(ears[index].pos[axis], Catch::Matchers::WithinAbs(expected.pos[axis], 0));
+        CHECK_THAT(ears[index].head_front_radius, Catch::Matchers::WithinAbs(expected.head_front_radius, 0));
+    }
+
+    Model geometry;
+    REQUIRE(load_3mf(file.string().c_str(), restored_config, context, &geometry, true));
+    for (const ModelObject *imported : geometry.objects)
+        CHECK(imported->brim_points.empty());
+}
 
 TEST_CASE("Only explicit restoration of Orca 3MF projects retains settings and shared instances", "[3MF][Regression]")
 {
