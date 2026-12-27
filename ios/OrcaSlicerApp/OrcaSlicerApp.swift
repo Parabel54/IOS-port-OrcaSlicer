@@ -82,6 +82,7 @@ struct OrcaRootView: View {
     @State private var showProcess = false
     @State private var showPlateInspector = false
     @State private var showArrangeOptions = false
+    @State private var confirmPlateDeletion = false
     @State private var showMeasurements = false
     @State private var showMeshTools = false
     @State private var showModelLibrary = false
@@ -2684,9 +2685,7 @@ struct OrcaRootView: View {
             HStack(spacing: 8) {
                 ForEach(0..<engine.plateCount, id: \.self) { i in
                     Button {
-                        engine.selectPlate(i)
-                        status = engine.lastMessage
-                        moveMode = false
+                        performPlateChange { await engine.selectPlate(i) }
                     } label: {
                         Text("Plate \(i + 1)")
                             .font(.system(size: 12, weight: .semibold))
@@ -2711,8 +2710,7 @@ struct OrcaRootView: View {
                     .buttonStyle(.plain)
                 }
                 Button {
-                    engine.addPlate()
-                    status = engine.lastMessage
+                    performPlateChange { await engine.addPlate() }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .bold))
@@ -2722,10 +2720,10 @@ struct OrcaRootView: View {
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Add plate")
                 if engine.plateCount > 1 {
                     Button {
-                        engine.removeCurrentPlate()
-                        status = engine.lastMessage
+                        confirmPlateDeletion = true
                     } label: {
                         Image(systemName: "minus")
                             .font(.system(size: 12, weight: .bold))
@@ -2735,8 +2733,31 @@ struct OrcaRootView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Remove plate")
+                    .confirmationDialog("Remove plate \(engine.currentPlateIndex + 1) and its history?",
+                                        isPresented: $confirmPlateDeletion, titleVisibility: .visible) {
+                        Button("Remove plate", role: .destructive) {
+                            performPlateChange { await engine.removeCurrentPlate() }
+                        }
+                    }
                 }
             }
+        }
+        .disabled(engine.sessionBusy || engine.sliceRunning || engine.presetsLoading)
+    }
+
+    private func performPlateChange(_ change: @escaping @MainActor () async -> Bool) {
+        Task { @MainActor in
+            if await change() {
+                moveMode = false
+                plateTouchMode = .orbit
+                gizmoMode = .select
+                fitCameraRequest = .init()
+                syncProcessFieldsFromEngine()
+            } else {
+                documents.errorMessage = engine.lastMessage
+            }
+            status = engine.lastMessage
         }
     }
 

@@ -145,10 +145,16 @@ final class OrcaEngine: ObservableObject {
     @Published var jobHistory: [JobHistoryEntry] = OrcaEngine.loadJobHistory()
 
     // MARK: Multi-plate (slot-based; each plate stores model+config as 3MF)
-    @Published var plateCount: Int = 1
-    @Published var currentPlateIndex: Int = 0
-    /// Per-plate snapshot paths under Documents/OrcaSlicer/plates/
-    private var platePaths: [URL] = []
+    @Published private(set) var plateCount = 1
+    @Published private(set) var currentPlateIndex = 0
+    private struct PlateSlot {
+        var snapshot: URL?
+        var name: String?
+        var selection = -1
+        var undo: [UndoEntry] = []
+        var redo: [UndoEntry] = []
+    }
+    private var plates = [PlateSlot()]
 
     /// Fallback bundled process JSONs if system presets fail to load
     static let bundledProcessProfiles: [(id: String, title: String)] = [
@@ -323,7 +329,7 @@ final class OrcaEngine: ObservableObject {
             ("bed", { self.setBedSize(width: 100, depth: 100) }),
             ("calibration", { _ = self.setCalib(mode: 6, start: 200, end: 220, step: 5) }),
             ("painting", { _ = self.paintFill(kind: .support, state: 1) }),
-            ("plate", { self.addPlate() }),
+            ("plate", { _ = await self.addPlate() }),
             ("snapshot", { self.pushUndoSnapshot(label: "blocked-test-edit") }),
             ("undo", { self.undo() }),
             ("redo", { self.redo() })
@@ -2742,95 +2748,105 @@ final class OrcaEngine: ObservableObject {
         return dir
     }
 
-    private func ensurePlateSlots() {
-        while platePaths.count < plateCount {
-            let i = platePaths.count
-            platePaths.append(platesDir.appendingPathComponent("plate_\(i).3mf"))
-        }
-        if platePaths.count > plateCount {
-            platePaths = Array(platePaths.prefix(plateCount))
-        }
-    }
-
-    /// Persist current plate to its slot file (no-op if empty).
-    @discardableResult
-    func saveCurrentPlateSlot() -> Bool {
+    /// Use a fresh path for each write. Reusing numbered files after deleting
+    /// a middle plate used to overwrite the next plate when another was added.
+    @MainActor
+    private func changePlate(to index: Int, adding: Bool = false, removing: Bool = false) async -> Bool {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
-        ensurePlateSlots()
-        guard currentPlateIndex >= 0, currentPlateIndex < platePaths.count else { return false }
-        let dest = platePaths[currentPlateIndex]
-        if !hasModel {
-            // Empty plate: remove prior snapshot if any
-            try? FileManager.default.removeItem(at: dest)
-            return true
+        guard let session, plates.indices.contains(currentPlateIndex),
+              adding ? index == plates.count : plates.indices.contains(index) else { return false }
+        let old = currentPlateIndex
+        if index == old { return !removing }
+        let target = adding ? PlateSlot() : plates[index]
+        let dest = platesDir.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(hasModel ? "3mf" : "json")
+        let model = hasModel
+        let bits = UInt(bitPattern: session)
+        let restore = target.snapshot
+        sessionBusy = true
+        sessionBusyMessage = adding ? "Adding plate…" : "Switching plates…"
+        let error = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let s = OpaquePointer(bitPattern: bits) else { return "No session" }
+            if !removing {
+                let rc = dest.path.withCString { model ? orca_session_snapshot(s, $0) : orca_session_export_config(s, $0) }
+                guard rc == 0 else { return "Could not save the current plate. Check available storage." }
+            }
+            if let restore {
+                guard FileManager.default.fileExists(atPath: restore.path) else { return "The plate snapshot is unavailable." }
+                if restore.pathExtension == "3mf" {
+                    guard restore.path.withCString({ orca_session_restore_snapshot(s, $0) }) == 0 else {
+                        return orca_session_last_error(s).map { String(cString: $0) } ?? "Cannot open the selected plate."
+                    }
+                    return nil
+                }
+                guard restore.path.withCString({ orca_session_load_config(s, $0) }) == 0 else {
+                    return "Cannot restore the empty plate's settings."
+                }
+            }
+            return orca_session_clear_model(s) == 0 ? nil : "Cannot clear the active plate."
+        }.value
+        sessionBusy = false
+        if let error {
+            if !removing { try? FileManager.default.removeItem(at: dest) }
+            lastMessage = error
+            return false
         }
-        guard let s = session else { return false }
-        let rc = dest.path.withCString { orca_session_save_3mf(s, $0) }
-        return rc == 0
+
+        if let previous = plates[old].snapshot { try? FileManager.default.removeItem(at: previous) }
+        if removing {
+            for entry in undoStack + redoStack { try? FileManager.default.removeItem(at: entry.url) }
+            plates.remove(at: old)
+        } else {
+            plates[old] = PlateSlot(snapshot: dest, name: modelName, selection: selectedObjectIndex,
+                                    undo: undoStack, redo: redoStack)
+        }
+        if adding { plates.append(target) }
+        currentPlateIndex = removing && index > old ? index - 1 : index
+        plateCount = plates.count
+        undoStack = target.undo
+        redoStack = target.redo
+        refreshUndoFlags()
+        clearPaintOverlay()
+        explodeFactor = 0
+        hasModel = orca_session_object_count(session) > 0
+        modelName = hasModel ? target.name : nil
+        selectedObjectIndex = hasModel ? target.selection : -1
+        optionReadCache.removeAll()
+        readBedSize()
+        refreshObjectList()
+        refreshObjectFilamentColors()
+        refreshMesh()
+        refreshBounds()
+        refreshModelInfo()
+        lastMessage = "Plate \(currentPlateIndex + 1) · \(objectCount) object(s)"
+        return true
         #else
         return false
         #endif
     }
 
-    /// Switch to plate index (saves current first). Loads slot 3MF or clears if empty.
-    func selectPlate(_ index: Int) {
-        guard requireIdleSession() else { return }
-        #if ORCA_LINKED
-        guard index >= 0, index < plateCount else { return }
-        if index == currentPlateIndex { return }
-        _ = saveCurrentPlateSlot()
-        currentPlateIndex = index
-        ensurePlateSlots()
-        let path = platePaths[index]
-        if FileManager.default.fileExists(atPath: path.path) {
-            _ = loadModel(url: path, append: false)
-            lastMessage = "Plate \(index + 1) loaded"
-        } else {
-            clearPlate()
-            lastMessage = "Plate \(index + 1) empty"
-        }
-        #endif
+    @MainActor
+    @discardableResult
+    func selectPlate(_ index: Int) async -> Bool {
+        await changePlate(to: index)
     }
 
-    /// Add a new empty plate and switch to it.
-    func addPlate() {
-        guard requireIdleSession() else { return }
-        #if ORCA_LINKED
-        _ = saveCurrentPlateSlot()
-        plateCount += 1
-        ensurePlateSlots()
-        currentPlateIndex = plateCount - 1
-        clearPlate()
-        lastMessage = "Added plate \(plateCount)"
-        #endif
+    @MainActor
+    @discardableResult
+    func addPlate() async -> Bool {
+        await changePlate(to: plates.count, adding: true)
     }
 
-    /// Remove current plate if more than one remain.
-    func removeCurrentPlate() {
-        guard requireIdleSession() else { return }
-        #if ORCA_LINKED
-        guard plateCount > 1 else {
+    @MainActor
+    @discardableResult
+    func removeCurrentPlate() async -> Bool {
+        guard plates.count > 1 else {
             lastMessage = "Need at least one plate"
-            return
+            return false
         }
-        ensurePlateSlots()
-        let removeIdx = currentPlateIndex
-        try? FileManager.default.removeItem(at: platePaths[removeIdx])
-        platePaths.remove(at: removeIdx)
-        plateCount -= 1
-        if currentPlateIndex >= plateCount {
-            currentPlateIndex = plateCount - 1
-        }
-        ensurePlateSlots()
-        let path = platePaths[currentPlateIndex]
-        if FileManager.default.fileExists(atPath: path.path) {
-            _ = loadModel(url: path, append: false)
-        } else {
-            clearPlate()
-        }
-        lastMessage = "Removed plate · now \(plateCount) plate(s)"
-        #endif
+        let neighbor = currentPlateIndex + 1 < plates.count ? currentPlateIndex + 1 : currentPlateIndex - 1
+        return await changePlate(to: neighbor, removing: true)
     }
 
     // MARK: - wx-parity: undo stack (3MF snapshots) + per-object settings
@@ -3135,7 +3151,24 @@ final class OrcaEngine: ObservableObject {
             return "FAIL: failed restore changed the model/settings/history"
         }
         undoStack.removeAll(); refreshUndoFlags()
-        return "PASS: native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
+        // Delete the middle plate, append another one and ensure that their
+        // snapshots and Undo stacks cannot collide even after renumbering.
+        guard await addPlate(), !hasModel, !canUndo, addPrimitive(kind: 0, x: 5, y: 5, z: 5),
+              await addPlate(), !hasModel, !canUndo, addPrimitive(kind: 0, x: 8, y: 8, z: 8),
+              await selectPlate(1), canUndo, abs(modelVolumeMm3 - 125) < 0.5,
+              await removeCurrentPlate(), currentPlateIndex == 1, abs(modelVolumeMm3 - 512) < 0.5,
+              await addPlate(), !canUndo, addPrimitive(kind: 0, x: 10, y: 10, z: 10),
+              await selectPlate(1), canUndo, abs(modelVolumeMm3 - 512) < 0.5 else {
+            return "FAIL: multiple plate snapshots or edit histories collided"
+        }
+        undo()
+        guard !hasModel, canRedo, await selectPlate(2), abs(modelVolumeMm3 - 1000) < 0.5, !canRedo,
+              await removeCurrentPlate(), !hasModel, canRedo, await removeCurrentPlate(),
+              currentPlateIndex == 0, plateCount == 1, !canUndo, !canRedo,
+              objectInstanceCounts == [originalCopies] else {
+            return "FAIL: plate switch lost the original or crossed Undo histories"
+        }
+        return "PASS: distinct plate histories and slots, native copies, empty-plate config/first primitive, Arrange, text and texture Undo/Redo, public/bulk Duplicate/Delete/Clear, no-op/invalid edits and failed restore"
         #else
         return "FAIL: engine not linked"
         #endif
