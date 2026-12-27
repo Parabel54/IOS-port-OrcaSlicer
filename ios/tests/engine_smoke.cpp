@@ -14,10 +14,52 @@
 #include <utility>
 #include <vector>
 
+static int test_dense_mesh_import(const std::string &directory, const char *resources)
+{
+    // Match --mesh-subdivisions in scripts/test_ios_simulator.sh.
+    constexpr int subdivisions = 600;
+    constexpr int expected_facets = 4 * subdivisions * subdivisions + 8 * subdivisions;
+    std::printf("RUN: native import of dense 3MF with %d facets\n", expected_facets);
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+        session(orca_session_create(resources), orca_session_destroy);
+    if (!session)
+        return 3;
+    const std::string path = directory + "/dense-mesh.3mf";
+    if (orca_session_load_model(session.get(), path.c_str()) != 0) {
+        std::fprintf(stderr, "Dense 3MF import failed: %s\n", orca_session_last_error(session.get()));
+        return 4;
+    }
+    if (orca_session_object_count(session.get()) != 1 || orca_session_model_part_count(session.get(), 0) != 1) {
+        std::fprintf(stderr, "Dense 3MF should import as one object with one model part\n");
+        return 4;
+    }
+
+    int facets = 0, open_edges = 0, parts = 0;
+    float volume = 0, box[6]{};
+    // Mesh volume sums over a million facet volumes in single precision.
+    if (orca_session_mesh_stats(session.get(), 0, &facets, &open_edges, &parts, &volume) != 0 ||
+        facets != expected_facets || open_edges != 0 || parts != 1 || !(std::abs(volume - 8000.f) < 40.f)) {
+        std::fprintf(stderr, "Dense 3MF mesh stats mismatch (facets %d, open edges %d, parts %d, volume %.2f): %s\n",
+                     facets, open_edges, parts, volume, orca_session_last_error(session.get()));
+        return 4;
+    }
+    if (orca_session_model_bounds(session.get(), box, box + 1, box + 2, box + 3, box + 4, box + 5) != 0 ||
+        !(std::abs(box[2]) < 0.01f && std::abs(box[3] - box[0] - 20.f) < 0.01f &&
+          std::abs(box[4] - box[1] - 20.f) < 0.01f && std::abs(box[5] - box[2] - 20.f) < 0.01f)) {
+        std::fprintf(stderr, "Dense 3MF bounds should form a 20 mm box on the bed: %s\n",
+                     orca_session_last_error(session.get()));
+        return 4;
+    }
+    std::printf("PASS: dense 3MF imported as a watertight 20 mm box with %d facets\n", facets);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (argc == 4 && std::string(argv[3]) == "--dense-mesh")
+        return test_dense_mesh_import(argv[1], argv[2]);
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;

@@ -7,6 +7,7 @@ import zipfile
 
 
 CORE_NAMESPACE = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02'
+MODEL_ENTRY = '3D/3dmodel.model'
 CUBE_VERTICES = [(0, 0, 0), (20, 0, 0), (20, 20, 0), (0, 20, 0),
                  (0, 0, 20), (20, 0, 20), (20, 20, 20), (0, 20, 20)]
 CUBE_TRIANGLES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
@@ -20,10 +21,15 @@ def cube_mesh():
     return f'<mesh><vertices>{vertices}</vertices><triangles>{triangles}</triangles></mesh>'
 
 
-def write_model_package(archive, model):
-    archive.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="bin" ContentType="application/octet-stream"/></Types>')
-    archive.writestr('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
-    archive.writestr('3D/3dmodel.model', model)
+def deflated_entry(name):
+    entry = zipfile.ZipInfo(name)
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    return entry
+
+
+def write_package_manifest(archive):
+    archive.writestr(deflated_entry('[Content_Types].xml'), '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="bin" ContentType="application/octet-stream"/></Types>')
+    archive.writestr(deflated_entry('_rels/.rels'), '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
 
 
 def create_fixture(path, padding_mib=0):
@@ -33,7 +39,8 @@ def create_fixture(path, padding_mib=0):
              f'<resources><object id="1" type="model" name="Orca import regression">{cube_mesh()}</object></resources>'
              '<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></build></model>')
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        write_model_package(archive, model)
+        write_package_manifest(archive)
+        archive.writestr(MODEL_ENTRY, model)
         archive.writestr('Metadata/project_settings.config', json.dumps({'layer_height': '0.16'}))
         # Exercise document staging and ZIP offsets beyond 100 MB without a
         # huge mesh or a huge in-memory buffer. This is not a mesh stress test.
@@ -44,6 +51,43 @@ def create_fixture(path, padding_mib=0):
                 chunk = bytes(1024 * 1024)
                 for _ in range(padding_mib):
                     stream.write(chunk)
+
+
+def quad_xml(a, b, c, d):
+    return f'<triangle v1="{a}" v2="{b}" v3="{c}"/>\n<triangle v1="{a}" v2="{c}" v3="{d}"/>\n'
+
+
+def create_dense_mesh_fixture(path, subdivisions):
+    """Write a closed 20 mm box with two tessellated faces joined at the perimeter."""
+    columns = subdivisions + 1
+    grid_vertices = columns * columns
+    coordinates = [f'{20 * step / subdivisions:.10f}' for step in range(columns)]
+    with zipfile.ZipFile(path, 'w') as archive:
+        write_package_manifest(archive)
+        with archive.open(deflated_entry(MODEL_ENTRY), 'w') as stream:
+            stream.write(('<?xml version="1.0" encoding="UTF-8"?>\n'
+                          f'<model unit="millimeter" xml:lang="en-US" xmlns="{CORE_NAMESPACE}">\n'
+                          '<metadata name="Application">OrcaSlicer-2.5.1</metadata>\n'
+                          '<resources><object id="1" type="model" name="Dense box"><mesh><vertices>\n').encode('ascii'))
+            for z in (coordinates[0], coordinates[-1]):
+                for y in coordinates:
+                    stream.write(''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>\n' for x in coordinates).encode('ascii'))
+
+            stream.write(b'</vertices><triangles>\n')
+            # Reverse the bottom grid's winding so both faces point outwards.
+            for offset, first, second in ((0, columns, 1), (grid_vertices, 1, columns)):
+                for row in range(subdivisions):
+                    start = offset + row * columns
+                    stream.write(''.join(quad_xml(a, a + first, a + first + second, a + second)
+                                         for a in range(start, start + subdivisions)).encode('ascii'))
+
+            # Walk the bottom perimeter counterclockwise and connect each segment to the top grid.
+            last_row = subdivisions * columns
+            perimeter = ((0, 1), (subdivisions, columns), (last_row + subdivisions, -1), (last_row, -columns))
+            for start, step in perimeter:
+                stream.write(''.join(quad_xml(a, a + step, a + step + grid_vertices, a + grid_vertices)
+                                     for a in range(start, start + step * subdivisions, step)).encode('ascii'))
+            stream.write(b'</triangles></mesh></object></resources><build><item objectid="1"/></build></model>\n')
 
 
 def create_slic3r_fixtures(directory):
@@ -68,7 +112,8 @@ def create_slic3r_fixtures(directory):
                         '<metadata type="volume" key="volume_type" value="ModelPart"/>'
                         '</volume></object></config>')
         with zipfile.ZipFile(directory / filename, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            write_model_package(archive, model)
+            write_package_manifest(archive)
+            archive.writestr(MODEL_ENTRY, model)
             archive.writestr('Metadata/Slic3r_PE_model.config', model_config)
             archive.writestr('Metadata/Slic3r_PE.config',
                              '; generated for native iOS import tests\n\n; layer_height = 0.09\n; wall_loops = 9\n')
@@ -106,7 +151,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('path', type=Path)
     parser.add_argument('--padding-mib', type=int, choices=range(0, 101), default=0)
+    parser.add_argument('--mesh-subdivisions', type=int, metavar='N',
+                        help='also generate dense-mesh.3mf with N subdivisions along each grid axis')
     arguments = parser.parse_args()
+    if arguments.mesh_subdivisions is not None and arguments.mesh_subdivisions < 1:
+        parser.error('--mesh-subdivisions must be positive')
     create_fixture(arguments.path, arguments.padding_mib)
+    if arguments.mesh_subdivisions is not None:
+        create_dense_mesh_fixture(arguments.path.parent / 'dense-mesh.3mf', arguments.mesh_subdivisions)
     create_slic3r_fixtures(arguments.path.parent)
     create_preset_fixtures(arguments.path.parent)

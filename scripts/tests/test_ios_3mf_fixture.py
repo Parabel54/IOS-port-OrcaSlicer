@@ -1,4 +1,5 @@
 """Check the 3MF inputs generated for the mobile ABI integration tests."""
+from collections import Counter
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +12,7 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'make_ios_3mf_fixture.py'
 NS = {'m': 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02'}
+MESH_SUBDIVISIONS = 4
 
 
 class Ios3mfFixtureTests(unittest.TestCase):
@@ -20,7 +22,7 @@ class Ios3mfFixtureTests(unittest.TestCase):
         cls.addClassCleanup(temporary.cleanup)
         cls.directory = Path(temporary.name)
         subprocess.run([sys.executable, '-B', str(SCRIPT), str(cls.directory / 'orca-project.3mf'),
-                        '--padding-mib', '1'], check=True)
+                        '--padding-mib', '1', '--mesh-subdivisions', str(MESH_SUBDIVISIONS)], check=True)
 
     def test_legacy_archives_share_geometry_and_settings_with_distinct_generators(self):
         applications = {
@@ -65,6 +67,41 @@ class Ios3mfFixtureTests(unittest.TestCase):
             padding = archive.getinfo('Metadata/import-regression.bin')
             self.assertEqual(padding.compress_type, zipfile.ZIP_STORED)
             self.assertEqual(padding.file_size, 1024 * 1024)
+
+    def test_dense_mesh_has_closed_outward_wound_geometry(self):
+        with zipfile.ZipFile(self.directory / 'dense-mesh.3mf') as archive:
+            self.assertEqual(set(archive.namelist()), {'[Content_Types].xml', '_rels/.rels', '3D/3dmodel.model'})
+            self.assertEqual(archive.getinfo('3D/3dmodel.model').compress_type, zipfile.ZIP_DEFLATED)
+            with archive.open('3D/3dmodel.model') as stream:
+                model = ET.parse(stream).getroot()
+        self.assertEqual(model.get('unit'), 'millimeter')
+        obj, = model.findall('m:resources/m:object', NS)
+        placement, = model.findall('m:build/m:item', NS)
+        self.assertEqual(placement.get('objectid'), obj.get('id'))
+        vertices = [tuple(float(vertex.get(axis)) for axis in 'xyz')
+                    for vertex in obj.findall('m:mesh/m:vertices/m:vertex', NS)]
+        triangles = [tuple(int(face.get(axis)) for axis in ('v1', 'v2', 'v3'))
+                     for face in obj.findall('m:mesh/m:triangles/m:triangle', NS)]
+        self.assertEqual(len(vertices), 2 * (MESH_SUBDIVISIONS + 1)**2)
+        self.assertEqual(len(triangles), 4 * MESH_SUBDIVISIONS**2 + 8 * MESH_SUBDIVISIONS)
+        self.assertEqual(len(set(vertices)), len(vertices))
+        self.assertEqual({index for triangle in triangles for index in triangle}, set(range(len(vertices))))
+        for axis in zip(*vertices):
+            self.assertEqual((min(axis), max(axis)), (0, 20))
+
+        edges = Counter()
+        signed_volume = 0
+        for a, b, c in triangles:
+            edges.update(((a, b), (b, c), (c, a)))
+            origin, end_b, end_c = vertices[a], vertices[b], vertices[c]
+            u = [b_coord - a_coord for a_coord, b_coord in zip(origin, end_b)]
+            v = [c_coord - a_coord for a_coord, c_coord in zip(origin, end_c)]
+            normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            self.assertTrue(any(normal))
+            signed_volume += sum(position * component for position, component in zip(origin, normal)) / 6
+        for (a, b), count in edges.items():
+            self.assertEqual((count, edges[b, a]), (1, 1))
+        self.assertAlmostEqual(signed_volume, 8000)
 
 
 if __name__ == '__main__':

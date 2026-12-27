@@ -12,7 +12,17 @@ source "$ROOT/scripts/ios_simulator_helpers.sh"
 SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 TEST_DIR="$ROOT/build_logs/simulator-smoke"
 mkdir -p "$TEST_DIR"
-python3 "$ROOT/scripts/make_ios_3mf_fixture.py" "$TEST_DIR/orca-project.3mf" --padding-mib 100
+python3 "$ROOT/scripts/make_ios_3mf_fixture.py" "$TEST_DIR/orca-project.3mf" --padding-mib 100 --mesh-subdivisions 600
+python3 - "$TEST_DIR/dense-mesh.3mf" <<'PYMESH'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    model = archive.getinfo('3D/3dmodel.model')
+    if model.file_size <= 100 * 1024 * 1024:
+        raise SystemExit('Dense 3MF must contain more than 100 MiB of model XML')
+    print(f'Dense 3MF model XML: {model.file_size:,} bytes ({model.compress_size:,} bytes compressed)')
+PYMESH
 cp "$ROOT/tests/data/utf8_part_names.step" "$TEST_DIR/part-names.STP"
 cp "$ROOT/tests/data/texture_import/two_color_png.glb" "$TEST_DIR/textured.glb"
 # Use a runtime from the selected Xcode SDK family. Hosted runners can also
@@ -128,6 +138,9 @@ xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
   -framework SceneKit -framework Network -o "$TEST_DIR/engine_smoke"
 codesign --force --sign - "$TEST_DIR/engine_smoke"
 ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
+# Run the dense import separately so its allocations are released before later tests.
+ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --dense-mesh \
+  2>&1 | tee "$TEST_DIR/dense-mesh.log"
 ios_test_run 180 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" \
   2>&1 | tee "$TEST_DIR/result.log"
 
