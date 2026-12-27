@@ -29,6 +29,10 @@ struct LayOnFacePlane
 // by their printed size: under 5 mm², a side under 1 mm, or an inner angle under 1°.
 std::vector<LayOnFacePlane> lay_on_face_planes(const ModelObject &object, const Transform3d &instance_matrix_no_offset);
 
+// Shrink, round and raise a convex candidate outline in its horizontal plane frame.
+// This is display geometry; placement continues to use the original hull plane.
+void prepare_lay_face_polygon(Pointf3s &polygon);
+
 // Index of the largest plane, or -1 if `planes` is empty. Of planes with the same area, such as
 // the top and bottom of a box, the one already facing down the most wins, so flat parts stay put.
 int find_largest_plane(const std::vector<LayOnFacePlane> &planes);

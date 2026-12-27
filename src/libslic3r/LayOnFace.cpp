@@ -157,6 +157,55 @@ std::vector<LayOnFacePlane> lay_on_face_planes(const ModelObject &object, const 
     return planes;
 }
 
+void prepare_lay_face_polygon(Pointf3s &polygon)
+{
+    if (polygon.size() < 3)
+        return;
+
+    const Vec3d centroid = std::accumulate(polygon.begin(), polygon.end(), Vec3d(0., 0., 0.)) / double(polygon.size());
+    for (Vec3d &vertex : polygon)
+        vertex = 0.9f * vertex + 0.1f * centroid;
+
+    // Each original corner has ten samples on either side. First insert the edge
+    // midpoints, then move the neighbours inwards and relax the original corners.
+    constexpr size_t steps = 10, stride = 2 * steps;
+    constexpr float aggressivity = 0.2f;
+    const size_t count = polygon.size();
+    Pointf3s rounded(stride * count);
+    std::vector<std::pair<size_t, size_t>> neighbours(count);
+    for (size_t j = 0; j < count; ++j) {
+        const size_t corner = stride * j;
+        rounded[corner] = polygon[j];
+        neighbours[j] = { (j == 0 ? rounded.size() : corner) - steps, corner + steps };
+    }
+    for (size_t i = 0; i < steps; ++i) {
+        for (size_t j = 0; j < count; ++j) {
+            const size_t corner = stride * j;
+            const auto [left, right] = neighbours[j];
+            if (i == 0) {
+                rounded[right] = 0.5f * (rounded[corner] + rounded[stride * ((j + 1) % count)]);
+            } else {
+                const float r = 0.2 + 0.3 / (steps - 1) * i;
+                rounded[left]  = r * rounded[corner] + (1 - r) * rounded[left - 1];
+                rounded[right] = r * rounded[corner] + (1 - r) * rounded[right + 1];
+            }
+        }
+        for (size_t j = 0; j < count; ++j) {
+            const auto [left, right] = neighbours[j];
+            Vec3d &corner = rounded[stride * j];
+            corner = (1 - aggressivity) * corner + aggressivity * 0.5f * (rounded[left] + rounded[right]);
+        }
+        for (auto &[left, right] : neighbours) {
+            ++left;
+            --right;
+        }
+    }
+
+    for (Vec3d &vertex : rounded)
+        vertex.z() += 0.1f;
+    polygon = std::move(rounded);
+}
+
 int find_largest_plane(const std::vector<LayOnFacePlane> &planes)
 {
     // The plane frame maps the instance normal to +Z, so the normal's z in instance coordinates is element (2, 2).

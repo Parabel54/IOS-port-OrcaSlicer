@@ -935,9 +935,10 @@ struct PlateSceneView: UIViewRepresentable {
         quad.withUnsafeBufferPointer { target.append(normal: first, xyz: $0.baseAddress!, count: 4) }
         triangle.withUnsafeBufferPointer { target.append(normal: second, xyz: $0.baseAddress!, count: 3) }
         let coordinator = Coordinator(), content = SCNNode()
-        coordinator.updateLayFaces(in: content, preview: target)
-        guard let node = content.childNodes.first, let geometry = node.geometry,
-              geometry.firstMaterial?.readsFromDepthBuffer == true,
+        coordinator.updateLayFaces(in: content, preview: target, partColor: .black)
+        guard let node = content.childNodes.first, let geometry = node.geometry, let material = geometry.firstMaterial,
+              geometry.materials.count == 1, material.diffuse.contents as? UIColor == Coordinator.layFaceTint,
+              material.readsFromDepthBuffer,
               geometry.firstMaterial?.writesToDepthBuffer == false,
               geometry.elements.first?.primitiveCount == 3,
               node.categoryBitMask & Coordinator.selectableCategories == 0,
@@ -947,9 +948,10 @@ struct PlateSceneView: UIViewRepresentable {
                       .searchMode: SCNHitTestSearchMode.all.rawValue])
         guard let nearest = hits.max(by: { $0.worldCoordinates.z < $1.worldCoordinates.z }),
               nearest.node === node, nearest.faceIndex == 2 else { return false }
-        coordinator.updateLayFaces(in: content, preview: target)
-        guard content.childNodes.first === node else { return false }
-        coordinator.updateLayFaces(in: content, preview: nil)
+        coordinator.updateLayFaces(in: content, preview: target, partColor: .white)
+        guard content.childNodes.first === node, node.geometry === geometry, geometry.firstMaterial === material,
+              material.diffuse.contents as? UIColor == Coordinator.lightPartLayFaceTint else { return false }
+        coordinator.updateLayFaces(in: content, preview: nil, partColor: .white)
         return content.childNodes.isEmpty
     }
 
@@ -1449,7 +1451,9 @@ struct PlateSceneView: UIViewRepresentable {
         (view as? PlateSCNView)?.setObjectLabels(showGCode ? [] : objectLabels,
             selection: selectedObjectIndex, navigator: context.coordinator.navigationCube)
 
-        context.coordinator.updateLayFaces(in: content, preview: touchMode == .layOnFace && !showGCode ? layFaces : nil)
+        let visibleLayFaces = touchMode == .layOnFace && !showGCode ? layFaces : nil
+        let facePartColor = visibleLayFaces.flatMap { objectColors.indices.contains($0.object) ? objectColors[$0.object] : nil } ?? accent
+        context.coordinator.updateLayFaces(in: content, preview: visibleLayFaces, partColor: facePartColor)
         context.coordinator.updatePaintOverlay(in: content, mask: paintOverlay, color: paintOverlayColor)
         benchmarkSource?.attach(view, preparedToolpaths: gcodeNode, showShell: showShell)
     }
@@ -2010,17 +2014,31 @@ struct PlateSceneView: UIViewRepresentable {
         private weak var layFaceNode: SCNNode?
         private var layFaceID: UUID?
 
-        fileprivate func updateLayFaces(in content: SCNNode, preview: LayFacePreview?) {
-            guard layFaceID != preview?.id || (preview != nil && layFaceNode?.parent !== content) else { return }
+        // Desktop flatten-plane color, with a charcoal alternative on light filament.
+        fileprivate static let layFaceTint = UIColor(red: 0.96, green: 0.93, blue: 0.93, alpha: 0.5)
+        fileprivate static let lightPartLayFaceTint = UIColor(white: 0.18, alpha: 0.55)
+
+        fileprivate func updateLayFaces(in content: SCNNode, preview: LayFacePreview?, partColor: UIColor) {
+            guard let preview, !preview.indices.isEmpty else {
+                layFaceNode?.removeFromParentNode()
+                layFaceID = nil
+                return
+            }
+            let tint = Self.isLightPart(partColor) ? Self.lightPartLayFaceTint : Self.layFaceTint
+            if layFaceID == preview.id, let node = layFaceNode, node.parent === content {
+                if let material = node.geometry?.firstMaterial, material.diffuse.contents as? UIColor != tint {
+                    material.diffuse.contents = tint
+                }
+                return
+            }
             layFaceNode?.removeFromParentNode()
-            layFaceID = preview?.id
-            guard let preview, !preview.indices.isEmpty else { return }
+            layFaceID = preview.id
             let source = SCNGeometrySource(vertices: preview.vertices.map { SCNVector3($0.x, $0.y, $0.z) })
             let faces = SCNGeometryElement(indices: preview.indices, primitiveType: .triangles)
             let geometry = SCNGeometry(sources: [source], elements: [faces])
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = UIColor.systemYellow.withAlphaComponent(0.55)
+            material.diffuse.contents = tint
             material.isDoubleSided = true
             material.writesToDepthBuffer = false
             geometry.materials = [material]
@@ -2255,6 +2273,12 @@ struct PlateSceneView: UIViewRepresentable {
             }
         }
 
+        private static func isLightPart(_ color: UIColor) -> Bool {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.75
+        }
+
         func updateSelectionOutline(_ model: SCNNode, view: PlateSceneView) -> SCNNode? {
             let showOutline = view.showOutline && !view.showGCode && !view.showXRay && !view.paintMode
             let object = showOutline && view.selectedObjectIndex >= 0
@@ -2266,10 +2290,7 @@ struct PlateSceneView: UIViewRepresentable {
             guard let object, let source = object.geometry else { return nil }
 
             let color = source.firstMaterial?.diffuse.contents as? UIColor ?? view.accent
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
-            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-            let tint = luminance > 0.75 ? UIColor(red: 0.11, green: 0.165, blue: 0.208, alpha: 1) : .white
+            let tint = Self.isLightPart(color) ? UIColor(red: 0.11, green: 0.165, blue: 0.208, alpha: 1) : .white
             if let outline = selectionOutline {
                 let stroke = outline.geometry?.firstMaterial
                 if stroke?.diffuse.contents as? UIColor != tint { stroke?.diffuse.contents = tint }

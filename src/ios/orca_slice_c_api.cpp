@@ -3204,23 +3204,34 @@ int orca_session_visit_lay_faces(orca_session_t *s, int object_index, int mesh_t
             if (!instance) continue;
             if (ordinal != 0) { --ordinal; continue; }
             const Transform3d matrix = instance->get_matrix_no_offset();
-            const auto planes = lay_on_face_planes(*object, matrix);
-            // Desktop offers the largest 254 hull faces. Leave a gutter between adjacent targets.
-            for (size_t j = 0; j < std::min<size_t>(254, planes.size()); ++j) {
-                const auto &plane = planes[j];
-                if (plane.outline.size() < 3) continue;
-                const Vec3d middle = plane.to_plane_frame * (matrix * plane.center);
+            auto planes = lay_on_face_planes(*object, matrix);
+            const size_t count = std::min<size_t>(254, planes.size());
+            // Ten rounding passes emit 20 vertices per corner. Reserve three corners for
+            // each smaller target before spending the rest on larger faces, up to 32k vertices.
+            size_t corner_budget = 1600;
+            for (size_t j = 0; j < count; ++j) {
+                auto &plane = planes[j];
+                auto &outline = plane.outline;
+                if (outline.size() < 3) continue;
+                const size_t limit = corner_budget - 3 * (count - j - 1);
+                if (outline.size() > limit) {
+                    Pointf3s sampled;
+                    sampled.reserve(limit);
+                    for (size_t k = 0; k < limit; ++k)
+                        sampled.emplace_back(outline[k * outline.size() / limit]);
+                    outline = std::move(sampled);
+                }
+                corner_budget -= outline.size();
+                prepare_lay_face_polygon(outline);
                 const Transform3d to_world = instance->get_transformation().get_offset_matrix() * plane.to_plane_frame.inverse();
                 const Vec3f normal = plane.normal.cast<float>();
                 std::vector<float> points;
-                points.reserve(3 * plane.outline.size());
-                for (const Vec3d &vertex : plane.outline) {
-                    Vec3d p = middle + 0.9 * (vertex - middle);
-                    p.z() = middle.z() + 0.1;
-                    const Vec3f world = (to_world * p).cast<float>();
+                points.reserve(3 * outline.size());
+                for (const Vec3d &vertex : outline) {
+                    const Vec3f world = (to_world * vertex).cast<float>();
                     points.insert(points.end(), world.data(), world.data() + 3);
                 }
-                visit(context, normal.data(), points.data(), plane.outline.size());
+                visit(context, normal.data(), points.data(), outline.size());
             }
             return int(i);
         }

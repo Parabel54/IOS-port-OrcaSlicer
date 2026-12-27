@@ -2303,17 +2303,17 @@ int main(int argc, char **argv)
                          "face snapshot retains original world-space placement")) return 4;
         struct FaceCheck {
             std::vector<std::array<float, 3>> normals;
-            bool quads = true;
+            bool rounded = true;
         } candidates;
         const auto collect = [](void *ctx, const float *normal, const float *xyz, size_t n) {
             auto &input = *static_cast<FaceCheck *>(ctx);
             input.normals.push_back({normal[0], normal[1], normal[2]});
-            input.quads &= n == 4;
-            for (size_t j = 0; j < 3*n; ++j) input.quads &= std::isfinite(xyz[j]);
+            input.rounded &= n == 4 * 20;
+            for (size_t j = 0; j < 3*n; ++j) input.rounded &= std::isfinite(xyz[j]);
         };
         if (!require(orca_session_set_object_instances(shape.get(), 0, 2) == 0, "second face target copy") ||
             !require(orca_session_visit_lay_faces(shape.get(), 0, 12, collect, &candidates) == 1 &&
-                     candidates.quads && candidates.normals.size() == 6, "export six transformed faces for second copy") ||
+                     candidates.rounded && candidates.normals.size() == 6, "export six transformed faces for second copy") ||
             !require(orca_session_visit_lay_faces(shape.get(), 0, 24, collect, &candidates) < 0 &&
                      candidates.normals.size() == 6, "reject stale rendered triangle")) return 4;
         std::array<float, 3> low{}, high{}, low_after{}, high_after{};
