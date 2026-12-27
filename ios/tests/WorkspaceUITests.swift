@@ -185,6 +185,20 @@ final class WorkspaceUITests: XCTestCase {
         playback.tap()
         XCTAssertEqual(playback.label, "Play")
         playback.tap()
+        XCTAssertEqual(playback.label, "Pause")
+        XCUIDevice.shared.press(.home)
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 10), .completed,
+                       "The sliced viewport must survive entering the background")
+        app.activate()
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [playback, app.buttons["Export G-code"]])
+        XCTAssertEqual(playback.label, "Play", "Suspending the app must pause automatic toolhead motion")
+        XCTAssertTrue(app.otherElements["Navigation cube"].exists)
+        XCTAssertFalse(app.staticTexts["Slice the plate to preview toolpaths"].exists)
+        attachScreenshot("preview-resumed")
+        playback.tap()
         app.sliders["Upper preview layer"].adjust(toNormalizedSliderPosition: 0.5)
         XCTAssertEqual(playback.label, "Play", "Changing layer bounds must stop playback")
         let information = app.buttons["Model and slice information"]
