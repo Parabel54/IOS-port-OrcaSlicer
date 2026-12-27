@@ -66,6 +66,11 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             // Let SceneKit flush deferred resources between expensive snapshots.
             try? await Task.sleep(for: .milliseconds(35))
         }
+        phase = "scene_benchmark"
+        writeReceipt(results, diagnostics: diagnostics, completed: false)
+        results["scene_benchmark"] = await sceneBenchmarkSmokeTest()
+        NSLog("scene_benchmark: %@", results["scene_benchmark"] == true ? "PASS" : "FAIL")
+        writeReceipt(results, diagnostics: diagnostics, completed: false)
         #if ORCA_BUNDLED_PLUGINS
         phase = "bundled_dock_panel"
         writeReceipt(results, diagnostics: diagnostics, completed: false)

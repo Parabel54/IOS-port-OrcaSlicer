@@ -173,6 +173,8 @@ struct OrcaRootView: View {
     @State private var showAbout = false
     @State private var networkHelp: NetworkHelpMode?
     @State private var desktopHelp: DesktopHelpMode?
+    @State private var showSceneBenchmark = false
+    @State private var sceneBenchmarkSource = SceneBenchmarkSource()
     @State private var showShortcuts = false
     @State private var showLayerHeights = false
     @State private var showObjectSettings = false
@@ -456,6 +458,10 @@ struct OrcaRootView: View {
         }
         .sheet(item: $desktopHelp) { mode in
             DesktopHelpPanel(mode: mode, engine: engine)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showSceneBenchmark) {
+            SceneBenchmarkPanel(source: sceneBenchmarkSource)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAbout) {
@@ -756,6 +762,8 @@ struct OrcaRootView: View {
         add("diagnostics", String(localized: "Open Network Test"), String(localized: "Help"), "printer VPN route") { networkHelp = .networkTest }
         add("troubleshoot", String(localized: "Troubleshoot Center"), String(localized: "Help"), "support report") { networkHelp = .troubleshoot }
         add("migrate-filaments", String(localized: "Migrate Filament Presets"), String(localized: "Help"), "compatibility backup") { desktopHelp = .migrateFilaments }
+        add("benchmark", String(localized: "Benchmark 3D Scene"), String(localized: "Help"), "render fps",
+            enabled: mainTab != .device) { showSceneBenchmark = true }
         add("tips", String(localized: "Show Tip of the Day"), String(localized: "Help")) { desktopHelp = .tips }
         add("updates", String(localized: "Check for Updates"), String(localized: "Help"), "build version") { desktopHelp = .updates }
         add("configuration", String(localized: "Show Configuration Folder"), String(localized: "Help"), "Files paths data") { desktopHelp = .configuration }
@@ -832,6 +840,8 @@ struct OrcaRootView: View {
                 Menu("Help") {
                     Button("Troubleshoot Center…") { networkHelp = .troubleshoot }
                     Button("Open Network Test…") { networkHelp = .networkTest }
+                    Button("Benchmark 3D Scene…") { showSceneBenchmark = true }
+                        .disabled(mainTab == .device)
                     Button("Show Configuration Folder…") { desktopHelp = .configuration }
                     Button("Migrate Filament Presets…") { desktopHelp = .migrateFilaments }
                     Button("Show Tip of the Day…") { desktopHelp = .tips }
@@ -4266,7 +4276,8 @@ struct OrcaRootView: View {
                         if await engine.editMesh(.layOnFace(point)) == false { operationError = engine.lastMessage }
                         status = engine.lastMessage
                     }
-                }
+                },
+                benchmarkSource: sceneBenchmarkSource
             )
             .overlay(alignment: .bottomLeading) {
                 if mainTab != .device { viewportCameraControls }

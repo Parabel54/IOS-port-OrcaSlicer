@@ -589,6 +589,7 @@ struct PlateSceneView: UIViewRepresentable {
     /// User tapped an object on the plate (-1 = empty bed / deselect).
     var onSelectObject: ((Int) -> Void)? = nil
     var onFacePick: ((Int, SIMD3<Float>) -> Void)? = nil
+    var benchmarkSource: SceneBenchmarkSource? = nil
 
     /// Run on the simulator main thread against a real SceneKit camera.
     static func cameraSmokeTest(includePreview: Bool = true, includePaint: Bool = true, onFailure: ((String) -> Void)? = nil) -> Bool {
@@ -1104,6 +1105,7 @@ struct PlateSceneView: UIViewRepresentable {
     static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) {
         coordinator.stopToolheadMotion()
         coordinator.overhangTask?.cancel()
+        coordinator.parent?.benchmarkSource?.detach(view)
         view.isPlaying = false
         view.scene?.isPaused = true
         view.delegate = nil
@@ -1318,6 +1320,7 @@ struct PlateSceneView: UIViewRepresentable {
             }
             content.addChildNode(node)
         }
+        benchmarkSource?.attach(view, preparedToolpaths: gcodeNode, showShell: showShell)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }

@@ -20,6 +20,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/ToolpathOBJExport.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \
+  "$ROOT/ios/OrcaSlicerApp/SceneBenchmark.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \

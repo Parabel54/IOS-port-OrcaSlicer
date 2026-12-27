@@ -21,6 +21,7 @@
 		F9A9C57E9E6459AAA3ABFC33 /* ElegooLinkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003D /* ElegooLinkClient.swift */; };
 		7127A6D122295262954B4B13 /* NetworkDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */; };
 		95FE4B8D725A523A889CAD77 /* DesktopHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */; };
+		D4E55AACF8C15A6F941469D7 /* SceneBenchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = F47C0109012A574694C95417 /* SceneBenchmark.swift */; };
 		0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; };
 		956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; };
 		4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; };
@@ -68,6 +69,7 @@
 		A1000000000000000000003D /* ElegooLinkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElegooLinkClient.swift; sourceTree = "<group>"; };
 		2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnostics.swift; sourceTree = "<group>"; };
 		AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopHelp.swift; sourceTree = "<group>"; };
+		F47C0109012A574694C95417 /* SceneBenchmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneBenchmark.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; };
@@ -127,6 +129,7 @@
 				A1000000000000000000003D /* ElegooLinkClient.swift */,
 				2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */,
 				AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */,
+				F47C0109012A574694C95417 /* SceneBenchmark.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -276,6 +279,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				F9A9C57E9E6459AAA3ABFC33 /* ElegooLinkClient.swift in Sources */,
 				7127A6D122295262954B4B13 /* NetworkDiagnostics.swift in Sources */,
 				95FE4B8D725A523A889CAD77 /* DesktopHelp.swift in Sources */,
+				D4E55AACF8C15A6F941469D7 /* SceneBenchmark.swift in Sources */,
 				0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */,
 				956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */,
 				4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */,
