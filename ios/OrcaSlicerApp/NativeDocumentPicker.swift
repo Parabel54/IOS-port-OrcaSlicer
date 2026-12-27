@@ -61,8 +61,8 @@ struct NativeProjectMenu: UIViewRepresentable {
 }
 
 struct NativeDocumentPicker: UIViewControllerRepresentable {
-    let settingsOnly: Bool
-    let onPick: (URL) -> Void
+    let multipleModels: Bool
+    let onPick: ([URL]) -> Void
     let onDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onDismiss: onDismiss) }
@@ -71,7 +71,7 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
         // Some providers assign dynamic UTIs to STL/3MF. Allow files here and
         // validate extensions after selection instead of greying out valid models.
         let picker = ImportDocumentPickerController(forOpeningContentTypes: [.item], asCopy: true)
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = multipleModels
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker
@@ -80,10 +80,10 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
+        let onPick: ([URL]) -> Void
         let onDismiss: () -> Void
         private var finished = false
-        init(onPick: @escaping (URL) -> Void, onDismiss: @escaping () -> Void) {
+        init(onPick: @escaping ([URL]) -> Void, onDismiss: @escaping () -> Void) {
             self.onPick = onPick
             self.onDismiss = onDismiss
         }
@@ -107,7 +107,7 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             // Acquire access and start staging before UIKit revokes the provider grant.
-            if let url = urls.first { onPick(url) }
+            if !urls.isEmpty { onPick(urls) }
             finish(controller)
         }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(controller) }

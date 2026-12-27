@@ -12,8 +12,8 @@ enum DocumentImportKind {
 struct DocumentImportRequest: Identifiable {
     let id = UUID()
     let kind: DocumentImportKind
-    var isSettings: Bool {
-        if case .settings = kind { return true }
+    var multipleModels: Bool {
+        if case .model = kind { return true }
         return false
     }
 }
@@ -22,6 +22,7 @@ struct ImportedDocument: Identifiable {
     let id = UUID()
     let url: URL
     let kind: DocumentImportKind
+    var additionalModels: [URL] = []
 }
 
 struct DocumentImportStore {
@@ -58,7 +59,15 @@ struct DocumentImportStore {
     /// actual read while access is held, and never overwrite the source by name.
     func copy(_ source: URL, maximumBytes: Int? = nil) throws -> URL {
         guard source.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
-        if owns(source), FileManager.default.fileExists(atPath: source.path) { return source }
+        if owns(source) {
+            let base = directory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            let resolved = source.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path.hasPrefix(base),
+                  try resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadUnsupportedScheme)
+            }
+            return source
+        }
         let accessed = source.startAccessingSecurityScopedResource()
         defer { if accessed { source.stopAccessingSecurityScopedResource() } }
         let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -97,6 +106,45 @@ final class DocumentInbox: ObservableObject {
     @Published private(set) var pending: [ImportedDocument] = []
     @Published var errorMessage = ""
     @Published private(set) var receiving = 0
+
+    /// A multi-selection is one ordered batch. Acquire all grants in the
+    /// picker callback and finish staging before changing the active plate.
+    func receiveSelection(_ urls: [URL], kind: DocumentImportKind) {
+        guard let first = urls.first else { return }
+        if urls.count == 1 { receive(first, kind: kind); return }
+        guard case .model = kind, urls.allSatisfy({
+            $0.isFileURL && DocumentImportStore.modelExtensions.contains($0.pathExtension.lowercased()) &&
+                !DocumentImportStore.isSlicedArchive($0)
+        }) else {
+            errorMessage = String(localized: "Choose only model files together. Open sliced files, settings and archives individually.")
+            return
+        }
+        let grants = urls.filter { $0.startAccessingSecurityScopedResource() }
+        receiving += 1
+        Task {
+            defer {
+                for url in grants { url.stopAccessingSecurityScopedResource() }
+                receiving -= 1
+            }
+            do {
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    var newFolders = [URL]()
+                    do {
+                        return try urls.map { url in
+                            if RecentProjectFiles.shared.reachable(url) { return url }
+                            let staged = try DocumentImportStore.models.copy(url)
+                            if staged != url { newFolders.append(staged.deletingLastPathComponent()) }
+                            return staged
+                        }
+                    } catch {
+                        for folder in newFolders { try? FileManager.default.removeItem(at: folder) }
+                        throw error
+                    }
+                }.value
+                pending.append(ImportedDocument(url: staged[0], kind: kind, additionalModels: Array(staged.dropFirst())))
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
 
     func receive(_ url: URL, kind: DocumentImportKind = .automatic) {
         // Hold provider access before dismissing the picker; staging continues

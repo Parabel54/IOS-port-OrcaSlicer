@@ -523,8 +523,8 @@ struct OrcaRootView: View {
             }
         }
         .sheet(item: $documentPicker) { request in
-            NativeDocumentPicker(settingsOnly: request.isSettings, onPick: { url in
-                documents.receive(url, kind: request.kind)
+            NativeDocumentPicker(multipleModels: request.multipleModels, onPick: { urls in
+                documents.receiveSelection(urls, kind: request.kind)
             }, onDismiss: {
                 if ProcessInfo.processInfo.arguments.contains("--test-native-picker"), documents.receiving == 0, documents.pending.isEmpty {
                     // UI automation cancels through the system button, then
@@ -5978,9 +5978,27 @@ struct OrcaRootView: View {
                 if success { fitCameraRequest = .init(); engine.rememberRecent(url: document.url) }
             case .model(let append):
                 success = await engine.loadDocumentModel(url: document.url, append: append)
-                if success { fitCameraRequest = .init(); projectURL = nil }
                 status = engine.lastMessage
-                if success { engine.rememberRecent(url: document.url) }
+                if success {
+                    projectURL = nil
+                    engine.rememberRecent(url: document.url)
+                    var failed = [String]()
+                    // The first project owns the plate settings. Later models
+                    // contribute geometry only and cannot replace its printer.
+                    for next in document.additionalModels {
+                        if await engine.loadDocumentModel(url: next, append: true, includeSettings: false) {
+                            engine.rememberRecent(url: next)
+                        } else { failed.append(next.lastPathComponent) }
+                    }
+                    if !failed.isEmpty {
+                        documents.errorMessage = String(localized: "Could not add these models. \(failed.joined(separator: ", "))")
+                    }
+                    if !document.additionalModels.isEmpty {
+                        let count = 1 + document.additionalModels.count - failed.count
+                        status = String(localized: "Imported \(count) models")
+                    }
+                    fitCameraRequest = .init()
+                }
             case .settings(let preset):
                 success = await engine.importConfigJSON(url: document.url, asUserPreset: preset)
                 status = engine.lastMessage

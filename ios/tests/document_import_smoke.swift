@@ -64,6 +64,22 @@ struct DocumentImportSmoke {
         let filament = try DocumentImportStore.isPresetCatalog(settings)
         precondition(filament)
         let inbox = DocumentInbox()
+        inbox.receiveSelection([source, other], kind: .model(append: true))
+        for _ in 0..<2000 where inbox.receiving > 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        guard let batch = inbox.takeNext(), batch.additionalModels.count == 1, inbox.pending.isEmpty,
+              case .model(true) = batch.kind, try Data(contentsOf: batch.url) == bytes,
+              try Data(contentsOf: batch.additionalModels[0]) == Data("different file".utf8) else {
+            preconditionFailure("Multiple Files selection lost order, content or append mode")
+        }
+        for url in [batch.url] + batch.additionalModels { try fm.removeItem(at: url.deletingLastPathComponent()) }
+        inbox.receiveSelection([source, root.appendingPathComponent("missing.stl")], kind: .model(append: false))
+        for _ in 0..<2000 where inbox.receiving > 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        precondition(inbox.pending.isEmpty && !inbox.errorMessage.isEmpty)
+        inbox.errorMessage = ""
+        inbox.receiveSelection([source, root.appendingPathComponent("job.gcode.3mf")], kind: .model(append: false))
+        precondition(inbox.pending.isEmpty && !inbox.errorMessage.isEmpty && inbox.receiving == 0)
+        inbox.errorMessage = ""
+        print("PASS: ordered multi-model selection, failed staging and mixed toolpath rejection")
         for ext in DocumentImportStore.modelExtensions.sorted() {
             let source = root.appendingPathComponent("model." + ext.uppercased())
             try bytes.write(to: source)

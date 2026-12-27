@@ -3651,6 +3651,10 @@ final class OrcaEngine: ObservableObject {
         let name = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = name.lowercased().hasSuffix(".3mf") ? String(name.dropLast(4)) : name
         let base = stem.isEmpty ? "OrcaSlicer" : stem
+        guard allPlates || !base.lowercased().hasSuffix(".gcode") else {
+            lastMessage = String(localized: "Choose a name without .gcode. That ending identifies a sliced file.")
+            return nil
+        }
         guard base.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/:\\"))) == nil,
               base.utf8.count <= 180 else {
             lastMessage = String(localized: "Choose a shorter name without path separators.")
