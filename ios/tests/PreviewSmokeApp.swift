@@ -151,6 +151,8 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
     }
 
     private struct DockSnapshot: Decodable {
+        let documentURL: String
+        let readyState: String
         let headings: [String]
         let rows: [[String]]
         let containsImage: Bool
@@ -160,6 +162,9 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
                                  until deadline: ContinuousClock.Instant) async -> String? {
         let script = """
             JSON.stringify({
+                documentURL: document.location.href,
+                readyState: document.readyState,
+                childCount: document.body?.childElementCount ?? 0,
                 headings: Array.from(document.querySelectorAll('thead th'), cell => cell.textContent),
                 rows: Array.from(document.querySelectorAll('#rows tr'), row =>
                     Array.from(row.cells, cell => cell.textContent)),
@@ -182,7 +187,9 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
                     let response = result as? String ?? error?.localizedDescription ?? "Missing page data"
                     lastResult = response
                     if let page = try? JSONDecoder().decode(DockSnapshot.self, from: Data(response.utf8)) {
-                        matched = page.headings == columns && page.rows == rows && !page.containsImage
+                        matched = page.documentURL == "https://orca-dock.invalid/panel" &&
+                            page.readyState == "complete" && page.headings == columns &&
+                            page.rows == rows && !page.containsImage
                     }
                 }
             }

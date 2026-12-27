@@ -183,6 +183,10 @@ private struct DockPage: UIViewRepresentable {
     let plate: @MainActor () -> [DockPlateObject]?
     let dismiss: @MainActor () -> Void
 
+    // A stable URL identifies the one in-memory response. Never load this
+    // URL with a network request or accept a second navigation to it.
+    static let documentURL = URL(string: "https://orca-dock.invalid/panel")!
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -218,7 +222,8 @@ private struct DockPage: UIViewRepresentable {
               body .note { display:none; } /* Desktop-only docking instructions */
             </style></head><body>
             """
-        view.loadHTMLString(header + html + "</body></html>", baseURL: nil)
+        view.loadSimulatedRequest(URLRequest(url: Self.documentURL),
+                                  responseHTML: header + html + "</body></html>")
         return view
     }
 
@@ -233,16 +238,40 @@ private struct DockPage: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: DockPage
+        private var acceptedInitialPage = false
         init(_ parent: DockPage) { self.parent = parent }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url?.absoluteString == "about:blank"
-                ? .allow : .cancel)
+            let allowed = !acceptedInitialPage && action.targetFrame?.isMainFrame == true &&
+                action.navigationType == .other && action.request.url == DockPage.documentURL
+            if allowed { acceptedInitialPage = true }
+            decisionHandler(allowed ? .allow : .cancel)
+            if !allowed && !acceptedInitialPage {
+                loadFailed("initial navigation rejected")
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            loadFailed("provisional error " + String((error as NSError).code))
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            loadFailed("navigation error " + String((error as NSError).code))
+        }
+
+        private func loadFailed(_ detail: String) {
+            // Leave URL strings, document contents and model names out of logs.
+            if ProcessInfo.processInfo.environment["ORCA_GRAPHICS_SOURCE"] != nil {
+                NSLog("Dock panel %@", detail)
+            }
+            parent.panel.issue = String(localized: "The plugin page could not load. Try opening it again.")
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, message.name == "dock", let web = message.webView,
+            guard acceptedInitialPage, message.frameInfo.isMainFrame, message.name == "dock",
+                  let web = message.webView, message.frameInfo.request.url == DockPage.documentURL,
                   let data = message.body as? [String: String], let action = data["action"] else { return }
             let command = data["command"]
             guard action == "close" || (action == "message" && (command == "refresh" || command == "hide")) else { return }

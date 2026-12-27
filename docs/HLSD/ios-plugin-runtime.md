@@ -10,7 +10,7 @@ OrcaSlicer includes the bundled [G-code Stamp](../../sandboxes/orca_gcode_stamp_
 
 Open Files → Plugins → Dock Panel Demo. This runs the unchanged [desktop script](../../sandboxes/orca_dock_panel_plugin_any.py). Its Python capability creates a panel, registers callbacks and supplies its own HTML. On iPhone and iPad the page opens in a resizable sheet. Refresh reads the active plate again. Parts counts all volumes including modifiers, as in desktop `PluginHostModel`. Copies counts object instances. Hide, Done or a swipe dismisses the sheet and keeps the Python panel for its next invocation. Close ends that panel. Opening the sheet again creates a fresh WebKit document.
 
-The panel exposes a read-only object snapshot. A nonpersistent WebKit page can request Refresh, Hide or Close. A content security policy blocks external resources, and the navigation delegate allows only the local HTML page. Object names are passed as data and escaped by the bundled page. Desktop floating windows, docking beside the 3D canvas and arbitrary plugin APIs remain open.
+The panel exposes a read-only object snapshot. A nonpersistent WebKit page can request Refresh, Hide or Close. WebKit receives the HTML as an in-memory response to a single, fixed document URL using the iOS 15+ simulated request API. The page needs no web server. Subsequent navigation and messages from other frames are blocked. A content security policy blocks external resources, and the navigation delegate allows only the local HTML page. Object names are passed as data and escaped by the bundled page. Desktop floating windows, docking beside the 3D canvas and arbitrary plugin APIs remain open.
 
 ## Inset Every Slice
 
