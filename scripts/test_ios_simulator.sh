@@ -13,24 +13,20 @@ SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 TEST_DIR="$ROOT/build_logs/simulator-smoke"
 mkdir -p "$TEST_DIR"
 python3 "$ROOT/scripts/make_ios_3mf_fixture.py" "$TEST_DIR/orca-project.3mf" --padding-mib 100
-xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
-  -isysroot "$SDK_PATH" -mios-simulator-version-min=16.0 \
-  -I "$ROOT/src/ios" "$ROOT/ios/tests/engine_smoke.cpp" \
-  "$ROOT/build-ios-iphonesimulator-${ARCH}/engine_bundle/lib/liborca_engine.a" \
-  -lc++ -lz -liconv -lexpat -framework Foundation -framework ModelIO \
-  -framework Security -framework SystemConfiguration -framework UIKit \
-  -framework SceneKit -framework Network -o "$TEST_DIR/engine_smoke"
-codesign --force --sign - "$TEST_DIR/engine_smoke"
 # Use a runtime from the selected Xcode SDK family. Hosted runners can also
 # contain several runtime families; keep the build and test toolchains aligned.
 SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
 echo "Simulator runtime: $RUNTIME; selected SDK: $SDK_VERSION"
 DEVICE="$(ios_test_run 120 xcrun simctl create OrcaEngineSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
+APP_BUNDLE="$ROOT/build-ios-app/Build/Products/Release-iphonesimulator/OrcaSlicer.app"
 cleanup() {
   smoke_exit=$?
   if [[ "$smoke_exit" != 0 ]]; then
-    ios_test_run 15 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/failure.png" >/dev/null 2>&1 || true
+    if ios_test_run 15 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/failure.png" >/dev/null 2>&1; then
+      printf 'Simulator display at failure, captured with xcrun simctl io.\nDevice: %s\nRuntime: %s\nExit status: %s\n' \
+        "$DEVICE" "$RUNTIME" "$smoke_exit" > "$TEST_DIR/failure.txt"
+    fi
     ios_test_run 20 xcrun simctl spawn "$DEVICE" log show --last 3m --style compact \
       --predicate 'process == "OrcaSlicer"' > "$TEST_DIR/app-diagnostic.log" 2>&1 || true
     ios_test_run 20 xcrun simctl spawn "$DEVICE" launchctl list > "$TEST_DIR/simulator-processes.log" 2>&1 || true
@@ -64,12 +60,73 @@ PYDIAG
 trap cleanup EXIT
 ios_test_run 120 xcrun simctl boot "$DEVICE"
 ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot-$DEVICE.log"
-# The bounded Orca launches and startup markers below validate the launcher.
-# Launching Settings adds an unrelated cold-start failure to each fresh device.
-APP_BUNDLE="$ROOT/build-ios-app/Build/Products/Release-iphonesimulator/OrcaSlicer.app"
-# Match the app's generic build to reuse its compiled assets. Device-specific
-# thinning can stall on fresh simulators before tests begin; select devices
-# when running the tests rather than when building their products.
+# Capture the built app before the independent native CLI smoke test can fail.
+python3 "$ROOT/scripts/audit_ios_app.py" "$APP_BUNDLE" iphonesimulator --arch "$ARCH"
+codesign --force --deep --sign - "$APP_BUNDLE"
+ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
+APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
+mkdir -p "$APP_DATA/Documents"
+cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
+ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history \
+  | tee "$TEST_DIR/app-launch.log"
+# Wait for the app's full profile startup, not just its initial process spawn.
+APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
+python3 - "$APP_DATA" <<'PYREADY'
+from pathlib import Path
+import sys
+import time
+container = Path(sys.argv[1])
+stamp = container / 'Documents/OrcaSlicer/.ios-system-profiles-revision'
+import_result = container / 'tmp/orca-document-import-smoke.txt'
+deadline = time.monotonic() + 180
+while not stamp.is_file() or not import_result.is_file():
+    if time.monotonic() >= deadline:
+        raise SystemExit('App did not finish system-profile startup within 180 seconds')
+    time.sleep(1)
+# The import marker is written just before SwiftUI displays the imported model.
+time.sleep(1)
+PYREADY
+ios_test_run 20 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/app-launch.png"
+printf 'OrcaSlicer on iPhone 16 after profile startup and fixture import.\nCapture source: xcrun simctl io, before the native engine smoke test.\nRuntime: %s\nSDK: %s\n' \
+  "$RUNTIME" "$SDK_VERSION" > "$TEST_DIR/app-launch.txt"
+python3 - "$APP_DATA" <<'PYTEST'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]) / 'tmp'
+metadata = root / 'orca-view-metadata-smoke.txt'
+if not metadata.is_file():
+    raise SystemExit('Missing small-stack view metadata test result')
+print(metadata.read_text())
+ownership = root / 'orca-session-gate-smoke.txt'
+if not ownership.is_file() or not ownership.read_text().startswith('PASS:'):
+    raise SystemExit('Public session ownership test failed or did not run')
+print(ownership.read_text())
+history = root / 'orca-instance-history-smoke.txt'
+if not history.is_file() or not history.read_text().startswith('PASS:'):
+    raise SystemExit('Native instance/empty-plate Undo/Redo test failed or did not run')
+print(history.read_text())
+camera = root / 'orca-camera-smoke.txt'
+if not camera.is_file() or not camera.read_text().startswith('PASS:'):
+    raise SystemExit('Camera pan/orbit/zoom smoke test failed')
+print(camera.read_text())
+print((root / 'orca-document-import-smoke.txt').read_text())
+print('PASS: app completed engine and system-profile startup')
+PYTEST
+
+xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
+  -isysroot "$SDK_PATH" -mios-simulator-version-min=16.0 \
+  -I "$ROOT/src/ios" "$ROOT/ios/tests/engine_smoke.cpp" \
+  "$ROOT/build-ios-iphonesimulator-${ARCH}/engine_bundle/lib/liborca_engine.a" \
+  -lc++ -lz -liconv -lexpat -framework Foundation -framework ModelIO \
+  -framework Security -framework SystemConfiguration -framework UIKit \
+  -framework SceneKit -framework Network -o "$TEST_DIR/engine_smoke"
+codesign --force --sign - "$TEST_DIR/engine_smoke"
+ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
+ios_test_run 180 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" \
+  2>&1 | tee "$TEST_DIR/result.log"
+
+# Build test products for the generic simulator so device-specific asset
+# thinning does not delay fresh devices. The tests still run on named devices.
 ios_test_run 600 xcodebuild build-for-testing -project "$ROOT/ios/OrcaSlicer.xcodeproj" \
   -scheme OrcaSlicerUITests -configuration Release -sdk iphonesimulator \
   -destination "generic/platform=iOS Simulator" -derivedDataPath "$ROOT/build-ios-app" CODE_SIGNING_ALLOWED=NO ARCHS="$ARCH" \
@@ -85,53 +142,25 @@ if len(files) != 1:
 print(files[0])
 PYRUNFILE
 )"
-ios_test_run 180 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" \
-  2>&1 | tee "$TEST_DIR/result.log"
-python3 "$ROOT/scripts/audit_ios_app.py" "$APP_BUNDLE" iphonesimulator --arch "$ARCH"
-ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
-APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
-mkdir -p "$APP_DATA/Documents"
-cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
-ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history \
-  | tee "$TEST_DIR/app-launch.log"
-# Wait for the app's full profile startup, not just its initial process spawn.
-APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
-python3 - "$APP_DATA" <<'PYTEST'
-from pathlib import Path
-import sys
-import time
-stamp = Path(sys.argv[1]) / 'Documents/OrcaSlicer/.ios-system-profiles-revision'
-deadline = time.monotonic() + 180
-import_result = Path(sys.argv[1]) / 'tmp/orca-document-import-smoke.txt'
-while not stamp.is_file() or not import_result.is_file():
-    if time.monotonic() >= deadline:
-        raise SystemExit('App did not finish system-profile startup within 180 seconds')
-    time.sleep(2)
-metadata = Path(sys.argv[1]) / 'tmp/orca-view-metadata-smoke.txt'
-if not metadata.is_file():
-    raise SystemExit('Missing small-stack view metadata test result')
-print(metadata.read_text())
-ownership = Path(sys.argv[1]) / 'tmp/orca-session-gate-smoke.txt'
-if not ownership.is_file() or not ownership.read_text().startswith('PASS:'):
-    raise SystemExit('Public session ownership test failed or did not run')
-print(ownership.read_text())
-history = Path(sys.argv[1]) / 'tmp/orca-instance-history-smoke.txt'
-if not history.is_file() or not history.read_text().startswith('PASS:'):
-    raise SystemExit('Native instance/empty-plate Undo/Redo test failed or did not run')
-print(history.read_text())
-camera = Path(sys.argv[1]) / 'tmp/orca-camera-smoke.txt'
-if not camera.is_file() or not camera.read_text().startswith('PASS:'):
-    raise SystemExit('Camera pan/orbit/zoom smoke test failed')
-print(camera.read_text())
-print(import_result.read_text())
-print('PASS: app completed engine and system-profile startup')
-PYTEST
-# Allow the first SwiftUI frame before preserving a diagnostic screenshot.
-sleep 3
-xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/app-launch.png"
+
+run_workspace_tests() {
+  local result="$1" attachments="$2" log="$3"
+  shift 3
+  local test_status=0 export_status=0
+  ios_test_run 360 xcodebuild test-without-building -xctestrun "$UI_RUN_FILE" \
+    -destination "id=$DEVICE" -parallel-testing-enabled NO "$@" \
+    -resultBundlePath "$TEST_DIR/$result" 2>&1 | tee "$TEST_DIR/$log" || test_status=$?
+  # Keep named screenshots already captured by the UI tests even when a
+  # later assertion fails. The test status still takes precedence.
+  if [[ -d "$TEST_DIR/$result" || "$test_status" == 0 ]]; then
+    ios_test_run 60 xcrun xcresulttool export attachments --path "$TEST_DIR/$result" \
+      --output-path "$TEST_DIR/$attachments" || export_status=$?
+  fi
+  if (( test_status != 0 )); then return "$test_status"; fi
+  return "$export_status"
+}
 
 # A narrow phone and a large tablet exercise real adaptive SwiftUI layouts.
-ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
 ios_test_run 20 xcrun simctl shutdown "$DEVICE"
 ios_test_run 20 xcrun simctl delete "$DEVICE"
 for variant in compact tablet; do
@@ -148,28 +177,25 @@ for variant in compact tablet; do
   mkdir -p "$APP_DATA/Documents"
   cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
   cp "$TEST_DIR/cube.gcode" "$APP_DATA/Documents/ios-gcode-smoke.gcode"
-  for presentation in workspace settings; do
-    if [[ "$variant" == tablet && "$presentation" == settings ]]; then continue; fi
-    if [[ "$presentation" != workspace ]]; then
-      ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
-    fi
-    rm -f "$APP_DATA/tmp/orca-document-import-smoke.txt" "$APP_DATA/tmp/orca-workspace-layout.json"
-    workspace_flags=(--test-view-metadata --test-document-import)
-    if [[ "$presentation" == settings ]]; then workspace_flags+=(--test-show-settings); fi
-    ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios "${workspace_flags[@]}"
-    python3 - "$APP_DATA" "$variant" "$presentation" <<'PYLAYOUT'
+  ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import
+  python3 - "$APP_DATA" "$variant" <<'PYLAYOUT'
 from pathlib import Path
 import json
 import sys
 import time
 root = Path(sys.argv[1]) / 'tmp'
 deadline = time.monotonic() + 180
+previous = None
 while True:
     marker = root/'orca-document-import-smoke.txt'
     geometry = root/'orca-workspace-layout.json'
-    if marker.is_file() and geometry.is_file():
+    try:
         layout = json.loads(geometry.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        layout = None
+    if marker.is_file() and layout and layout == previous and layout['height'] > layout['width']:
         break
+    previous = layout
     if time.monotonic() > deadline:
         raise SystemExit('Responsive workspace did not finish loading/rotating')
     time.sleep(1)
@@ -177,34 +203,21 @@ if sys.argv[2] == 'compact':
     assert layout['width'] <= 400 and not layout['sidebar'], layout
 else:
     assert layout['width'] >= 1000 and layout['sidebar'], layout
-print('PASS: responsive workspace', sys.argv[2:], layout)
-time.sleep(3)
+print('PASS: responsive workspace', sys.argv[2], layout)
 PYLAYOUT
-    xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/$variant-$presentation.png"
-    cp "$APP_DATA/tmp/orca-workspace-layout.json" "$TEST_DIR/$variant-$presentation.json"
-  done
+  ios_test_run 20 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/$variant-workspace.png"
+  cp "$APP_DATA/tmp/orca-workspace-layout.json" "$TEST_DIR/$variant-workspace.json"
   # Fail if a marker was written but the app subsequently crashed.
   ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
   if [[ "$variant" == compact ]]; then
-    # Reproduce Preview/filter navigation on a real compact UIKit layout.
-    ios_test_run 360 xcodebuild test-without-building -xctestrun "$UI_RUN_FILE" \
-      -destination "id=$DEVICE" -parallel-testing-enabled NO \
+    run_workspace_tests compact-preview.xcresult compact-ui-attachments compact-ui-test.log \
       -only-testing:OrcaSlicerUITests/WorkspaceUITests/testPreviewNavigation \
-      -only-testing:OrcaSlicerUITests/WorkspaceUITests/testGCodePreview \
-      -resultBundlePath "$TEST_DIR/compact-preview.xcresult" \
-      2>&1 | tee "$TEST_DIR/compact-ui-test.log"
-    xcrun xcresulttool export attachments --path "$TEST_DIR/compact-preview.xcresult" \
-      --output-path "$TEST_DIR/compact-ui-attachments"
+      -only-testing:OrcaSlicerUITests/WorkspaceUITests/testGCodePreview
   fi
   if [[ "$variant" == tablet ]]; then
     # Rotate the simulated device through XCTest. A multitasking app cannot
     # force interface orientation through UIWindowScene.requestGeometryUpdate.
-    ios_test_run 360 xcodebuild test-without-building -xctestrun "$UI_RUN_FILE" \
-      -destination "id=$DEVICE" -parallel-testing-enabled NO \
-      -resultBundlePath "$TEST_DIR/tablet-orientation.xcresult" \
-      2>&1 | tee "$TEST_DIR/ui-test.log"
-    xcrun xcresulttool export attachments --path "$TEST_DIR/tablet-orientation.xcresult" \
-      --output-path "$TEST_DIR/ui-attachments"
+    run_workspace_tests tablet-orientation.xcresult ui-attachments ui-test.log
     # XCTest may reinstall the app and replace its data container.
     APP_DATA="$(xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
     cp "$APP_DATA/tmp/orca-workspace-landscape.json" "$TEST_DIR/tablet-landscape.json"

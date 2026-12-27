@@ -694,7 +694,7 @@ struct ProcessSettingsBrowser: View {
                             ForEach(Array(engine.objectNames.enumerated()), id: \.offset) { index, name in
                                 Text(name).tag(index)
                             }
-                        }
+                        }.accessibilityIdentifier("settings-selected-object")
                     }
                 }
                 if engine.objectNames.indices.contains(engine.selectedObjectIndex) {

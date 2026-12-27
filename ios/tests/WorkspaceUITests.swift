@@ -1,6 +1,121 @@
 import XCTest
+import UIKit
 
 final class WorkspaceUITests: XCTestCase {
+    @MainActor
+    private func workspaceNavigation(_ app: XCUIApplication) -> [XCUIElement] {
+        [app.buttons["File and project actions"], app.buttons["print-settings"],
+         app.buttons["Prepare"], app.buttons["Preview"], app.buttons["Device"]]
+    }
+
+    @MainActor
+    private func waitForStableLayout(_ app: XCUIApplication, elements: [XCUIElement],
+                                     landscape: Bool = false, timeout: TimeInterval = 15,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        var previous: [CGRect] = []
+        var stableSince = ProcessInfo.processInfo.systemUptime
+        let layout = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = app.frame.integral
+            guard app.state == .runningForeground, (bounds.width > bounds.height) == landscape,
+                  elements.allSatisfy({ $0.exists && $0.isHittable && bounds.contains($0.frame) && !$0.frame.isEmpty }) else {
+                previous = []
+                return false
+            }
+            let current = [bounds] + elements.map { $0.frame.integral }
+            if current != previous {
+                previous = current
+                stableSince = ProcessInfo.processInfo.systemUptime
+            }
+            return ProcessInfo.processInfo.systemUptime - stableSince >= 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [layout], timeout: timeout), .completed,
+                       "The visible controls must settle within the display before capture", file: file, line: line)
+    }
+
+    @MainActor
+    private func attachScreenshot(_ name: String, screenshot: XCUIScreenshot? = nil) {
+        // Capture the whole display. XCUIApplication.screenshot() can crop the
+        // rotated window even after its accessibility frames report landscape.
+        let attachment = XCTAttachment(screenshot: screenshot ?? XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    private func captureOpenPreviewControls(_ app: XCUIApplication) {
+        let close = app.buttons["Hide preview controls"]
+        let upperLayer = app.sliders["Upper preview layer"]
+        let export = app.buttons["Export G-code"]
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [close, upperLayer, export])
+        XCTAssertLessThanOrEqual(app.buttons["Device"].frame.maxY, upperLayer.frame.minY,
+                                 "The layer slider must stay below the navigation tabs")
+        XCTAssertLessThanOrEqual(upperLayer.frame.maxY, close.frame.minY,
+                                 "The upper-layer slider must stay above the open controls")
+        XCTAssertLessThanOrEqual(close.frame.maxY, export.frame.minY,
+                                 "The open panel must leave the export row clear")
+        attachScreenshot("preview-controls-open")
+    }
+
+    @MainActor
+    private func captureDevice(_ app: XCUIApplication) {
+        let cloud = app.staticTexts["Orca Cloud"].firstMatch
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [cloud])
+        attachScreenshot("device-overview")
+
+        let connect = app.buttons["Connect"]
+        let upload = app.buttons["Upload G-code"]
+        let content = app.scrollViews.firstMatch
+        for _ in 0..<6 where !connect.isHittable || !upload.isHittable { content.swipeUp() }
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [connect, upload])
+        XCTAssertTrue(connect.isEnabled)
+        XCTAssertTrue(upload.isEnabled, "Switching tabs must retain the successfully sliced G-code")
+        attachScreenshot("device-printer-controls")
+    }
+
+    @MainActor
+    private func exerciseObjectSettings(_ app: XCUIApplication) {
+        let inline = app.frame.width >= 860
+        let done = app.buttons["Done"].firstMatch
+        if !inline { app.buttons["print-settings"].tap() }
+        let title = app.staticTexts["Print settings"].firstMatch
+        let global = app.buttons["Global"].firstMatch
+        let objects = app.buttons["Objects"].firstMatch
+        let header = [title, global, objects] + (inline ? workspaceNavigation(app) : [done])
+        waitForStableLayout(app, elements: header)
+        XCTAssertLessThanOrEqual(title.frame.maxY, objects.frame.minY,
+                                 "The settings scope control must stay below the toolbar")
+        XCTAssertLessThanOrEqual(global.frame.maxX, objects.frame.minX + 1,
+                                 "Both settings scopes must have distinct tap targets")
+        if inline {
+            XCTAssertLessThanOrEqual(app.buttons["Prepare"].frame.maxY, title.frame.minY)
+            XCTAssertLessThanOrEqual(objects.frame.maxX, app.buttons["slice-plate"].frame.minX,
+                                     "The inline settings sidebar must leave the workspace actions clear")
+        } else {
+            XCTAssertFalse(done.frame.intersects(title.frame), "The compact title must leave room for Done")
+        }
+        attachScreenshot("settings-global")
+        objects.tap()
+
+        let selected = app.descendants(matching: .any)["settings-selected-object"].firstMatch
+        waitForStableLayout(app, elements: header + [selected])
+        let target = app.descendants(matching: .any)["settings-override-target"].firstMatch
+        if !target.exists {
+            // A loaded model may leave all objects selected. Pick the model
+            // before checking controls that require an individual object.
+            selected.tap()
+            let fixture = app.buttons["Orca import regression"].firstMatch
+            XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+            fixture.tap()
+        }
+        waitForStableLayout(app, elements: header + [selected, target])
+        XCTAssertLessThanOrEqual(objects.frame.maxY, selected.frame.minY)
+        XCTAssertLessThanOrEqual(selected.frame.maxY, target.frame.minY + 1)
+        attachScreenshot("settings-objects")
+        if inline { global.tap() } else { done.tap() }
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["slice-plate"]])
+    }
+
     @MainActor
     private func openSlicedPreview(_ app: XCUIApplication) {
         let cancel = app.buttons["Cancel"].firstMatch
@@ -35,6 +150,7 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["camera-home"].tap()
         app.buttons["Preview controls"].tap()
         XCTAssertTrue(app.buttons["Hide preview controls"].waitForExistence(timeout: 10))
+        captureOpenPreviewControls(app)
         XCTAssertEqual(app.sliders.matching(identifier: "Upper preview layer").count, 1,
                        "Preview controls must not duplicate the upper-layer slider")
         XCTAssertTrue(app.sliders["Toolpath move"].exists)
@@ -92,16 +208,16 @@ final class WorkspaceUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 60), .completed)
         app.buttons["Hide preview controls"].tap()
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "preview-navigation"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
+        attachScreenshot("preview-navigation")
         app.buttons["Device"].tap()
+        captureDevice(app)
         XCTAssertTrue(app.buttons["Prepare"].isHittable)
         app.buttons["Prepare"].tap()
         XCTAssertTrue(app.buttons["slice-plate"].isHittable)
         XCTAssertTrue(app.buttons["camera-home"].isHittable, "Home must remain visible in Prepare without scrolling tools")
         app.buttons["camera-home"].tap()
+        exerciseObjectSettings(app)
         app.buttons["Preview"].tap()
         XCTAssertTrue(app.sliders["Upper preview layer"].exists)
     }
@@ -126,11 +242,8 @@ final class WorkspaceUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 60), .completed)
         app.buttons["Hide preview controls"].tap()
-        XCTAssertTrue(app.buttons["Device"].isHittable)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "standalone-gcode-preview"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
+        attachScreenshot("standalone-gcode-preview")
         app.buttons["Prepare"].tap()
         XCTAssertFalse(app.buttons["slice-plate"].isEnabled, "The viewed G-code must not become an editable mesh")
     }
@@ -153,10 +266,8 @@ final class WorkspaceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Prepare"].isHittable, "Preview filters must not cover the main tabs")
         XCTAssertTrue(app.buttons["Device"].isHittable)
         app.buttons["Hide preview controls"].tap()
-        let toolpaths = XCTAttachment(screenshot: app.screenshot())
-        toolpaths.name = "toolpath-preview"
-        toolpaths.lifetime = .keepAlways
-        add(toolpaths)
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [app.buttons["Export G-code"]])
+        attachScreenshot("toolpath-preview")
         app.buttons["Prepare"].tap()
         app.buttons["model-library-shortcut"].tap()
         XCTAssertTrue(app.buttons["add-primitive"].waitForExistence(timeout: 10))
@@ -173,28 +284,31 @@ final class WorkspaceUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [edited], timeout: 180), .completed,
                        "Native mesh editing must finish and dismiss its inspector")
         XCUIDevice.shared.orientation = .landscapeRight
-        let anchors = [app.buttons["File and project actions"], app.staticTexts["OrcaSlicer"].firstMatch,
-                       app.buttons["Prepare"], app.buttons["Preview"], app.buttons["Device"],
-                       app.buttons["camera-home"], slice]
-        var stableSince: Date?
-        var lastBounds = CGRect.null
-        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let bounds = app.frame
-            guard app.state == .runningForeground, bounds.width > bounds.height,
-                  anchors.allSatisfy({ $0.exists && $0.isHittable && bounds.contains($0.frame) }) else {
-                stableSince = nil
-                return false
-            }
-            // UIKit reports landscape bounds before SwiftUI's rotation finishes.
-            // Require both header edges, tabs and footer to settle before capture.
-            if lastBounds != bounds || stableSince == nil { stableSince = Date(); lastBounds = bounds }
-            return Date().timeIntervalSince(stableSince!) >= 1
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let navigation = workspaceNavigation(app)
+        let anchors = navigation + [app.staticTexts["OrcaSlicer"].firstMatch, app.buttons["camera-home"], slice]
+        waitForStableLayout(app, elements: anchors, landscape: true, timeout: 60)
+        // Verify taps on both sides after rotating, beyond accessibility frame visibility.
+        app.buttons["Device"].tap()
+        waitForStableLayout(app, elements: navigation + [app.staticTexts["Orca Cloud"].firstMatch], landscape: true)
+        app.buttons["Prepare"].tap()
+        waitForStableLayout(app, elements: anchors, landscape: true)
+        let bounds = app.frame
+        var landscapeScreenshot: XCUIScreenshot?
+        let display = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let screen = XCUIScreen.main.screenshot()
+            let size = screen.image.size
+            guard size.width > size.height,
+                  abs(size.width / size.height - bounds.width / bounds.height) < 0.05 else { return false }
+            landscapeScreenshot = screen
+            return true
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 60), .completed)
-        XCTAssertTrue(slice.isHittable, "Primary actions must remain reachable after rotation")
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "tablet-landscape"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        guard XCTWaiter.wait(for: [display], timeout: 15) == .completed,
+              let landscapeScreenshot else {
+            attachScreenshot("tablet-rotation-diagnostic")
+            XCTFail("The screenshot must match the settled landscape display")
+            return
+        }
+        attachScreenshot("tablet-landscape", screenshot: landscapeScreenshot)
     }
 }
