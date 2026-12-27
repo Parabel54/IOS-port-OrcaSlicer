@@ -127,6 +127,37 @@ class ProjectGenerationTests(unittest.TestCase):
         version.write_text('set(SoftFever_VERSION "invalid")')
         self.assertNotEqual(self.generate('iphoneos').returncode, 0)
 
+    def test_ios_help_bundles_desktop_tips_and_records_build_workflow_provenance(self):
+        self.engine('iphoneos')
+        project = self.root / 'ios/OrcaSlicer.xcodeproj/project.pbxproj'
+        repository = 'owner/port'
+        branch = 'ios/modernization'
+        revision = 'ab' * 20
+        provenance = {
+            'GITHUB_REPOSITORY': repository,
+            'GITHUB_REF_NAME': branch,
+            'GITHUB_SHA': revision,
+            'GITHUB_REF_TYPE': 'branch',
+            'GITHUB_EVENT_NAME': 'workflow_dispatch',
+            'GITHUB_WORKFLOW_REF': f'{repository}/.github/workflows/ios-engine.yml@refs/heads/{branch}',
+        }
+        with mock.patch.dict('os.environ', provenance):
+            result = self.generate('iphoneos')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pbx = project.read_text()
+            self.assertIn('DesktopHelp.swift in Sources', pbx)
+            self.assertIn('hints.ini in Resources', pbx)
+            self.assertIn('path = "../../resources/data/hints.ini"', pbx)
+            for key, value in [('REPOSITORY', repository), ('BRANCH', branch), ('SOURCE_REVISION', revision)]:
+                self.assertEqual(pbx.count(f'ORCA_BUILD_{key} = "{value}";'), 2)
+
+            with mock.patch.dict('os.environ', {'GITHUB_EVENT_NAME': 'pull_request'}):
+                result = self.generate('iphoneos')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                pbx = project.read_text()
+                for key in ('REPOSITORY', 'BRANCH', 'SOURCE_REVISION'):
+                    self.assertEqual(pbx.count(f'ORCA_BUILD_{key} = "";'), 2)
+
     def test_rejects_missing_empty_and_wrong_sdk_archives(self):
         self.assertNotEqual(self.generate('iphoneos').returncode, 0)
         self.engine('iphonesimulator')

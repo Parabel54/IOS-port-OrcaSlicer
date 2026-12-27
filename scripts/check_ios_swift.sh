@@ -24,6 +24,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/ElegooLinkClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/NetworkDiagnostics.swift" \
+  "$ROOT/ios/OrcaSlicerApp/DesktopHelp.swift" \
   "$ROOT/ios/OrcaSlicerApp/ConnectionsPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecoveryView.swift" \
@@ -63,6 +64,11 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NetworkDiagnostics.swift" \
   "$ROOT/ios/tests/network_diagnostics_smoke.swift" -o "$TEST_DIR/network-diagnostics"
 "$TEST_DIR/network-diagnostics" "$ROOT/ios/tests/network_diagnostics_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/DesktopHelp.swift" \
+  "$ROOT/ios/tests/desktop_help_smoke.swift" -o "$TEST_DIR/desktop-help"
+"$TEST_DIR/desktop-help" "$ROOT/ios/tests/desktop_help_server.py" "$ROOT/resources/data/hints.ini"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \

@@ -46,7 +46,7 @@ def uid(key):
 IDs = {k: uid(k) for k in [
     "project", "target", "sources", "resources", "frameworks", "product",
     "swift_app", "swift_engine", "swift_preview_data", "swift_toolpath_obj", "swift_measure", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
-    "swift_creality_print", "swift_elegoo_link", "swift_network_diagnostics", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
+    "swift_creality_print", "swift_elegoo_link", "swift_network_diagnostics", "swift_desktop_help", "desktop_tips", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
     "config_list_proj", "config_list_tgt",
     "debug_proj", "release_proj", "debug_tgt", "release_tgt",
     "group_main", "group_app", "group_products",
@@ -149,7 +149,18 @@ for profile in sorted(PROFILES_DIR.rglob("*")):
         profile_digest.update(profile.read_bytes())
         profile_digest.update(b"\0")
 PROFILE_REVISION = profile_digest.hexdigest()
-BUILD_REVISION = os.environ.get("GITHUB_SHA", "development")[:12]
+source_revision = os.environ.get("GITHUB_SHA", "")
+BUILD_REVISION = source_revision[:12] if re.fullmatch(r"[0-9a-fA-F]{40}", source_revision) else "development"
+CI_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "")
+CI_BRANCH = os.environ.get("GITHUB_REF_NAME", "")
+expected_workflow = f"{CI_REPOSITORY}/.github/workflows/ios-engine.yml@refs/heads/{CI_BRANCH}"
+if not (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and os.environ.get("GITHUB_WORKFLOW_REF") == expected_workflow
+        and os.environ.get("GITHUB_REF_TYPE") == "branch"
+        and re.fullmatch(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}", CI_REPOSITORY)
+        and re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", CI_BRANCH)
+        and BUILD_REVISION != "development"):
+    source_revision = CI_REPOSITORY = CI_BRANCH = ""
 
 # Team for Automatic signing (override with ORCA_IOS_DEVELOPMENT_TEAM).
 # Empty → Xcode shows "Signing requires a development team" until set in UI.
@@ -188,6 +199,9 @@ def tgt_settings(name: str) -> str:
         f"\t\t\t\tMARKETING_VERSION = {version[1]};",
         f"\t\t\t\tORCA_PROFILE_REVISION = {PROFILE_REVISION};",
         f"\t\t\t\tORCA_BUILD_REVISION = {BUILD_REVISION};",
+        f'\t\t\t\tORCA_BUILD_SOURCE_REVISION = "{source_revision}";',
+        f'\t\t\t\tORCA_BUILD_REPOSITORY = "{CI_REPOSITORY}";',
+        f'\t\t\t\tORCA_BUILD_BRANCH = "{CI_BRANCH}";',
         # Link only the architecture in the selected simulator bundle.
         f'\t\t\t\t"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "{("x86_64 i386" if args.simulator_arch == "arm64" else "arm64 i386")}";',
         "\t\t\t\tONLY_ACTIVE_ARCH = YES;",
@@ -263,6 +277,7 @@ pbx = f'''// !$*UTF8*$!
 		{IDs["swift_creality_print"]} /* CrealityPrintClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */; }};
 		{IDs["swift_elegoo_link"]} /* ElegooLinkClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000003D /* ElegooLinkClient.swift */; }};
 		{IDs["swift_network_diagnostics"]} /* NetworkDiagnostics.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */; }};
+		{IDs["swift_desktop_help"]} /* DesktopHelp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */; }};
 		{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; }};
 		{IDs["swift_orcacloudaccount"]} /* OrcaCloudAccount.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; }};
 		{IDs["swift_nativecloudsignin"]} /* NativeCloudSignIn.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; }};
@@ -274,6 +289,7 @@ pbx = f'''// !$*UTF8*$!
 		{IDs["swift_connections_panel"]} /* ConnectionsPanel.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000000F /* ConnectionsPanel.swift */; }};
 		{IDs["swift_connections"]} /* PrinterConnections.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000000E /* PrinterConnections.swift */; }};
 		{IDs["logo"]} /* OrcaSlicerLogo.png in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000006 /* OrcaSlicerLogo.png */; }};
+		{IDs["desktop_tips"]} /* hints.ini in Resources */ = {{isa = PBXBuildFile; fileRef = 54F516206CC85FD589AFC3D8 /* hints.ini */; }};
 		{IDs["assets"]} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000007 /* Assets.xcassets */; }};
 		{IDs["process_profile"]} /* process_0.20mm_Standard.json in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000009 /* process_0.20mm_Standard.json */; }};
 		{IDs["process_profile_fine"]} /* process_0.16mm_Fine.json in Resources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000000A /* process_0.16mm_Fine.json */; }};
@@ -290,6 +306,7 @@ pbx = f'''// !$*UTF8*$!
 		A10000000000000000000003 /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }};
 		A10000000000000000000004 /* Bridging-Header.h */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; }};
 		A10000000000000000000006 /* OrcaSlicerLogo.png */ = {{isa = PBXFileReference; lastKnownFileType = image.png; path = OrcaSlicerLogo.png; sourceTree = "<group>"; }};
+		54F516206CC85FD589AFC3D8 /* hints.ini */ = {{isa = PBXFileReference; lastKnownFileType = text; name = hints.ini; path = "../../resources/data/hints.ini"; sourceTree = "<group>"; }};
 		A10000000000000000000007 /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};
 		A10000000000000000000008 /* PlateSceneView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlateSceneView.swift; sourceTree = "<group>"; }};
 		A1000000000000000000000C /* ProcessOptions.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessOptions.swift; sourceTree = "<group>"; }};
@@ -300,6 +317,7 @@ pbx = f'''// !$*UTF8*$!
 		6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrealityPrintClient.swift; sourceTree = "<group>"; }};
 		A1000000000000000000003D /* ElegooLinkClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElegooLinkClient.swift; sourceTree = "<group>"; }};
 		2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnostics.swift; sourceTree = "<group>"; }};
+		AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopHelp.swift; sourceTree = "<group>"; }};
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; }};
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; }};
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; }};
@@ -343,6 +361,7 @@ pbx = f'''// !$*UTF8*$!
 				6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */,
 				A1000000000000000000003D /* ElegooLinkClient.swift */,
 				2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */,
+				AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -356,6 +375,7 @@ pbx = f'''// !$*UTF8*$!
 				A10000000000000000000003 /* Info.plist */,
 				A10000000000000000000004 /* Bridging-Header.h */,
 				A10000000000000000000006 /* OrcaSlicerLogo.png */,
+				54F516206CC85FD589AFC3D8 /* hints.ini */,
 				A10000000000000000000007 /* Assets.xcassets */,
 				A10000000000000000000009 /* process_0.20mm_Standard.json */,
 				A1000000000000000000000A /* process_0.16mm_Fine.json */,
@@ -427,6 +447,7 @@ pbx = f'''// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				{IDs["logo"]} /* OrcaSlicerLogo.png in Resources */,
+				{IDs["desktop_tips"]} /* hints.ini in Resources */,
 				{IDs["assets"]} /* Assets.xcassets in Resources */,
 				{IDs["process_profile"]} /* process_0.20mm_Standard.json in Resources */,
 				{IDs["process_profile_fine"]} /* process_0.16mm_Fine.json in Resources */,
@@ -466,6 +487,7 @@ pbx = f'''// !$*UTF8*$!
 				{IDs["swift_creality_print"]} /* CrealityPrintClient.swift in Sources */,
 				{IDs["swift_elegoo_link"]} /* ElegooLinkClient.swift in Sources */,
 				{IDs["swift_network_diagnostics"]} /* NetworkDiagnostics.swift in Sources */,
+				{IDs["swift_desktop_help"]} /* DesktopHelp.swift in Sources */,
 				{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */,
 				{IDs["swift_orcacloudaccount"]} /* OrcaCloudAccount.swift in Sources */,
 				{IDs["swift_nativecloudsignin"]} /* NativeCloudSignIn.swift in Sources */,

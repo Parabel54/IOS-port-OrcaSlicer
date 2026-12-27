@@ -115,13 +115,13 @@ On macOS, About and Preferences live in the application menu. Other platforms pl
 | --- | --- | --- |
 | `Help → Keyboard Shortcuts` | All | Partial. Header **Keyboard shortcuts** lists touch controls and locations. No desktop keybinding registry, shortcut editor or conflict handling. |
 | `Help → Setup Wizard` | All | Partial. Header **Setup wizard** stores language, region and preferred vendors. No desktop vendor and printer-variant installation flow. |
-| `Help → Show Configuration Folder` | All | Partial. **Preferences → Paths** lists the sandbox data path. Files can browse exposed documents. The app does not open the configuration directory from a command. |
+| `Help → Show Configuration Folder` | All | Partial. Opens the system folder picker at the app’s configuration directory and shows its location in Files. iOS controls the picker’s starting location. |
 | `Help → Migrate Filament Presets` | All | Missing. No tool restores legacy filament compatibility after printer profile updates. |
 | `Help → Troubleshoot Center` | All | Partial. Header **Help → Troubleshoot Center** shows app and iOS versions, the troubleshooting guide, and a redacted network report export. The desktop package of project files and logs remains separate. |
 | `Help → Open Network Test` | All | Partial. Header **Help → Open Network Test** runs only selected checks of saved primary and remote routes, Orca Cloud authentication and API, and GitHub. Unauthenticated HTTP and relevant TCP probes report reachability and timing, with Local Network permission guidance where the OS identifies a denial. Reports include diagnostics without printer names, addresses, accounts or logs. |
 | `Help → Benchmark 3D Scene` | All | Missing. No user command benchmarks the Prepare and Preview render paths. |
-| `Help → Show Tip of the Day` | All | Missing. No tip carousel or command. |
-| `Help → Check for Updates` | All | Missing. No in-app check for new builds or profiles from this menu. |
+| `Help → Show Tip of the Day` | All | Available. Reads the bundled desktop tip catalog offline, rotates the initial tip daily and lets users browse all tips. Desktop controls have iOS notes where applicable. Wiki links open on request. |
+| `Help → Check for Updates` | All | Partial. On request, compares public iOS CI source revisions on the installed build’s recorded branch and links to the GitHub workflow. Local builds have no recorded channel. The menu does not install unsigned artifacts or check desktop updates or profiles. |
 | `Help → About OrcaSlicer` | Windows, Linux | Available. Header **Help → About OrcaSlicer** shows engine version, build revision and license. |
 | `OrcaSlicer → About OrcaSlicer` | macOS | Available. Header **Help → About OrcaSlicer** opens the same sheet. |
 | `OrcaSlicer → Preferences` | macOS | Partial. Header **Preferences** covers selected view, setup and slicing controls. Desktop-wide preferences, associations, shortcuts and per-format settings are absent. |

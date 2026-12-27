@@ -171,6 +171,7 @@ struct OrcaRootView: View {
     @State private var showPreferences = false
     @State private var showAbout = false
     @State private var networkHelp: NetworkHelpMode?
+    @State private var desktopHelp: DesktopHelpMode?
     @State private var showShortcuts = false
     @State private var showLayerHeights = false
     @State private var showObjectSettings = false
@@ -450,6 +451,10 @@ struct OrcaRootView: View {
         }
         .sheet(item: $networkHelp) { mode in
             NetworkHelpPanel(mode: mode, printers: connections.printers)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $desktopHelp) { mode in
+            DesktopHelpPanel(mode: mode, dataDirectory: engine.dataDirectoryURL)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAbout) {
@@ -749,6 +754,9 @@ struct OrcaRootView: View {
         add("shortcuts", String(localized: "Keyboard shortcuts"), String(localized: "Help")) { showShortcuts = true }
         add("diagnostics", String(localized: "Open Network Test"), String(localized: "Help"), "printer VPN route") { networkHelp = .networkTest }
         add("troubleshoot", String(localized: "Troubleshoot Center"), String(localized: "Help"), "support report") { networkHelp = .troubleshoot }
+        add("tips", String(localized: "Show Tip of the Day"), String(localized: "Help")) { desktopHelp = .tips }
+        add("updates", String(localized: "Check for Updates"), String(localized: "Help"), "build version") { desktopHelp = .updates }
+        add("configuration", String(localized: "Show Configuration Folder"), String(localized: "Help"), "Files paths data") { desktopHelp = .configuration }
         add("about", String(localized: "About OrcaSlicer"), String(localized: "Help")) { showAbout = true }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
         add("plugin.dock", String(localized: "Dock Panel Demo"), String(localized: "Plugins")) { showDockPanel = true }
@@ -822,6 +830,9 @@ struct OrcaRootView: View {
                 Menu("Help") {
                     Button("Troubleshoot Center…") { networkHelp = .troubleshoot }
                     Button("Open Network Test…") { networkHelp = .networkTest }
+                    Button("Show Configuration Folder…") { desktopHelp = .configuration }
+                    Button("Show Tip of the Day…") { desktopHelp = .tips }
+                    Button("Check for Updates…") { desktopHelp = .updates }
                     Button("About OrcaSlicer…") { showAbout = true }
                 }
             } label: {
@@ -6016,7 +6027,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil
+        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {

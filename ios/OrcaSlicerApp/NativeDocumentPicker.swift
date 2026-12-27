@@ -64,10 +64,17 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
     let multipleModels: Bool
     let onPick: ([URL]) -> Void
     let onDismiss: () -> Void
+    var openingDirectory: URL?
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onDismiss: onDismiss) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        if let openingDirectory {
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            picker.directoryURL = openingDirectory
+            picker.delegate = context.coordinator
+            return picker
+        }
         // Some providers assign dynamic UTIs to STL/3MF. Allow files here and
         // validate extensions after selection instead of greying out valid models.
         let picker = ImportDocumentPickerController(forOpeningContentTypes: [.item], asCopy: true)

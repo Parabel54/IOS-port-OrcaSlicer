@@ -464,5 +464,11 @@
 	</array>
 	<key>OrcaBuildRevision</key>
 	<string>$(ORCA_BUILD_REVISION)</string>
+	<key>OrcaBuildSourceRevision</key>
+	<string>$(ORCA_BUILD_SOURCE_REVISION)</string>
+	<key>OrcaBuildRepository</key>
+	<string>$(ORCA_BUILD_REPOSITORY)</string>
+	<key>OrcaBuildBranch</key>
+	<string>$(ORCA_BUILD_BRANCH)</string>
 </dict>
 </plist>

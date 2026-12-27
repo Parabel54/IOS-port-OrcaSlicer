@@ -20,6 +20,7 @@
 		B664649E7CB254458B2D9FCE /* CrealityPrintClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */; };
 		F9A9C57E9E6459AAA3ABFC33 /* ElegooLinkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003D /* ElegooLinkClient.swift */; };
 		7127A6D122295262954B4B13 /* NetworkDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */; };
+		95FE4B8D725A523A889CAD77 /* DesktopHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */; };
 		0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; };
 		956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; };
 		4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; };
@@ -31,6 +32,7 @@
 		813CEBEA572C51708ACA02B1 /* ConnectionsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000F /* ConnectionsPanel.swift */; };
 		02C874951D9255BEA0228555 /* PrinterConnections.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000E /* PrinterConnections.swift */; };
 		E139BDA632985B149A95D282 /* OrcaSlicerLogo.png in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000006 /* OrcaSlicerLogo.png */; };
+		CC18569805A255D3AAE87DD4 /* hints.ini in Resources */ = {isa = PBXBuildFile; fileRef = 54F516206CC85FD589AFC3D8 /* hints.ini */; };
 		E5AEA0B284CF5918B322CF85 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000007 /* Assets.xcassets */; };
 		CACB9331918C5EEAA435AB27 /* process_0.20mm_Standard.json in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000009 /* process_0.20mm_Standard.json */; };
 		DE2F8C5BC7C15D718C1414E1 /* process_0.16mm_Fine.json in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000A /* process_0.16mm_Fine.json */; };
@@ -54,6 +56,7 @@
 		A10000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000004 /* Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; };
 		A10000000000000000000006 /* OrcaSlicerLogo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = OrcaSlicerLogo.png; sourceTree = "<group>"; };
+		54F516206CC85FD589AFC3D8 /* hints.ini */ = {isa = PBXFileReference; lastKnownFileType = text; name = hints.ini; path = "../../resources/data/hints.ini"; sourceTree = "<group>"; };
 		A10000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000008 /* PlateSceneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlateSceneView.swift; sourceTree = "<group>"; };
 		A1000000000000000000000C /* ProcessOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessOptions.swift; sourceTree = "<group>"; };
@@ -64,6 +67,7 @@
 		6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrealityPrintClient.swift; sourceTree = "<group>"; };
 		A1000000000000000000003D /* ElegooLinkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElegooLinkClient.swift; sourceTree = "<group>"; };
 		2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnostics.swift; sourceTree = "<group>"; };
+		AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopHelp.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; };
@@ -122,6 +126,7 @@
 				6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */,
 				A1000000000000000000003D /* ElegooLinkClient.swift */,
 				2967EA1A476D5677B8AEF2C9 /* NetworkDiagnostics.swift */,
+				AF49CFFF04825D33B03296A6 /* DesktopHelp.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -135,6 +140,7 @@
 				A10000000000000000000003 /* Info.plist */,
 				A10000000000000000000004 /* Bridging-Header.h */,
 				A10000000000000000000006 /* OrcaSlicerLogo.png */,
+				54F516206CC85FD589AFC3D8 /* hints.ini */,
 				A10000000000000000000007 /* Assets.xcassets */,
 				A10000000000000000000009 /* process_0.20mm_Standard.json */,
 				A1000000000000000000000A /* process_0.16mm_Fine.json */,
@@ -221,6 +227,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 			buildActionMask = 2147483647;
 			files = (
 				E139BDA632985B149A95D282 /* OrcaSlicerLogo.png in Resources */,
+				CC18569805A255D3AAE87DD4 /* hints.ini in Resources */,
 				E5AEA0B284CF5918B322CF85 /* Assets.xcassets in Resources */,
 				49552B07D4E95ABC906D836D /* licenses in Resources */,
 				71E21C3F8A825AF18DC01EE8 /* fonts in Resources */,
@@ -268,6 +275,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				B664649E7CB254458B2D9FCE /* CrealityPrintClient.swift in Sources */,
 				F9A9C57E9E6459AAA3ABFC33 /* ElegooLinkClient.swift in Sources */,
 				7127A6D122295262954B4B13 /* NetworkDiagnostics.swift in Sources */,
+				95FE4B8D725A523A889CAD77 /* DesktopHelp.swift in Sources */,
 				0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */,
 				956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */,
 				4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */,
@@ -341,6 +349,9 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				MARKETING_VERSION = 2.5.4;
 				ORCA_PROFILE_REVISION = f6f3cf240c11f44b1fd8b2b88c794c7b11862d4bfd43df95e1df071a335cf38d;
 				ORCA_BUILD_REVISION = development;
+				ORCA_BUILD_SOURCE_REVISION = "";
+				ORCA_BUILD_REPOSITORY = "";
+				ORCA_BUILD_BRANCH = "";
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "x86_64 i386";
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
@@ -388,6 +399,9 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				MARKETING_VERSION = 2.5.4;
 				ORCA_PROFILE_REVISION = f6f3cf240c11f44b1fd8b2b88c794c7b11862d4bfd43df95e1df071a335cf38d;
 				ORCA_BUILD_REVISION = development;
+				ORCA_BUILD_SOURCE_REVISION = "";
+				ORCA_BUILD_REPOSITORY = "";
+				ORCA_BUILD_BRANCH = "";
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "x86_64 i386";
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
