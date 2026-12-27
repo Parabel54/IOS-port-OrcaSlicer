@@ -264,7 +264,22 @@ final class WorkspaceUITests: XCTestCase {
         app.buttons["camera-home"].tap()
         exerciseObjectSettings(app)
         exerciseDockPlugin(app)
-        app.buttons["Preview"].tap()
+        let dial = app.buttons["speed-dial"]
+        waitForStableLayout(app, elements: [dial])
+        dial.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("preview controls")
+        let controlsAction = app.buttons["action-controls"]
+        let pin = app.buttons["favorite-controls"]
+        waitForStableLayout(app, elements: [controlsAction, pin])
+        if pin.label.hasPrefix("Pin ") { pin.tap() }
+        XCTAssertTrue(app.staticTexts["Favorites"].firstMatch.waitForExistence(timeout: 6) ||
+                      app.staticTexts["FAVORITES"].firstMatch.exists || pin.label.hasPrefix("Unpin "))
+        attachScreenshot("speed-dial")
+        controlsAction.tap()
+        XCTAssertTrue(app.buttons["Hide preview controls"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.sliders["Upper preview layer"].exists)
     }
 

@@ -220,6 +220,12 @@ class DesktopMenusTests(unittest.TestCase):
         self.assertNotIn('zip', extensions, 'Generic Open must preserve preset ZIP routing')
         if read is read_tree:
             self.assertIn('engine.recentModelPaths', app)
+            self.assertIn('resetWorkspaceLayout()', code_body(app, 'private var cameraViewMenuItems:'))
+            self.assertIn('showSpeedDial = true', code_body(app, 'private func headerBar('))
+            dial = code_body(app, 'private var workspaceActions:')
+            for action in ['chooseGizmo(mode)', 'selectWorkspace(tab)', 'selectCameraView(angle)',
+                           'editModelClipboard(.paste)', 'showDockPanel = true', 'requestDocumentPicker(.modelArchive)']:
+                self.assertIn(action, dial)
             self.assertIn('requestDocumentPicker(.modelArchive)', app)
             self.assertIn('ModelZIPArchive.read(', app)
             self.assertIn('engine.forgetRecent(', app)

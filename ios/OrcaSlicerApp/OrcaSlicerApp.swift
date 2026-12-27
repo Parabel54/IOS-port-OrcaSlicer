@@ -83,6 +83,9 @@ struct OrcaRootView: View {
     @State private var showProcess = false
     @State private var showPlateInspector = false
     @State private var showArrangeOptions = false
+    @State private var showDialArrange = false
+    @State private var showSpeedDial = false
+    @State private var pendingAction: String?
     @State private var confirmPlateDeletion = false
     @State private var showMeasurements = false
     @State private var showMeshTools = false
@@ -404,6 +407,11 @@ struct OrcaRootView: View {
                 .presentationDetents([.medium, .large])
         }
         #endif
+        .sheet(isPresented: $showSpeedDial, onDismiss: runSpeedDialAction) {
+            WorkspaceSpeedDial(actions: workspaceActions) { pendingAction = $0 }
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showDialArrange) { arrangeControls }
         .sheet(isPresented: $showModelLibrary) { modelLibrary }
         .sheet(isPresented: $showMeshTools, onDismiss: {
             presentPendingDocumentPicker(); importPendingDocuments(); importCloudPresetsIfReady()
@@ -447,7 +455,8 @@ struct OrcaRootView: View {
             NavigationStack {
                 List {
                     Section("Prepare") {
-                        labeled("Open", "Toolbar Open")
+                        labeled("Speed Dial", "⌘K · tap the search icon")
+                        labeled("Open", "Folder → Open model")
                         labeled("Slice", "Slice plate button")
                         labeled("Undo / Redo", "Header ↩ / ↪")
                         labeled("Gizmos", "Select · Move · Rotate · Scale · Measure")
@@ -581,11 +590,166 @@ struct OrcaRootView: View {
         } message: { Text(operationError ?? documents.errorMessage) }
     }
 
+    private func selectWorkspace(_ tab: MainTab) {
+        mainTab = tab
+        if engine.previewFromFile { fitCameraRequest = .init() }
+        if tab != .preview { showPreviewControls = false }
+        moveMode = tab == .prepare && plateTouchMode == .move
+        if tab == .preview && engine.gcodeURL == nil {
+            status = "Slice to preview toolpaths."
+        }
+    }
+
+    private func chooseGizmo(_ mode: GizmoMode) {
+        gizmoMode = mode
+        showPlateInspector = false
+        moveMode = (mode == .move)
+        if mode == .move { plateTouchMode = .move }
+        else if mode == .rotate { plateTouchMode = .rotate }
+        else if mode == .scale { plateTouchMode = .scale }
+        else if mode == .layOnFace { plateTouchMode = .layOnFace }
+        else if mode == .select { plateTouchMode = .select }
+        if mode == .measure { plateTouchMode = .orbit }
+        else {
+            if mode == .paintBrimEars || paintKind(for: mode) != nil { plateTouchMode = .orbit }
+            measurement.clear()
+        }
+        if mode == .paintBrimEars {
+            brimEarErase = false
+            engine.refreshBrimEarOverlay()
+            status = "Brim ears: tap plate to place · r=\(String(format: "%.1f", brimEarRadius)) mm"
+        } else if let kind = paintKind(for: mode) {
+            paintStrokeNeedsUndo = true
+            engine.refreshPaintOverlay(kind: kind)
+            engine.refreshPaintStats(kind: kind)
+            status = "Paint: \(mode.rawValue) · brush \(String(format: "%.1f", paintBrushRadius)) mm"
+        } else {
+            engine.clearPaintOverlay()
+            status = "Gizmo: \(mode.rawValue)"
+        }
+    }
+
+    private func promptProjectName() {
+        let title = engine.modelName.map { ($0 as NSString).deletingPathExtension } ?? ""
+        projectName = title.isEmpty || title.contains("/") || title.contains(":") ? "OrcaSlicer" : title
+        showProjectName = true
+    }
+
+    private var arrangeControls: some View {
+        ArrangeOptionsPanel(engine: engine) { spacing, rotate, align in
+            let arranged = await engine.arrange(spacing: spacing, allowRotation: rotate, alignToY: align)
+            status = engine.lastMessage
+            if arranged {
+                if gizmoMode == .paintBrimEars { engine.refreshBrimEarOverlay() }
+                else { engine.refreshPaintOverlay(kind: paintKind(for: gizmoMode)) }
+            }
+            return arranged
+        }
+    }
+
+    private func resetWorkspaceLayout() {
+        sidebarVisible = true
+        settingsDetent = .large
+        showPreviewControls = false
+        show3DNavigator = true
+        showZoomButton = true
+        selectCameraView(.home)
+    }
+
+    @MainActor
+    private func runSpeedDialAction() {
+        guard let id = pendingAction else { return }
+        pendingAction = nil
+        guard !engine.sessionBusy, !engine.presetsLoading, !engine.sliceRunning, !isSlicing,
+              let action = workspaceActions.first(where: { $0.id == id && $0.enabled }) else {
+            operationError = String(localized: "This action is no longer available.")
+            return
+        }
+        action.run()
+    }
+
+    private var workspaceActions: [WorkspaceAction] {
+        var actions = [WorkspaceAction]()
+        func add(_ id: String, _ title: String, _ section: String, _ keywords: String = "",
+                 enabled: Bool = true, run: @escaping @MainActor () -> Void) {
+            actions.append(.init(id: id, title: title, section: section, keywords: keywords, enabled: enabled, run: run))
+        }
+        let model = engine.hasModel
+        let selected = model && engine.objectNames.indices.contains(engine.selectedObjectIndex)
+        let file = String(localized: "File")
+        let edit = String(localized: "Edit")
+        let view = String(localized: "View")
+        let prepare = String(localized: "Prepare")
+        let settings = String(localized: "Settings")
+        for tab in MainTab.allCases {
+            add("tab." + tab.rawValue, tab.rawValue, String(localized: "Workspace")) { selectWorkspace(tab) }
+        }
+        add("new", String(localized: "New project"), file, "clear workspace") { confirmNewProject = true }
+        add("open", String(localized: "Open model"), file, "import project stl 3mf gcode") { requestDocumentPicker(.model(append: false)) }
+        add("recent", String(localized: "Recent files"), file, enabled: !engine.recentModelPaths.isEmpty) { showRecent = true }
+        add("append", String(localized: "Add model"), file, "import stl 3mf") { requestDocumentPicker(.model(append: true)) }
+        add("zip", String(localized: "Import ZIP Archive"), file, "model") { requestDocumentPicker(.modelArchive) }
+        add("library", String(localized: "Model library"), file, "add primitive handy cube cylinder") { showModelLibrary = true }
+        add("save", String(localized: "Save project"), file, "3mf", enabled: model) { promptProjectName() }
+        add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
+        add("undo", String(localized: "Undo"), edit, enabled: engine.canUndo) { engine.undo(); status = engine.lastMessage }
+        add("redo", String(localized: "Redo"), edit, enabled: engine.canRedo) { engine.redo(); status = engine.lastMessage }
+        add("cut", String(localized: "Cut"), edit, "clipboard", enabled: model) { selectWorkspace(.prepare); editModelClipboard(.cut) }
+        add("copy", String(localized: "Copy"), edit, "clipboard", enabled: model) { editModelClipboard(.copy) }
+        add("paste", String(localized: "Paste"), edit, "clipboard", enabled: engine.canPasteModel) { selectWorkspace(.prepare); editModelClipboard(.paste) }
+        for mode in GizmoMode.allCases {
+            add("tool." + mode.rawValue, mode.rawValue, prepare, mode == .paintMMU ? "color filament material" : "model", enabled: model) {
+                selectWorkspace(.prepare)
+                chooseGizmo(mode)
+            }
+        }
+        add("objects", String(localized: "Objects and tools"), prepare, "plate inspector") { selectWorkspace(.prepare); showPlateInspector = true }
+        add("arrange", String(localized: "Arrange options"), prepare, "spacing", enabled: model) { selectWorkspace(.prepare); showDialArrange = true }
+        add("mesh", String(localized: "Mesh tools"), prepare, "split cut repair", enabled: model) { showMeshTools = true }
+        add("plate", String(localized: "Add plate"), prepare) { selectWorkspace(.prepare); performPlateChange { await engine.addPlate() } }
+        add("duplicatePlate", String(localized: "Duplicate plate"), prepare) { selectWorkspace(.prepare); performPlateChange { await engine.duplicateCurrentPlate() } }
+        add("slice", String(localized: "Slice plate"), prepare, "gcode", enabled: model) { sliceNow() }
+        add("sliceAll", String(localized: "Slice all plates"), prepare, enabled: engine.hasModelsToExport) { sliceAll() }
+        add("controls", String(localized: "Preview controls"), view, "filters layer toolhead", enabled: engine.gcodeURL != nil) {
+            selectWorkspace(.preview)
+            showPreviewControls = true
+        }
+        for angle in CameraPreset.allCases {
+            add("camera." + angle.rawValue, String(localized: "\(angle.rawValue) view"), view, "camera") {
+                if mainTab == .device { selectWorkspace(.prepare) }
+                selectCameraView(angle)
+            }
+        }
+        add("layout", String(localized: "Reset window layout"), view, "sidebar navigator home") { resetWorkspaceLayout() }
+        add("settings", String(localized: "Print settings"), settings, "process printer filament global") { showProcess = true }
+        add("object", String(localized: "Object settings"), settings, "overrides", enabled: selected) { showObjectSettings = true }
+        add("layers", String(localized: "Variable layer height"), settings, "adaptive", enabled: selected) { showLayerHeights = true }
+        add("calibration", String(localized: "Calibration"), settings, "temperature flow") { showCalibration = true }
+        add("wizard", String(localized: "Setup wizard"), settings, "printers") { showWizard = true }
+        add("preferences", String(localized: "Preferences"), settings) { showPreferences = true }
+        add("shortcuts", String(localized: "Keyboard shortcuts"), String(localized: "Help")) { showShortcuts = true }
+        add("about", String(localized: "About OrcaSlicer"), String(localized: "Help")) { showAbout = true }
+        #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+        add("plugin.dock", String(localized: "Dock Panel Demo"), String(localized: "Plugins")) { showDockPanel = true }
+        #endif
+        return actions
+    }
+
     private func headerBar(inlineInspector: Bool) -> AnyView {
         AnyView(HStack(spacing: 8) {
             fileProjectMenu
-            Text("OrcaSlicer").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+            Button { showSpeedDial = true } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label("OrcaSlicer", systemImage: "magnifyingglass").font(.headline).fixedSize()
+                    Image(systemName: "magnifyingglass")
+                }
                 .foregroundStyle(OrcaTheme.text)
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("k", modifiers: .command)
+            .accessibilityLabel("Open Speed Dial")
+            .accessibilityIdentifier("speed-dial")
             Spacer(minLength: 8)
             Button {
                 engine.undo()
@@ -624,6 +788,7 @@ struct OrcaRootView: View {
                     Menu("Edit") { modelClipboardMenuItems() }
                 }
                 cameraViewMenu
+                Button("Open Speed Dial…") { showSpeedDial = true }
                 Button("Object settings…") {
                     showObjectSettings = true
                 }
@@ -666,13 +831,7 @@ struct OrcaRootView: View {
         AnyView(HStack(spacing: 0) {
             ForEach(MainTab.allCases, id: \.self) { tab in
                 Button {
-                    mainTab = tab
-                    if engine.previewFromFile { fitCameraRequest = .init() }
-                    if tab != .preview { showPreviewControls = false }
-                    if tab != .prepare { moveMode = false }
-                    if tab == .preview && engine.gcodeURL == nil {
-                        status = "Slice to preview toolpaths."
-                    }
+                    selectWorkspace(tab)
                 } label: {
                     Text(tab.rawValue)
                         .font(.system(size: 13, weight: .semibold))
@@ -3243,6 +3402,8 @@ struct OrcaRootView: View {
             projectURL = nil
             mainTab = .prepare
             gizmoMode = .select
+            moveMode = false
+            measurement.clear()
             plateTouchMode = .orbit
             showPreviewControls = false
             fitCameraRequest = .init()
@@ -3345,9 +3506,7 @@ struct OrcaRootView: View {
             }
             var project: [UIMenuElement] = [
                 UIAction(title: "Save project…", attributes: engine.hasModel ? [] : .disabled) { _ in
-                    let title = engine.modelName.map { ($0 as NSString).deletingPathExtension } ?? ""
-                    projectName = title.isEmpty || title.contains("/") || title.contains(":") ? "OrcaSlicer" : title
-                    showProjectName = true
+                    promptProjectName()
                 }
             ]
             let exportAttributes: UIMenuElement.Attributes = engine.hasModelsToExport &&
@@ -3885,29 +4044,7 @@ struct OrcaRootView: View {
                 // Desktop gizmo strip (wx GLGizmos)
                 ForEach(GizmoMode.allCases, id: \.self) { mode in
                     toolChip(mode.rawValue, gizmoIcon(mode), selected: gizmoMode == mode) {
-                        gizmoMode = mode
-                        showPlateInspector = false
-                        moveMode = (mode == .move)
-                        if mode == .move { plateTouchMode = .move }
-                        else if mode == .rotate { plateTouchMode = .rotate }
-                        else if mode == .scale { plateTouchMode = .scale }
-                        else if mode == .layOnFace { plateTouchMode = .layOnFace }
-                        else if mode == .select { plateTouchMode = .select }
-                        if mode == .measure { plateTouchMode = .orbit }
-                        else { measurement.clear() }
-                        if mode == .paintBrimEars {
-                            brimEarErase = false
-                            engine.refreshBrimEarOverlay()
-                            status = "Brim ears: tap plate to place · r=\(String(format: "%.1f", brimEarRadius)) mm"
-                        } else if let kind = paintKind(for: mode) {
-                            paintStrokeNeedsUndo = true
-                            engine.refreshPaintOverlay(kind: kind)
-                            engine.refreshPaintStats(kind: kind)
-                            status = "Paint: \(mode.rawValue) · brush \(String(format: "%.1f", paintBrushRadius)) mm"
-                        } else {
-                            engine.clearPaintOverlay()
-                            status = "Gizmo: \(mode.rawValue)"
-                        }
+                        chooseGizmo(mode)
                     }
                 }
                 if gizmoMode == .rotate {
@@ -3940,15 +4077,7 @@ struct OrcaRootView: View {
                 .accessibilityIdentifier("arrange-options")
                 .accessibilityHint("Choose spacing and rotation for the current plate.")
                 .popover(isPresented: $showArrangeOptions) {
-                    ArrangeOptionsPanel(engine: engine) { spacing, rotate, align in
-                        let arranged = await engine.arrange(spacing: spacing, allowRotation: rotate, alignToY: align)
-                        status = engine.lastMessage
-                        if arranged {
-                            if gizmoMode == .paintBrimEars { engine.refreshBrimEarOverlay() }
-                            else { engine.refreshPaintOverlay(kind: paintKind(for: gizmoMode)) }
-                        }
-                        return arranged
-                    }
+                    arrangeControls
                 }
                 toolChip("Deselect", "xmark.circle") {
                     engine.clearSelection(); status = engine.lastMessage
@@ -4284,6 +4413,7 @@ struct OrcaRootView: View {
                 Text("Orthographic").tag(false)
             }
             Toggle("Auto Perspective", isOn: automaticPerspectiveSelection)
+            Button("Reset window layout") { resetWorkspaceLayout() }
         }
     }
 
@@ -4623,6 +4753,7 @@ struct OrcaRootView: View {
                         Text("Orthographic").tag(false)
                     }
                     Toggle("Auto Perspective", isOn: automaticPerspectiveSelection)
+            Button("Reset window layout") { resetWorkspaceLayout() }
                 }
                 Section("Realistic View") {
                     Toggle("Enable in Preview", isOn: $realisticPreview)
@@ -5765,7 +5896,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {
@@ -5901,6 +6032,112 @@ struct OrcaRootView: View {
         }
     }
 
+}
+
+/// Speed Dial stores stable action IDs only. Look the action up again after
+/// dismissal so a stale selection cannot run against a newly busy session.
+private struct WorkspaceAction: Identifiable {
+    let id: String
+    let title: String
+    let section: String
+    let keywords: String
+    let enabled: Bool
+    let run: @MainActor () -> Void
+
+    func matches(_ query: String) -> Bool {
+        let text = [title, section, keywords].joined(separator: " ")
+        return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
+            text.localizedStandardContains(String($0))
+        }
+    }
+}
+
+private struct WorkspaceSpeedDial: View {
+    let actions: [WorkspaceAction]
+    let select: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("orca.actionFavorites") private var favoriteIDs = ""
+    @AppStorage("orca.actionHistory") private var recentIDs = ""
+    @State private var query = ""
+    @State private var confirming: WorkspaceAction?
+
+    private var favorites: [String] { favoriteIDs.split(separator: "|").map(String.init) }
+    private var recent: [String] { recentIDs.split(separator: "|").map(String.init) }
+    private var sections: [(title: String, rows: [WorkspaceAction])] {
+        let matches = actions.filter { $0.matches(query) }
+        var used = Set<String>()
+        func pick(_ ids: [String]) -> [WorkspaceAction] {
+            ids.compactMap { id in
+                guard used.insert(id).inserted else { return nil }
+                return matches.first { $0.id == id }
+            }
+        }
+        let pinned = pick(favorites)
+        let last = pick(recent)
+        return [(String(localized: "Favorites"), pinned), (String(localized: "Recent"), last),
+                (String(localized: "Actions"), matches.filter { !used.contains($0.id) })].filter { !$0.1.isEmpty }
+    }
+
+    private func dispatch(_ action: WorkspaceAction) {
+        guard action.enabled else { return }
+        recentIDs = ([action.id] + recent.filter { $0 != action.id }).prefix(8).joined(separator: "|")
+        select(action.id)
+        dismiss()
+    }
+
+    private func row(_ action: WorkspaceAction) -> some View {
+        let pinned = favorites.contains(action.id)
+        return HStack {
+            Button {
+                if action.id.hasPrefix("plugin.") { confirming = action }
+                else { dispatch(action) }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(action.title)
+                    Text(action.section).font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!action.enabled)
+            .accessibilityIdentifier("action-" + action.id)
+            Button {
+                favoriteIDs = (pinned ? favorites.filter { $0 != action.id } : favorites + [action.id]).joined(separator: "|")
+            } label: {
+                Image(systemName: pinned ? "star.fill" : "star")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(pinned ? Text("Unpin \(action.title)") : Text("Pin \(action.title)"))
+            .accessibilityIdentifier("favorite-" + action.id)
+        }
+    }
+
+    var body: some View {
+        let results = sections
+        return NavigationStack {
+            List {
+                if results.isEmpty { Text("No matching actions").foregroundStyle(.secondary) }
+                ForEach(results.indices, id: \.self) { index in
+                    Section(results[index].title) {
+                        ForEach(results[index].rows) { action in row(action) }
+                    }
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search actions")
+            .navigationTitle("Speed Dial")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .alert("Run plugin?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                   presenting: confirming) { action in
+                Button("Run") { dispatch(action) }
+                Button("Cancel", role: .cancel) {}
+            } message: { action in Text(action.title) }
+        }
+    }
 }
 
 @MainActor

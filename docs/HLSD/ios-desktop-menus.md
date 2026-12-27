@@ -36,7 +36,7 @@ Desktop `init_menubar_as_editor` builds the Recent files, Import and Export subm
 | `File → Export → Export G-code` | All | Available. **Preview → Export G-code** shares the current finalized file. Other sliced plates have individual and group share actions in **Preview controls**. |
 | `File → Export → Export toolpaths as OBJ` | All | Available. Files or Preview shares an OBJ and MTL pair from visible extrusion, using mobile Preview's layer, move, role, tool, filament and color settings. |
 | `File → Export → Export Preset Bundle` | All | Partial. **Export user presets** writes a ZIP of the user catalog and **Export configuration** writes current settings as JSON. Desktop has printer and filament bundle formats, per-type and per-preset selection, and optional bed assets. |
-| `File → Open Speed Dial` | macOS | Missing. No cross-app action search, favorites, native or plugin dispatch, or command palette. Process settings search covers configuration keys only. |
+| `File → Open Speed Dial` | macOS | Partial. Tap search in the title bar or press ⌘K to find workspace actions, pin favorites and repeat recent actions. The bundled Dock Panel Demo asks for confirmation. Plugin discovery, wiki results, parameters and deep settings search remain open. Process settings search covers configuration keys only. |
 | `File → Preset Bundle` | macOS | Partial. Files handles preset bundle import and user-catalog export. There is no dedicated local and subscribed bundle manager with bundle-level removal. |
 | `File → Sync Presets` | macOS | Available. **Device → Orca Cloud → Sync printers and presets** uses account sync and imports profiles into the native catalog. |
 | `File → Plugins` | macOS | Partial. Orca Cloud shows account plugin inventory and opens Plugin Hub. Bundled builds expose **Dock Panel Demo** and **G-code Stamp**. There is no desktop installer, downloaded Python plugin runtime or plugin terminal. |
@@ -83,7 +83,7 @@ The desktop uses `add_common_view_menu_items` for camera presets and adds displa
 | `View → Show 3D Navigator` | All | Available. **View → 3D Navigator** toggles the interactive camera cube. |
 | `View → Show Gridlines` | All | Available. **View → Gridlines** toggles the plate grid independently of the axes. |
 | `View → Show IDEX/IQEX Toolhead` | All | Missing. The generic Preview tool marker has no per-carriage footprint or IDEX/IQEX display toggle. |
-| `View → Reset Window Layout` | All | Missing. No command resets the sidebar or workspace layout to defaults. |
+| `View → Reset Window Layout` | All | Available. **View → Reset window layout** restores the regular-width sidebar, settings sheet height, camera, navigator and zoom control, and closes Preview controls. Models and settings are kept. |
 | `View → Show 3Dconnexion Settings` | All | Missing. No 3Dconnexion device controller or settings dialog. |
 | `View → Show Labels` | All | Partial. **View → Labels** shows object and copy names in Prepare. Labels hide while a gizmo is active and omit desktop sequential print order. |
 | `View → Show all collision volumes` | All | Missing. There is no full-height rendering of configured exclusion volumes on an empty or populated bed. Configuring a volume in printer settings does not display it. |
@@ -126,7 +126,7 @@ On macOS, About and Preferences live in the application menu. Other platforms pl
 | `OrcaSlicer → About OrcaSlicer` | macOS | Available. Header **About OrcaSlicer** opens the same sheet. |
 | `OrcaSlicer → Preferences` | macOS | Partial. Header **Preferences** covers selected view, setup and slicing controls. Desktop-wide preferences, associations, shortcuts and per-format settings are absent. |
 | `Topbar dropdown → Preferences` | Windows, Linux | Partial. The iOS Preferences sheet has the same scope as above. |
-| `Topbar dropdown → Open Speed Dial` | Windows, Linux | Missing. No command palette, favorites or action dispatch. |
+| `Topbar dropdown → Open Speed Dial` | Windows, Linux | Partial. Tap search in the title bar or press ⌘K to find workspace actions, pin favorites and repeat recent actions. The bundled Dock Panel Demo asks for confirmation. Plugin discovery, wiki results, parameters and deep settings search remain open. |
 | `Topbar dropdown → Preset Bundle` | Windows, Linux | Partial. File import and user-catalog export substitute for the individual bundle manager. |
 | `Topbar dropdown → Sync Presets` | Windows, Linux | Available. **Device → Orca Cloud → Sync printers and presets**. |
 | `Topbar dropdown → Plugins` | Windows, Linux | Partial. Account plugin inventory, Plugin Hub browsing and bundled hooks are reachable. There is no downloadable plugin runtime or plugin manager parity. |
