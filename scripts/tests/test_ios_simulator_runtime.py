@@ -55,6 +55,23 @@ class SimulatorRuntimeTests(unittest.TestCase):
         self.assertEqual(fallback.returncode, 0, fallback.stderr)
         self.assertEqual(fallback.stdout.strip(), self.runtime('18.6')['identifier'])
 
+    def test_ios27_prefers_iphone15_and_logs_an_actual_supported_fallback(self):
+        prefix = "com.apple.CoreSimulator.SimDeviceType."
+        runtime = self.runtime("27.2")
+        for choices, expected in ((["iPhone-17", "iPhone-15"], "iPhone-15"),
+                                  (["iPad-mini", "iPhone-17"], "iPhone-17"),
+                                  (["iPad-mini"], None)):
+            with self.subTest(choices=choices):
+                runtime["supportedDeviceTypes"] = [{"identifier": prefix + d} for d in choices]
+                result = subprocess.run(["bash", "-c", 'source "$1"; xcrun() { cat; }; ios_test_phone "$2"',
+                                         "phone-test", str(HELPER), runtime["identifier"]],
+                                        input=json.dumps({"runtimes": [runtime]}), capture_output=True, text=True)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), prefix + expected)
+
     def test_rejects_other_family_and_unavailable_runtime(self):
         result = self.select('18.5', [self.runtime('26.2'), self.runtime('18.5', False)])
         self.assertNotEqual(result.returncode, 0)

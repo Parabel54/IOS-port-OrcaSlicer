@@ -44,3 +44,26 @@ rows.sort(key=lambda r: (r["version"] == sys.argv[1], tuple(map(int, r["version"
 print(rows[-1]["identifier"])
 ' "$1"
 }
+
+# Prefer the owner's iPhone 15 when the runtime supports it. Newer runtimes
+# sometimes omit earlier models from the device type catalog.
+ios_test_phone() {
+  xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+runtime = next((r for r in json.load(sys.stdin)["runtimes"]
+                if r["identifier"] == sys.argv[1] and r["isAvailable"]), None)
+if not runtime:
+    raise SystemExit("Missing selected simulator runtime " + sys.argv[1])
+prefix = "com.apple.CoreSimulator.SimDeviceType."
+types = [entry["identifier"] for entry in runtime.get("supportedDeviceTypes", [])
+         if entry["identifier"].startswith(prefix + "iPhone-")]
+if not types and "supportedDeviceTypes" not in runtime:
+    # Older versions of simctl may omit the list. simctl create must still succeed.
+    print(prefix + "iPhone-15")
+elif not types:
+    raise SystemExit("No supported iPhone in " + sys.argv[1])
+else:
+    preferred = ("iPhone-15", "iPhone-16", "iPhone-17", "iPhone-17e", "iPhone-18-Pro")
+    print(next((prefix + model for model in preferred if prefix + model in types), sorted(types)[0]))
+' "$1"
+}

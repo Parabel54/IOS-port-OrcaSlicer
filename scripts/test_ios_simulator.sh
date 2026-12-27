@@ -30,7 +30,16 @@ cp "$ROOT/tests/data/texture_import/two_color_png.glb" "$TEST_DIR/textured.glb"
 SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
 echo "Simulator runtime: $RUNTIME; selected SDK: $SDK_VERSION"
-DEVICE="$(ios_test_run 120 xcrun simctl create OrcaEngineSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
+PHONE="$(ios_test_phone "$RUNTIME")"
+{
+  git -C "$ROOT" rev-parse HEAD
+  xcodebuild -version
+  echo "SDK $SDK_VERSION"
+  echo "$RUNTIME"
+  echo "$PHONE"
+  uname -m
+} | tee "$TEST_DIR/simulator-target.txt"
+DEVICE="$(ios_test_run 120 xcrun simctl create OrcaEngineSmoke "$PHONE" "$RUNTIME")"
 APP_BUNDLE="$ROOT/build-ios-app/Build/Products/Release-iphonesimulator/OrcaSlicer.app"
 cleanup() {
   smoke_exit=$?

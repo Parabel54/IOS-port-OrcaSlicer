@@ -24,12 +24,28 @@ permissions:
   contents: read
 jobs:
   check:
-    # Reuse one acquired Mac. Separate steps retain each SDK's result while
-    # avoiding repeated runner queues and duplicated Mac host fixtures.
-    runs-on: macos-15-intel
+    # Run the production renderer and both SDK checks on the current iOS
+    # family and on the older Intel toolchain used to link the full app.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            suffix: ''
+          - runner: xcode-27
+            suffix: '-ios27'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Verify toolchain and available simulator families
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then
+            [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.* ]]
+            [[ "$(xcrun --sdk iphoneos --show-sdk-version)" == 27.* ]]
+          fi
       - name: Check project generation and preset layout
         run: python3 -m unittest discover -s scripts/tests -p 'test_ios*.py' -v
       - name: Check iPhone SDK
@@ -57,7 +73,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: sdk-diagnostics
+          name: sdk-diagnostics${{ matrix.suffix }}
           path: ${{ runner.temp }}/sdk-diagnostics.txt
           if-no-files-found: warn
       - name: Check Mac host fixtures
@@ -72,6 +88,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: preview-renderer
+          name: preview-renderer${{ matrix.suffix }}
           path: build_logs/preview-renderer/
           if-no-files-found: warn

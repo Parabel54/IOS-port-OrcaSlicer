@@ -51,7 +51,16 @@ codesign --force --sign - "$APP"
 otool -L "$APP/PreviewSmoke" > "$TEST_DIR/libraries.log"
 python3 "$ROOT/scripts/audit_ios_app.py" "$APP" iphonesimulator --arch "$ARCH" --require-plugins
 RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
-DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME")"
+PHONE="$(ios_test_phone "$RUNTIME")"
+{
+  git -C "$ROOT" rev-parse HEAD
+  xcodebuild -version
+  echo "SDK $SDK_VERSION"
+  echo "$RUNTIME"
+  echo "$PHONE"
+  uname -m
+} | tee "$TEST_DIR/simulator-target.txt"
+DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke "$PHONE" "$RUNTIME")"
 cleanup() {
   test_exit=$?
   rm -rf "$RUNTIME_DIR"
