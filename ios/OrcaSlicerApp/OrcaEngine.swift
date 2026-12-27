@@ -923,12 +923,17 @@ final class OrcaEngine: ObservableObject {
                     orca_session_import_cloud_presets(OpaquePointer(bitPattern: bits)!, path, owner)
                 } }
             }.value
-            guard result >= 0 else {
-                lastMessage = orca_session_last_error(session).map { String(cString: $0) } ?? "Cloud preset import failed"
-                return false
+            let diagnostic = orca_session_last_error(session).flatMap { error -> String? in
+                let text = String(cString: error)
+                return text.isEmpty ? nil : text
             }
             refreshPresetLists()
-            lastMessage = String(localized: "Imported \(result) cloud printer, filament and process presets.")
+            guard result >= 0 else {
+                lastMessage = diagnostic ?? "Cloud preset import failed"
+                return false
+            }
+            let imported = String(localized: "Imported \(result) cloud printer, filament and process presets.")
+            lastMessage = diagnostic.map { imported + " " + $0 } ?? imported
             return true
         } catch { lastMessage = error.localizedDescription; return false }
         #else

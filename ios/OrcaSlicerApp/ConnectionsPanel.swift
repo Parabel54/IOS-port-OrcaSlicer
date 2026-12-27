@@ -21,6 +21,7 @@ struct PrinterConnectionsPanel: View {
     let serialNumber: String?
     var queueSlug: String? = nil
     var prusaLink: PrusaLinkConnectionOptions? = nil
+    let onOpenPresets: () -> Void
     let onSelect: (PrinterConnection) -> Void
     @State private var name = ""
     @State private var remotePrinter: PrinterConnection?
@@ -38,7 +39,7 @@ struct PrinterConnectionsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CloudAccountPanel(account: account, engine: engine, connections: connections)
+            CloudAccountPanel(account: account, engine: engine, connections: connections, onOpenPresets: onOpenPresets)
             Button("Open cloud website") {
                 browser = BrowserDestination(url: URL(string: "https://cloud.orcaslicer.com")!)
             }

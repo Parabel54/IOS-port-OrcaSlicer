@@ -1,6 +1,7 @@
 import Foundation
 
 private final class AccountFixtureProtocol: URLProtocol {
+    static var profileStatus = 200
     static var profileResponse = Data(#"{"upserts":[],"deletes":[],"next_cursor":0}"#.utf8)
     static var handler: ((URLRequest) -> (Int, Data, Double))?
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -8,7 +9,7 @@ private final class AccountFixtureProtocol: URLProtocol {
     override func startLoading() {
         guard let handler = Self.handler else { preconditionFailure("Missing account fixture") }
         let (status, data, delay) = request.url!.path.hasSuffix("sync/pull")
-            ? (200, Self.profileResponse, 0.0) : handler(request)
+            ? (Self.profileStatus, Self.profileResponse, 0.0) : handler(request)
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [self] in
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
@@ -57,8 +58,43 @@ struct CloudAccountSmoke {
         precondition(account.signedIn && !account.busy && account.printers.count == 1 && stored != nil)
         let restored = OrcaCloudAccount(api: api, credentials: credentials, authentication: FixtureAuthentication())
         precondition(restored.signedIn)
-        await restored.sync()
-        precondition(restored.printers.count == 1 && restored.lastSynced != nil)
+        let automaticSync = Task { await restored.syncWhileSignedIn() }
+        for _ in 0..<2000 where restored.lastPresetSync == nil { try await Task.sleep(nanoseconds: 1_000_000) }
+        automaticSync.cancel()
+        await automaticSync.value
+        precondition(restored.printers.count == 1 && restored.lastPrinterSync != nil && restored.lastPresetSync != nil)
+
+        let initialProfiles = AccountFixtureProtocol.profileResponse
+        AccountFixtureProtocol.profileResponse = Data(#"""
+        {"upserts":[
+            {"id":"00000000-0000-4000-8000-000000000021","name":"Mobile printer","content":{"type":"printer"}},
+            {"id":"00000000-0000-4000-8000-000000000022","name":"Mobile PLA","content":{"type":"filament"}},
+            {"id":"00000000-0000-4000-8000-000000000023","name":"Mobile process","content":{"type":"print"}}
+        ]}
+        """#.utf8)
+        stored = nil
+        AccountFixtureProtocol.handler = { request in
+            if request.url!.path.hasSuffix("token") { return (200, token, 0) }
+            precondition(request.url!.path == "/api/v1/printers")
+            return (503, Data(), 0)
+        }
+        let split = OrcaCloudAccount(api: api, credentials: credentials, authentication: FixtureAuthentication())
+        await split.signIn(provider: "google")
+        precondition(split.signedIn && split.lastPrinterSync == nil && split.lastPresetSync != nil)
+        precondition(Set(split.profiles.map(\.kind)) == Set(["printer", "filament", "print"]))
+        let profileRevision = split.profileRevision
+        await split.sync(forcePresetImport: false)
+        precondition(split.profileRevision == profileRevision, "Repeated background pulls must leave the preset editor alone")
+        AccountFixtureProtocol.handler = { request in
+            precondition(request.url!.path == "/api/v1/printers")
+            return (200, printerList, 0)
+        }
+        AccountFixtureProtocol.profileStatus = 503
+        await split.sync()
+        precondition(split.printers.count == 1 && split.lastPrinterSync != nil)
+        precondition(split.profiles.count == 3 && split.profileRevision == profileRevision)
+        AccountFixtureProtocol.profileStatus = 200
+        AccountFixtureProtocol.profileResponse = initialProfiles
 
         stored = expiredToken
         var refreshCount = 0
@@ -200,7 +236,7 @@ struct CloudAccountSmoke {
         }
         await plugins.loadPlugins()
         precondition(plugins.pluginInventory?.count == 1 && plugins.pluginInventory?.first?.isOwned == true)
-        precondition(plugins.pluginInventory?.first?.isSubscribed == true && plugins.lastSynced == nil)
+        precondition(plugins.pluginInventory?.first?.isSubscribed == true && plugins.lastPrinterSync == nil && plugins.lastPresetSync == nil)
         precondition(refreshCount == 1 && subscriptionRequests == 2 && ownedRequests == 1)
         await plugins.loadPluginChangelog(pluginID)
         await plugins.loadPluginChangelog(pluginID)
@@ -228,7 +264,7 @@ struct CloudAccountSmoke {
         await stalePluginRequest.value
         precondition(!plugins.signedIn && !plugins.busy && plugins.pluginInventory == nil && plugins.pluginMessage.isEmpty && stored == nil)
         print("PASS: plugin inventory and changelog reuse the native session, retry 401 once and clear on sign-out")
-        print("PASS: account sync downloads printer and filament presets and clears them on sign-out")
+        print("PASS: automatic restore, partial printer/preset failures, unchanged background pulls, and preset cleanup on sign-out")
         print("PASS: native login capabilities, email/SMS flows and no session persistence before MFA verification")
         print("PASS: account restore/sync, token rotation, 401 retry, transient failure, expired-session cleanup, cancel and logout races")
     }

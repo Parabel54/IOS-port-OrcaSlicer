@@ -146,6 +146,21 @@ def create_preset_fixtures(directory):
                       'updated_time': 42, 'content': content})
     (directory / 'cloud-presets.json').write_text(json.dumps(cloud))
 
+    def recovery_record(index, original, name, **settings):
+        content = dict(original, name=name, **settings)
+        return {'id': f'00000000-0000-4000-8000-{index:012d}', 'name': name,
+                'updated_time': 43, 'content': content}
+
+    recovery = [
+        recovery_record(11, printer, printer['name'], printable_height='100'),
+        recovery_record(12, filament, 'iOS missing-base PLA', inherits='Missing preset base'),
+        recovery_record(13, process, 'iOS invalid-version process', version='not-a-version'),
+        recovery_record(14, process, 'iOS recovered child process', inherits='iOS recovered base process',
+                        print_settings_id='iOS recovered child process', layer_height='0.16'),
+        recovery_record(15, process, 'iOS recovered base process', print_settings_id='iOS recovered base process'),
+    ]
+    (directory / 'cloud-presets-recovery.json').write_text(json.dumps(recovery))
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

@@ -30,7 +30,8 @@ final class OrcaCloudAccount: ObservableObject {
     @Published private(set) var pluginMessage = ""
     @Published private(set) var busy = false
     @Published private(set) var signingIn = false
-    @Published private(set) var lastSynced: Date?
+    @Published private(set) var lastPrinterSync: Date?
+    @Published private(set) var lastPresetSync: Date?
     @Published var message = ""
     @Published private(set) var providers = [OrcaLoginProvider(id: "google")]
     @Published private(set) var emailEnabled = false
@@ -186,15 +187,7 @@ final class OrcaCloudAccount: ObservableObject {
         pendingPhone = nil
         needsMFACode = false
         signingIn = false
-        let result = try await api.printers(accessToken: session.access_token)
-        guard generation == current else { return }
-        let downloadedProfiles = try await api.profiles(accessToken: session.access_token)
-        guard generation == current else { return }
-        profiles = downloadedProfiles
-        printers = result
-        profileRevision = UUID()
-        lastSynced = Date()
-        message = String(localized: "Account, printers and presets downloaded.")
+        await downloadAccountData(generation: current)
     }
 
     func cancelSignIn() {
@@ -209,28 +202,53 @@ final class OrcaCloudAccount: ObservableObject {
         message = OrcaCloudError.cancelled.localizedDescription
     }
 
-    func sync() async {
+    func sync(forcePresetImport: Bool = true) async {
         guard !busy, cloudSession != nil else { return }
         busy = true
         let current = generation
         defer { if generation == current { busy = false } }
-        do {
-            let (result, downloadedProfiles) = try await withCloudAccess(generation: current) { token in
-                let printers = try await api.printers(accessToken: token)
-                guard generation == current else { throw CancellationError() }
-                return (printers, try await api.profiles(accessToken: token))
-            }
-            guard generation == current else { return }
-            printers = result
-            profiles = downloadedProfiles
-            profileRevision = UUID()
-            lastSynced = Date()
-            message = String(localized: "Account, printers and presets downloaded.")
-        } catch {
-            guard generation == current else { return }
-            // Preserve the local session on transient failures; never erase LAN keys.
-            message = error.localizedDescription
+        await downloadAccountData(generation: current, forcePresetImport: forcePresetImport)
+    }
+
+    func syncWhileSignedIn() async {
+        while signedIn && !Task.isCancelled {
+            await sync(forcePresetImport: false)
+            do { try await Task.sleep(nanoseconds: 60_000_000_000) }
+            catch { return }
         }
+    }
+
+    private func downloadAccountData(generation current: UUID, forcePresetImport: Bool = true) async {
+        var errors: [String] = []
+        do {
+            let downloaded = try await withCloudAccess(generation: current) { token in
+                try await api.printers(accessToken: token)
+            }
+            guard generation == current, !Task.isCancelled else { return }
+            printers = downloaded
+            lastPrinterSync = Date()
+        } catch {
+            errors.append(String(localized: "Could not download linked printers. \(error.localizedDescription)"))
+        }
+        guard generation == current, !Task.isCancelled else { return }
+        do {
+            let downloaded = try await withCloudAccess(generation: current) { token in
+                try await api.profiles(accessToken: token)
+            }
+            guard generation == current, !Task.isCancelled else { return }
+            installProfiles(downloaded, forcePresetImport: forcePresetImport)
+        } catch {
+            errors.append(String(localized: "Could not download presets. \(error.localizedDescription)"))
+        }
+        guard generation == current, !Task.isCancelled else { return }
+        message = errors.isEmpty ? String(localized: "Account, printers and presets downloaded.") : errors.joined(separator: "\n")
+    }
+
+    private func installProfiles(_ downloaded: [OrcaCloudProfile], forcePresetImport: Bool = true) {
+        let needsImport = forcePresetImport || lastPresetSync == nil || profiles != downloaded
+        profiles = downloaded
+        lastPresetSync = Date()
+        if needsImport { profileRevision = UUID() }
     }
 
     func loadPlugins() async {
@@ -299,8 +317,7 @@ final class OrcaCloudAccount: ObservableObject {
             guard generation == current else { return }
             let downloadedProfiles = try await api.profiles(accessToken: session.access_token)
             guard generation == current else { return }
-            profiles = downloadedProfiles
-            profileRevision = UUID()
+            installProfiles(downloadedProfiles)
             message = String(localized: "Uploaded \(uploaded) local presets to Orca Cloud.")
         } catch {
             guard generation == current else { return }
@@ -329,12 +346,14 @@ final class OrcaCloudAccount: ObservableObject {
         pluginInventory = nil
         pluginMessage = ""
         profileImportMessage = ""
-        lastSynced = nil
+        lastPrinterSync = nil
+        lastPresetSync = nil
         message = ""
         if let token { try? await api.logout(accessToken: token) }
     }
 
     private func withCloudAccess<Result>(generation current: UUID, operation: (String) async throws -> Result) async throws -> Result {
+        try Task.checkCancellation()
         guard generation == current, var session = cloudSession else { throw CancellationError() }
         if session.expiry.timeIntervalSinceNow < 60 {
             session = try await refreshSession(session, generation: current)
@@ -367,7 +386,8 @@ final class OrcaCloudAccount: ObservableObject {
             pluginInventory = nil
             pluginMessage = ""
             profileImportMessage = ""
-            lastSynced = nil
+            lastPrinterSync = nil
+            lastPresetSync = nil
             message = String(localized: "Your cloud session has expired. Sign in again.")
             throw OrcaCloudError.http(status)
         }

@@ -36,6 +36,7 @@
 #include "libslic3r/Emboss.hpp"
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/FilamentMixer.hpp"
+#include "libslic3r/format.hpp"
 #include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Model.hpp"
@@ -3745,65 +3746,87 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
         auto &bundle = *s->preset_bundle;
         bundle.update_user_presets_directory(DEFAULT_USER_FOLDER_NAME);
         PresetsConfigSubstitutions substitutions;
-        std::vector<nlohmann::json> pending;
-        for (const auto &record : payload) {
-            if (!record.at("content").is_object() || record.at("id").get<std::string>().empty())
+        auto import_record = [&](const nlohmann::json &record) -> bool {
+            const auto &content = record.at("content");
+            const std::string id = record.at("id").get<std::string>();
+            if (!content.is_object() || id.empty())
                 throw std::runtime_error("Invalid cloud preset");
-            pending.push_back(record);
-        }
-        int loaded = 0;
-        while (!pending.empty()) {
-            bool progressed = false;
-            for (auto it = pending.begin(); it != pending.end();) {
-                auto content = it->at("content");
-                const std::string id = it->at("id").get<std::string>();
-                const std::string name = content.value("name", it->value("name", std::string()));
-                const std::string type = content.value("type", std::string());
-                PresetCollection *collection = nullptr;
-                if (type == "printer" || type == "machine") collection = &bundle.printers;
-                else if (type == "filament") collection = &bundle.filaments;
-                else if (type == "print" || type == "process") collection = &bundle.prints;
-                if (!collection || name.empty() || name.find_first_of("/\\") != std::string::npos || name == "." || name == "..")
-                    throw std::runtime_error("Invalid cloud preset name or type");
-                const std::string inherits = content.value("inherits", std::string());
-                if (!inherits.empty() && !collection->find_preset2(inherits, true)) { ++it; continue; }
-                const Preset *existing = collection->find_preset(name, false, true);
-                const bool adopting = existing && it->value("adopt_local", false) &&
-                    existing->is_user() && existing->user_id.empty();
-                if (existing && (!existing->is_user() || existing->name != name ||
-                                 (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
-                    throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
-                std::map<std::string, std::string> values;
-                for (auto item = content.begin(); item != content.end(); ++item) {
-                    if (!is_printer_connection_option(item.key()))
-                        values[item.key()] = item.value().is_string() ? item.value().get<std::string>() : item.value().dump();
-                }
-                values["setting_id"] = id;
-                values["user_id"] = user_id;
-                values["updated_time"] = std::to_string(it->value("updated_time", int64_t(0)));
-                collection->load_user_preset(name, values, substitutions,
-                    ForwardCompatibilitySubstitutionRule::EnableSilent, PresetOrigin(PresetOrigin::Kind::User));
-                Preset *preset = collection->find_preset(name, false, true);
-                if (adopting && preset && preset->setting_id == id && preset->user_id.empty())
-                    preset->user_id = user_id;
-                if (!preset || preset->setting_id != id || preset->user_id != user_id)
-                    throw std::runtime_error("Could not load cloud preset: " + name);
-                if (preset->file.empty())
-                    preset->file = collection->path_from_name(name, inherits.empty());
-                if (!preset->save(nullptr))
-                    throw std::runtime_error("Could not save cloud preset: " + name);
-                if (collection->get_selected_preset_name() == name)
-                    collection->select_preset_by_name(name, true);
-                ++loaded;
-                it = pending.erase(it);
-                progressed = true;
+            const std::string name = content.value("name", record.value("name", std::string()));
+            const std::string type = content.value("type", std::string());
+            PresetCollection *collection = nullptr;
+            if (type == "printer" || type == "machine") collection = &bundle.printers;
+            else if (type == "filament") collection = &bundle.filaments;
+            else if (type == "print" || type == "process") collection = &bundle.prints;
+            if (!collection || name.empty() || name.find_first_of("/\\") != std::string::npos || name == "." || name == "..")
+                throw std::runtime_error("Invalid cloud preset name or type");
+            const std::string inherits = content.value("inherits", std::string());
+            if (!inherits.empty() && !collection->find_preset2(inherits, true))
+                return false;
+            const Preset *existing = collection->find_preset(name, false, true);
+            const bool adopting = existing && record.value("adopt_local", false) &&
+                existing->is_user() && existing->user_id.empty();
+            if (existing && (!existing->is_user() || existing->name != name ||
+                             (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
+                throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
+            std::map<std::string, std::string> values;
+            for (auto item = content.begin(); item != content.end(); ++item) {
+                if (!is_printer_connection_option(item.key()))
+                    values[item.key()] = item.value().is_string() ? item.value().get<std::string>() : item.value().dump();
             }
-            if (!progressed)
-                throw std::runtime_error("Cloud presets have missing or cyclic inherited base presets");
+            values["setting_id"] = id;
+            values["user_id"] = user_id;
+            values["updated_time"] = std::to_string(record.value("updated_time", int64_t(0)));
+            collection->load_user_preset(name, values, substitutions,
+                ForwardCompatibilitySubstitutionRule::EnableSilent, PresetOrigin(PresetOrigin::Kind::User));
+            Preset *preset = collection->find_preset(name, false, true);
+            if (adopting && preset && preset->setting_id == id && preset->user_id.empty())
+                preset->user_id = user_id;
+            if (!preset || preset->setting_id != id || preset->user_id != user_id)
+                throw std::runtime_error("Could not load cloud preset: " + name);
+            if (preset->file.empty())
+                preset->file = collection->path_from_name(name, inherits.empty());
+            if (!preset->save(nullptr))
+                throw std::runtime_error("Could not save cloud preset: " + name);
+            if (collection->get_selected_preset_name() == name)
+                collection->select_preset_by_name(name, true);
+            return true;
+        };
+
+        std::vector<const nlohmann::json *> pending;
+        for (const auto &record : payload)
+            pending.push_back(&record);
+        int loaded = 0;
+        size_t skipped = 0;
+        std::string first_error;
+        while (!pending.empty()) {
+            const size_t previous_count = pending.size();
+            for (auto it = pending.begin(); it != pending.end();) {
+                try {
+                    if (!import_record(**it)) {
+                        ++it;
+                        continue;
+                    }
+                    ++loaded;
+                } catch (const std::exception &ex) {
+                    ++skipped;
+                    if (first_error.empty())
+                        first_error = ex.what();
+                }
+                it = pending.erase(it);
+            }
+            if (pending.size() == previous_count) {
+                skipped += pending.size();
+                if (first_error.empty())
+                    first_error = "Cloud presets have missing or cyclic inherited base presets";
+                break;
+            }
         }
+        bundle.normalize_compatible_presets();
         bundle.update_compatible(PresetSelectCompatibleType::Never);
         s->refresh_name_caches();
-        return loaded;
+        if (skipped > 0)
+            s->set_error(Slic3r::format(_u8L("Could not import %1% of the cloud presets."), skipped) + " " + first_error);
+        return loaded == 0 && skipped > 0 ? -3 : loaded;
     } catch (const std::exception &ex) {
         s->refresh_name_caches();
         s->set_error(std::string("cloud preset import: ") + ex.what());

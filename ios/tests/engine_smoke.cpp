@@ -1637,6 +1637,18 @@ int main(int argc, char **argv)
         !require(orca_session_preset_origin(session.get(), 1, "iOS cloud PLA") == 2, "cloud filament ownership") ||
         !require(orca_session_preset_origin(session.get(), 0, "iOS cloud process") == 2, "cloud process ownership") ||
         !require(orca_session_preset_origin(session.get(), 2, "iOS imported printer") == 1, "local printer ownership")) return 16;
+    const int recovered = orca_session_import_cloud_presets(session.get(),
+        (directory + "/cloud-presets-recovery.json").c_str(), "fixture-owner");
+    const std::string recovery_diagnostic = orca_session_last_error(session.get());
+    if (!require(recovered == 2 && recovery_diagnostic.find("Could not import 3 of the cloud presets.") != std::string::npos,
+                 "only valid cloud presets are imported and partial failures are diagnosed") ||
+        !require(orca_session_preset_origin(session.get(), 2, "iOS imported printer") == 1,
+                 "the cloud conflict preserves the original local printer") ||
+        !require(orca_session_preset_origin(session.get(), 0, "iOS recovered child process") == 2 &&
+                 orca_session_preset_origin(session.get(), 0, "iOS recovered base process") == 2 &&
+                 orca_session_select_process(session.get(), "iOS recovered child process") == 0 &&
+                 orca_session_select_process(session.get(), "iOS cloud process") == 0,
+                 "valid cloud presets are selectable with children resolved after their parents")) return 16;
     if (!require(orca_session_apply_presets(session.get()) == 0 &&
                  orca_session_set_option(session.get(), "printable_height", "217") == 0 &&
                  orca_session_set_option(session.get(), "printhost_apikey", "preset-test-private-key") == 0 &&

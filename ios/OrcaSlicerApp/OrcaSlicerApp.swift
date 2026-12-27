@@ -494,6 +494,7 @@ struct OrcaRootView: View {
             if phase != .active { engine.pauseToolheadPlayback() }
         }
         .onDisappear { engine.pauseToolheadPlayback() }
+        .task(id: cloudAccount.signedIn) { await cloudAccount.syncWhileSignedIn() }
         .onChange(of: cloudAccount.busy) { busy in if !busy { importCloudPresetsIfReady() } }
         .onChange(of: cloudAccount.profileRevision) { _ in importCloudPresetsIfReady() }
         .onChange(of: engine.sessionBusy) { importing in if !importing { importPendingDocuments(); importCloudPresetsIfReady() } }
@@ -501,7 +502,9 @@ struct OrcaRootView: View {
             if let job = serialHostUploadedJob, job.source != source { invalidateSerialHostUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
-        .onChange(of: engine.presetsLoading) { _ in importPendingDocuments() }
+        .onChange(of: engine.presetsLoading) { loading in
+            if !loading { importPendingDocuments(); importCloudPresetsIfReady() }
+        }
         .onChange(of: engine.startupFinished) { _ in
             importPendingDocuments()
             testDocumentPickerWhenReady()
@@ -786,7 +789,8 @@ struct OrcaRootView: View {
                                         kind: hostType.rawValue, apiKey: hostType.hasCredential ? octoApiKey : "",
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
-                                        prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil) { printer in
+                                        prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil,
+                                        onOpenPresets: { showProcess = true }) { printer in
                     selectPrinterConnection(printer)
                 }
                 .disabled(isConnecting || isJobBusy)
@@ -4545,15 +4549,15 @@ struct OrcaRootView: View {
     }
 
     private func importCloudPresetsIfReady() {
-        guard let owner = cloudAccount.ownerID, cloudPresetRevision != cloudAccount.profileRevision,
-              !cloudAccount.busy, !processingDocument, !isSlicing, !engine.presetsLoading,
-              !engine.sessionBusy, engine.startupFinished, !editingModalPresented else { return }
-        let revision = cloudAccount.profileRevision
-        let profiles = cloudAccount.profiles
-        guard cloudAccount.lastSynced != nil else { return }
-        cloudPresetRevision = revision
         Task { @MainActor in
-            let success = await engine.importCloudProfiles(profiles, owner: owner, adoptedIDs: cloudAccount.uploadedProfileIDs)
+            guard let owner = cloudAccount.ownerID, cloudAccount.lastPresetSync != nil,
+                  cloudPresetRevision != cloudAccount.profileRevision, !cloudAccount.busy, !processingDocument,
+                  !isSlicing, !engine.sliceRunning, !engine.presetsLoading, !engine.sessionBusy,
+                  engine.startupFinished, !editingModalPresented else { return }
+            let revision = cloudAccount.profileRevision
+            cloudPresetRevision = revision
+            let success = await engine.importCloudProfiles(cloudAccount.profiles, owner: owner, adoptedIDs: cloudAccount.uploadedProfileIDs)
+            guard cloudAccount.ownerID == owner, cloudAccount.profileRevision == revision else { return }
             cloudAccount.profileImportMessage = engine.lastMessage
             if !success { status = engine.lastMessage }
         }

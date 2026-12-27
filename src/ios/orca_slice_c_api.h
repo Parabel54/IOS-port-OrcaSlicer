@@ -566,7 +566,9 @@ ORCA_API int orca_session_import_user_preset(
  * Returns the number imported, or a negative error. Does not select or apply it. */
 ORCA_API int orca_session_import_preset_catalog(orca_session_t *s, const char *path);
 /** Apply cloud profile records using official preset inheritance and identity.
- * path contains a JSON array of {id,name,updated_time,content}. */
+ * path contains a JSON array of {id,name,updated_time,content}.
+ * Returns the number imported or a negative error. A partial import returns a
+ * positive count and leaves a diagnostic in orca_session_last_error. */
 ORCA_API int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const char *user_id);
 /** Export user printer, filament and process presets as cloud profile records. */
 ORCA_API int orca_session_export_user_profiles(orca_session_t *s, const char *path);

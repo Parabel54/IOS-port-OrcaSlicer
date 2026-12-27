@@ -4,6 +4,7 @@ struct CloudAccountPanel: View {
     @ObservedObject var account: OrcaCloudAccount
     @ObservedObject var engine: OrcaEngine
     @ObservedObject var connections: PrinterConnections
+    let onOpenPresets: () -> Void
     @State private var email = ""
     @State private var password = ""
     @State private var phone = ""
@@ -34,14 +35,17 @@ struct CloudAccountPanel: View {
                 }.disabled(account.busy || engine.sessionBusy || engine.presetsLoading)
                 Text("Cloud presets: \(account.profiles.filter { $0.kind == "printer" }.count) printers · \(account.profiles.filter { $0.kind == "filament" }.count) filaments · \(account.profiles.filter { $0.kind == "print" }.count) processes")
                     .font(.caption)
-                Button("Show all synced presets in Process") { engine.setCompatibleOnly(false) }
-                    .disabled(engine.sessionBusy || engine.presetsLoading)
+                Button("Open Print Settings for synced presets") {
+                    engine.setCompatibleOnly(false)
+                    onOpenPresets()
+                }
+                .disabled(account.busy || engine.sessionBusy || engine.presetsLoading)
                 if !account.profileImportMessage.isEmpty { Text(account.profileImportMessage).font(.caption) }
-                if let date = account.lastSynced {
-                    Text("Last synchronized: \(date.formatted(date: .omitted, time: .shortened))")
+                if let date = account.lastPresetSync {
+                    Text("Presets last synced at \(date.formatted(date: .omitted, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if account.printers.isEmpty, account.lastSynced != nil {
+                if account.printers.isEmpty, account.lastPrinterSync != nil {
                     Text("No printers are linked to this Orca Cloud account.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -79,13 +83,7 @@ struct CloudAccountPanel: View {
         })
         .sheet(item: $pluginBrowser) { ConnectionBrowser(url: $0.url) }
         .task(id: account.signedIn) {
-            await account.loadLoginMethods()
-            guard account.signedIn else { return }
-            while !Task.isCancelled {
-                await account.sync()
-                do { try await Task.sleep(nanoseconds: 60_000_000_000) }
-                catch { return }
-            }
+            if !account.signedIn { await account.loadLoginMethods() }
         }
     }
 
