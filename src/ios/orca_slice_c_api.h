@@ -505,6 +505,15 @@ ORCA_API int orca_session_export_object_mesh(
  */
 ORCA_API int orca_session_save_3mf(orca_session_t *s, const char *path);
 
+/** Active-plate publish settings, grouped by process, printer and material slot.
+ * Session-owned JSON remains valid until the next query or session destruction. */
+ORCA_API const char *orca_session_publish_options(orca_session_t *s);
+/** Export a minimal published 3MF without changing the current project.
+ * Selection JSON contains keys and materials (slot, keys, full, publish_type,
+ * publish_color). A mix requires full entries for all its components. */
+ORCA_API int orca_session_publish_3mf(orca_session_t *s, const char *path, const char *selection_json);
+
+
 typedef enum orca_model_export_format {
     ORCA_MODEL_EXPORT_STL = 0,
     ORCA_MODEL_EXPORT_STLS,

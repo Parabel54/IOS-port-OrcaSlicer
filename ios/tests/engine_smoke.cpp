@@ -401,6 +401,46 @@ static bool test_model_exports(const std::string &directory, const char *resourc
                  "generic core model, scrubbed credentials and preserved editing session"))
         return false;
 
+    // Desktop's published format is tag-less and carries only an explicit
+    // payload, separate from the editable project and its printer credentials.
+    const fs::path published = outputs / "published.3mf";
+    if (!require(orca_session_set_option(source.get(), "layer_height", "0.27") == 0, "change layer height"))
+        return false;
+    const char *menu = orca_session_publish_options(source.get());
+    if (!require(menu && std::strstr(menu, "layer_height") && !std::strstr(menu, "model-export-private-"),
+                 "review actual publishable settings without host credentials"))
+        return false;
+    for (const char *invalid : {
+             R"({"keys":["printhost_apikey"],"materials":[]})",
+             R"({"keys":["inherits"],"materials":[]})",
+             R"({"keys":["layer_height","layer_height"],"materials":[]})",
+             R"({"keys":[],"materials":[{"slot":-1,"keys":[],"full":true}]})"}) {
+        if (!require(orca_session_publish_3mf(source.get(), published.c_str(), invalid) < 0 &&
+                     !fs::exists(published), "reject invalid published settings before writing"))
+            return false;
+    }
+    const char *selection = R"({"keys":["layer_height"],"materials":[{"slot":0,"keys":[],"full":false,"publish_color":true,"publish_type":true}]})";
+    archive = {};
+    if (!require(orca_session_publish_3mf(source.get(), published.c_str(), selection) == 0 &&
+                 orca_session_publish_3mf(source.get(), published.c_str(), selection) < 0 &&
+                 mz_zip_reader_init_file(&archive, published.c_str(), 0), "create one protected published copy"))
+        return false;
+    const auto xml = entry("3D/3dmodel.model");
+    const auto local = entry("Metadata/model_settings.config");
+    const bool omitted_project = mz_zip_reader_locate_file(&archive, "Metadata/project_settings.config", nullptr, 0) < 0;
+    mz_zip_reader_end(&archive);
+    if (!require(omitted_project && xml.find("orca_published_keys") != std::string::npos &&
+                 xml.find("orca_published_material_keys") != std::string::npos &&
+                 xml.find("orca_published_config") != std::string::npos &&
+                 xml.find("layer_height = 0.27") != std::string::npos &&
+                 xml.find("wall_loops = ") == std::string::npos &&
+                 xml.find("model-export-private-") == std::string::npos &&
+                 local.find("model-export-private-") == std::string::npos &&
+                 orca_session_object_volume_count(source.get(), 0) == 3,
+                 "match desktop publish envelope, filter payload and keep live volumes"))
+        return false;
+    std::printf("PASS: selective published 3MF, excluded settings and credentials, protected destination\n");
+
     const fs::path project = outputs / "editable.3mf";
     archive = {};
     if (!require(orca_session_save_3mf(source.get(), project.c_str()) == 0 &&

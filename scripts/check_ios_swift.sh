@@ -28,6 +28,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/ElegooLinkClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/NetworkDiagnostics.swift" \
   "$ROOT/ios/OrcaSlicerApp/DesktopHelp.swift" \
+  "$ROOT/ios/OrcaSlicerApp/Publish3MF.swift" \
   "$ROOT/ios/OrcaSlicerApp/ConnectionsPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecoveryView.swift" \
@@ -77,6 +78,11 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/DesktopHelp.swift" \
   "$ROOT/ios/tests/desktop_help_smoke.swift" -o "$TEST_DIR/desktop-help"
 "$TEST_DIR/desktop-help" "$ROOT/ios/tests/desktop_help_server.py" "$ROOT/resources/data/hints.ini"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/Publish3MF.swift" \
+  "$ROOT/ios/tests/publish_3mf_smoke.swift" -o "$TEST_DIR/publish-3mf"
+"$TEST_DIR/publish-3mf"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \

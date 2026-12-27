@@ -115,6 +115,7 @@ struct OrcaRootView: View {
     @State private var showRecent = false
     @State private var recentUnavailable = false
     @State private var showProjectName = false
+    @State private var showPublish3MF = false
     @State private var projectName = ""
     @State private var layerHeight = "0.20"
     @State private var infill = "15"
@@ -464,6 +465,9 @@ struct OrcaRootView: View {
             SceneBenchmarkPanel(source: sceneBenchmarkSource)
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showPublish3MF) {
+            Publish3MFPanel(engine: engine).preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $showAbout) {
             aboutSheet
                 .presentationDetents([.medium])
@@ -722,6 +726,8 @@ struct OrcaRootView: View {
         add("zip", String(localized: "Import ZIP Archive"), file, "model") { requestDocumentPicker(.modelArchive) }
         add("library", String(localized: "Model library"), file, "add primitive handy cube cylinder") { showModelLibrary = true }
         add("save", String(localized: "Save project"), file, "3mf", enabled: model) { promptProjectName() }
+        add("publish-3mf", String(localized: "Publish 3MF"), file, "publish embedded settings material export Files",
+            enabled: engine.canPublish3MF) { showPublish3MF = true }
         add("config", String(localized: "Import configuration"), file, "settings preset") { requestDocumentPicker(.settings(preset: nil)) }
         add("undo", String(localized: "Undo"), edit, enabled: engine.canUndo) { engine.undo(); status = engine.lastMessage }
         add("redo", String(localized: "Redo"), edit, enabled: engine.canRedo) { engine.redo(); status = engine.lastMessage }
@@ -3558,6 +3564,9 @@ struct OrcaRootView: View {
             var project: [UIMenuElement] = [
                 UIAction(title: "Save project…", attributes: engine.hasModel ? [] : .disabled) { _ in
                     promptProjectName()
+                },
+                UIAction(title: String(localized: "Publish 3MF…"), attributes: engine.canPublish3MF && !isSlicing ? [] : .disabled) { _ in
+                    showPublish3MF = true
                 }
             ]
             let exportAttributes: UIMenuElement.Attributes = engine.hasModelsToExport &&
@@ -6226,7 +6235,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        documentPicker != nil || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {

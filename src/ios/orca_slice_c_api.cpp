@@ -46,6 +46,7 @@
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/Flow.hpp"
 #include "libslic3r/IMEXHelpers.hpp"
+#include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/IMEXZones.hpp"
 #include "libslic3r/format.hpp"
 #include "libslic3r/LayOnFace.hpp"
@@ -176,6 +177,7 @@ struct orca_session {
     std::string bed_texture_cache;
     std::string selected_printer_cache;
     std::string selected_process_cache;
+    std::string publication_json;
     std::string selected_filament_cache;
 
     // Settings browser caches (keys / enum lists valid until next refresh)
@@ -3712,6 +3714,304 @@ int orca_session_save_3mf(orca_session_t *s, const char *path)
     }
 }
 
+} // extern "C"
+
+namespace {
+using PublishJSON = nlohmann::json;
+
+template <typename Config> void strip_mobile_connections(Config &config)
+{
+    for (const auto &key : config.keys())
+        if (is_printer_connection_option(key))
+            config.erase(key);
+}
+
+static std::string publish_string_at(const DynamicPrintConfig &cfg, const char *key, size_t i)
+{
+    const auto *option = cfg.option<ConfigOptionStrings>(key);
+    return option && i < option->size() ? option->values[i] : std::string();
+}
+
+// A mobile editing session holds active values (including unsaved overrides).
+// Reopen the printer's variant layout and put compacted values back in the
+// exact column used to print. Never replace the project's slot count.
+static DynamicPrintConfig mobile_publish_config(orca_session &session, DynamicPrintConfig &baseline)
+{
+    const auto &cfg = session.config;
+    DynamicPrintConfig output = cfg;
+    strip_mobile_connections(output);
+    const auto *colors = cfg.option<ConfigOptionStrings>("filament_colour");
+    if (!session.presets_loaded || !session.preset_bundle || !colors ||
+        colors->size() != session.preset_bundle->filament_presets.size())
+        return output;
+    baseline = session.preset_bundle->full_config_secure();
+    const auto *layout = baseline.option<ConfigOptionInts>("filament_self_index");
+    const auto *active = cfg.option<ConfigOptionInts>("filament_self_index");
+    if (!layout || layout->size() <= colors->size() || (active && active->size() == layout->size()))
+        return output;
+    for (const auto *key : {"filament_self_index", "filament_extruder_variant"})
+        if (const auto *opt = baseline.option(key))
+            output.set_key_value(key, opt->clone());
+    for (const auto &key : filament_options_with_variant) {
+        if (key == "filament_extruder_variant" || key == "filament_self_index") continue;
+        const auto *current = dynamic_cast<const ConfigOptionVectorBase *>(cfg.option(key));
+        const auto *base = dynamic_cast<const ConfigOptionVectorBase *>(baseline.option(key));
+        if (!current || !base || current->size() != colors->size() || base->size() != layout->size()) continue;
+        output.set_key_value(key, base->clone());
+        auto *dest = dynamic_cast<ConfigOptionVectorBase *>(output.option(key));
+        for (size_t slot = 0; slot < colors->size(); ++slot) {
+            auto col = publish_resolved_column(output, slot).file_column;
+            if (col && *col < dest->size())
+                dest->set_at(current, *col, slot);
+        }
+    }
+    return output;
+}
+
+struct MobilePublication {
+    DynamicPrintConfig baseline;
+    DynamicPrintConfig cfg;
+    PublishJSON settings = PublishJSON::array(), materials = PublishJSON::array();
+
+    explicit MobilePublication(orca_session &session) : cfg(mobile_publish_config(session, baseline))
+    {
+        auto add = [&](PublishJSON &list, const std::string &key, const std::string &section,
+                       std::optional<size_t> slot, std::optional<size_t> variant) {
+            const ConfigOptionDef *def = lookup_option_def(key.c_str());
+            const auto *opt = cfg.option(key);
+            if (!def || !opt || opt->is_nil() || def->readonly || publish_structural_keys().count(key) ||
+                is_printer_connection_option(key)) return;
+            const auto *vec = dynamic_cast<const ConfigOptionVectorBase *>(opt);
+            const auto *original = baseline.option(key);
+            const auto *base_vec = dynamic_cast<const ConfigOptionVectorBase *>(original);
+            const bool by_variant = !slot && vec && (print_options_with_variant.count(key) || publishable_printer_keys().count(key));
+            const size_t count = by_variant ? vec->size() : 1;
+            const std::string label = !def->full_label.empty() ? def->full_label : !def->label.empty() ? def->label : key;
+            const std::string group = def->category.empty() ? section : section + " · " + def->category;
+            const bool indexed = by_variant || (slot && vec);
+            auto values = indexed ? vec->vserialize() : std::vector<std::string>{opt->serialize()};
+            auto previous = indexed && base_vec ? base_vec->vserialize() :
+                original ? std::vector<std::string>{original->serialize()} : std::vector<std::string>{};
+            for (size_t i = 0; i < count; ++i) {
+                size_t column = i;
+                if (slot && vec)
+                    column = filament_options_with_variant.count(key) ? variant.value_or(*slot) : *slot;
+                if (column >= values.size()) continue;
+                std::string title = label;
+                if (by_variant && count > 1) {
+                    auto name = publish_string_at(cfg, publishable_printer_keys().count(key) ?
+                        "printer_extruder_variant" : "print_extruder_variant", i);
+                    title += " · " + std::to_string(i + 1) + (name.empty() ? "" : " " + name);
+                }
+                list.push_back({{"key", by_variant ? key + "#" + std::to_string(i) : key},
+                    {"group", group}, {"label", title}, {"value", values[column]},
+                    {"dirty", column < previous.size() && previous[column] != values[column]}});
+            }
+        };
+        std::set<std::string> seen;
+        for (const auto &key : Preset::print_options())
+            if (seen.insert(key).second && !publishable_printer_keys().count(key))
+                add(settings, key, "Process", {}, {});
+        for (const auto &key : publishable_printer_keys())
+            add(settings, key, "Printer", {}, {});
+        const auto *colors = cfg.option<ConfigOptionStrings>("filament_colour");
+        const auto *mixed = cfg.option<ConfigOptionBools>("filament_is_mixed");
+        for (size_t i = 0; colors && i < colors->size(); ++i) {
+            std::string name = orca_session_filament_slot_name(&session, int(i));
+            if (name.empty()) name = publish_string_at(cfg, "filament_settings_id", i);
+            PublishJSON item = {{"slot", i}, {"name", name}, {"type", publish_string_at(cfg, "filament_type", i)},
+                {"color", colors->values[i]}, {"settings", PublishJSON::array()}};
+            if (mixed && i < mixed->size() && mixed->values[i]) {
+                item["components"] = parse_mixed_components(publish_string_at(cfg, "filament_mixed_components", i));
+            } else {
+                const auto column = publish_resolved_column(cfg, i).file_column;
+                seen.clear();
+                for (const auto &key : Preset::filament_options())
+                    if (key != "filament_type" && key != "filament_colour" && seen.insert(key).second)
+                        add(item["settings"], key, "Filament", i, column);
+            }
+            materials.push_back(std::move(item));
+        }
+    }
+
+    static std::vector<std::string> checked_keys(const PublishJSON &selection, const PublishJSON &items)
+    {
+        std::set<std::string> allowed;
+        for (const auto &item : items)
+            allowed.insert(item.at("key").get<std::string>());
+        auto keys = selection.at("keys").get<std::vector<std::string>>();
+        for (const auto &key : keys)
+            if (!allowed.erase(key))
+                throw std::runtime_error("The selection contains a duplicate or unavailable setting");
+        return keys;
+    }
+
+    void populate(ModelInfo &metadata, const PublishJSON &selection) const
+    {
+        const auto keys = checked_keys(selection, settings);
+        const auto &requests = selection.at("materials");
+        if (!requests.is_array()) throw std::runtime_error("Invalid material selection");
+        std::map<size_t, PublishJSON> slots;
+        std::set<size_t> components;
+        for (const auto &request : requests) {
+            const auto slot = request.at("slot").get<size_t>();
+            if (!request.at("slot").is_number_integer() || slot >= materials.size() ||
+                !slots.emplace(slot, request).second)
+                throw std::runtime_error("Invalid or repeated filament slot");
+            const auto &item = materials[slot];
+            if (item.contains("components")) {
+                if (!request.at("full").get<bool>() || item.at("components").empty())
+                    throw std::runtime_error("Publish a complete mix and its component filaments");
+                for (size_t id : item.at("components").get<std::vector<size_t>>()) {
+                    if (!id || id > materials.size() || materials[id - 1].contains("components"))
+                        throw std::runtime_error("A mix refers to a missing or mixed component");
+                    components.insert(id - 1);
+                }
+            }
+        }
+        // Do not silently expand a partial request. Full presets can include
+        // custom G-code, so every component must have been confirmed in the UI.
+        for (auto slot : components)
+            if (!slots.count(slot) || !slots.at(slot).at("full").get<bool>())
+                throw std::runtime_error("Confirm full publishing of the component filaments");
+
+        std::vector<PublishedMaterialEntry> entries;
+        for (const auto &[slot, request] : slots) {
+            const auto &item = materials[slot];
+            PublishedMaterialEntry entry;
+            entry.slot = int(slot);
+            entry.filament_type = item.at("type").get<std::string>();
+            entry.filament_vendor = publish_string_at(cfg, "filament_vendor", slot);
+            entry.filament_id = publish_string_at(cfg, "filament_ids", slot);
+            entry.keys = checked_keys(request, item.at("settings"));
+            bool mixed = item.contains("components");
+            if (mixed) {
+                entry.keys.assign(publish_mixed_keys().begin(), publish_mixed_keys().end());
+            } else {
+                entry.preset_name = item.at("name").get<std::string>();
+                entry.full = request.at("full").get<bool>();
+                if (entry.full) {
+                    entry.keys.clear();
+                    for (const auto &key : Preset::filament_options())
+                        if (!publish_structural_keys().count(key) && !is_printer_connection_option(key))
+                            entry.full_keys.emplace_back(key);
+                    entry.full_keys.emplace_back("filament_colour");
+                }
+                if ((entry.full || request.at("publish_type").get<bool>()) && !entry.filament_type.empty()) {
+                    entry.publish_type = true;
+                    entry.publish_type_value = normalize_filament_type(entry.filament_type);
+                }
+            }
+            const auto color = item.at("color").get<std::string>();
+            ColorRGB decoded;
+            if ((mixed || entry.full || request.at("publish_color").get<bool>()) && decode_color(color, decoded)) {
+                entry.publish_color = true;
+                entry.color = color;
+            }
+            if (entry.full || !entry.keys.empty() || entry.publish_type || entry.publish_color)
+                entries.emplace_back(std::move(entry));
+        }
+        if (keys.empty() && entries.empty())
+            throw std::runtime_error("Choose a setting or a material to publish");
+        publish_normalize_material_entries(entries, cfg);
+        auto materials_json = PublishJSON::array();
+        for (const auto &e : entries)
+            materials_json.push_back({{"material", {{"filament_type", e.filament_type}, {"filament_vendor", e.filament_vendor},
+                {"filament_id", e.filament_id}, {"setting_id", e.setting_id}, {"name", e.preset_name}}},
+                {"slot", e.slot}, {"keys", e.keys}, {"full", e.full}, {"full_keys", e.full_keys},
+                {"publish_type", e.publish_type}, {"type", e.publish_type_value}, {"publish_color", e.publish_color}, {"color", e.color}});
+
+        auto &items = metadata.metadata_items;
+        items[ORCA_PUBLISHED_TAG] = "1";
+        items[ORCA_PUBLISHED_KEYS_TAG] = PublishJSON(keys).dump();
+        items[ORCA_PUBLISHED_MATERIAL_TAG] = materials_json.dump();
+        const auto filtered = filter_published_config(cfg, keys, entries);
+        auto &payload = items[ORCA_PUBLISHED_CONFIG_TAG];
+        for (const auto &key : filtered.keys()) {
+            const std::string value = filtered.opt_serialize(key);
+            if (value.find_first_of("\r\n") == std::string::npos)
+                payload += key + " = " + value + "\n";
+        }
+        const auto *ids = cfg.option<ConfigOptionInts>("printer_extruder_id");
+        const auto *variants = cfg.option<ConfigOptionStrings>("printer_extruder_variant");
+        const auto *print_ids = cfg.option<ConfigOptionInts>("print_extruder_id");
+        const auto *print_variants = cfg.option<ConfigOptionStrings>("print_extruder_variant");
+        if (ids && variants && print_ids && print_variants)
+            items[ORCA_PUBLISHED_LAYOUT_TAG] = PublishJSON{{"extruder_ids", ids->values}, {"variants", variants->values},
+                {"print_extruder_ids", print_ids->values}, {"print_variants", print_variants->values}}.dump();
+    }
+};
+} // namespace
+
+extern "C" {
+
+const char *orca_session_publish_options(orca_session_t *s)
+{
+    if (!s || !s->has_model) return nullptr;
+    s->clear_error();
+    try {
+        ensure_default_config(s);
+        MobilePublication options(*s);
+        const auto actions = s->model.plates_custom_gcodes.find(s->model.curr_plate_index);
+        const bool has_actions = actions != s->model.plates_custom_gcodes.end() && !actions->second.gcodes.empty();
+        s->publication_json = PublishJSON{{"includesPlateCode", has_actions}, {"settings", std::move(options.settings)},
+            {"materials", std::move(options.materials)}}.dump();
+        return s->publication_json.c_str();
+    } catch (const std::exception &error) {
+        s->set_error(error.what());
+    } catch (...) {
+        s->set_error("Could not read publishable settings");
+    }
+    return nullptr;
+}
+
+int orca_session_publish_3mf(orca_session_t *s, const char *path, const char *selection_json)
+{
+    if (!s || !s->has_model || !path || !*path || !selection_json) return -1;
+    s->clear_error();
+    try {
+        if (fs::exists(path)) throw std::runtime_error("Choose a new filename for the published copy");
+        ensure_default_config(s);
+        MobilePublication publication(*s);
+        // A fresh model avoids modifying the working project's metadata, SVG
+        // archive paths, undo history and backup location, even on failure.
+        Model output;
+        output.model_info = std::make_shared<ModelInfo>();
+        publication.populate(*output.model_info, PublishJSON::parse(selection_json));
+        PlateData plate{};
+        plate.plate_index = 0;
+        const auto events = s->model.plates_custom_gcodes.find(s->model.curr_plate_index);
+        if (events != s->model.plates_custom_gcodes.end())
+            output.plates_custom_gcodes.emplace(0, events->second);
+        for (const auto *object : s->model.objects) {
+            const int index = int(output.objects.size());
+            auto *copy = output.add_object(*object);
+            strip_mobile_connections(copy->config);
+            for (auto &[range, config] : copy->layer_config_ranges)
+                strip_mobile_connections(config);
+            for (auto *volume : copy->volumes)
+                strip_mobile_connections(volume->config);
+            for (size_t i = 0; i < copy->instances.size(); ++i)
+                plate.objects_and_instances.emplace_back(index, int(i));
+        }
+        StoreParams params;
+        params.path = path;
+        params.model = &output;
+        params.config = &publication.cfg;
+        params.plate_data_list.push_back(&plate);
+        params.strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh | SaveStrategy::Silence |
+                          SaveStrategy::Zip64 | SaveStrategy::SkipAuxiliary | SaveStrategy::MinimalPublished;
+        if (!store_bbs_3mf(params))
+            throw std::runtime_error("Could not write the published 3MF");
+        return 0;
+    } catch (const std::exception &error) {
+        s->set_error(error.what());
+    } catch (...) {
+        s->set_error("Could not publish this plate");
+    }
+    return -2;
+}
+
 int orca_session_export_models(orca_session_t *s, orca_model_export_format_t format,
                                const char *const *snapshots, int plate_count, int active_plate,
                                const char *destination)
@@ -3754,12 +4054,6 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
             }
         };
 
-        const auto strip_connection_options = [](auto &config) {
-            for (const auto &key : config.keys())
-                if (is_printer_connection_option(key))
-                    config.erase(key);
-        };
-
         TriangleMesh combined;
         Model archive_model;
         std::vector<PlateData> plates(size_t(plate_count), PlateData{});
@@ -3797,11 +4091,11 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
                     const int object_index = int(archive_model.objects.size());
                     ModelObject *copy = archive_model.add_object(*object);
                     copy->translate_instances(plate_offset);
-                    strip_connection_options(copy->config);
+                    strip_mobile_connections(copy->config);
                     for (auto &[range, config] : copy->layer_config_ranges)
-                        strip_connection_options(config);
+                        strip_mobile_connections(config);
                     for (ModelVolume *volume : copy->volumes)
-                        strip_connection_options(volume->config);
+                        strip_mobile_connections(volume->config);
                     for (size_t instance = 0; instance < copy->instances.size(); ++instance)
                         plate.objects_and_instances.emplace_back(object_index, int(instance));
                 } else {
@@ -3831,7 +4125,7 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
 
         if (is_3mf) {
             DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
-            strip_connection_options(config);
+            strip_mobile_connections(config);
 
             StoreParams params;
             params.path = staged_file.string();

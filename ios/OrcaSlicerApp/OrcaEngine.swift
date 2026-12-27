@@ -3975,6 +3975,87 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
+    var canPublish3MF: Bool {
+        #if ORCA_LINKED
+        hasModel && presetsLoaded && !sessionBusy && !presetsLoading && !sliceRunning
+        #else
+        false
+        #endif
+    }
+
+    @MainActor
+    func published3MFOptions() async -> Publish3MFOptions? {
+        #if ORCA_LINKED
+        guard canPublish3MF, let session else {
+            lastMessage = String(localized: "Load the preset catalog and add a model before publishing a 3MF.")
+            return nil
+        }
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Reading publishable settings…")
+        defer { sessionBusy = false }
+        let bits = UInt(bitPattern: session)
+        let options = await Task.detached(priority: .userInitiated) {
+            let worker = OpaquePointer(bitPattern: bits)
+            guard let text = orca_session_publish_options(worker) else { return nil as Publish3MFOptions? }
+            return try? JSONDecoder().decode(Publish3MFOptions.self, from: Data(String(cString: text).utf8))
+        }.value
+        if options == nil {
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+                ?? String(localized: "Could not read publishable settings.")
+        }
+        return options
+        #else
+        lastMessage = String(localized: "Published 3MF export requires the native engine.")
+        return nil
+        #endif
+    }
+
+    @MainActor
+    func exportPublished3MF(name: String, request: Publish3MFSelection.Request) async -> URL? {
+        #if ORCA_LINKED
+        guard canPublish3MF, let session else {
+            lastMessage = String(localized: "Wait for the current operation to finish before exporting a 3MF.")
+            return nil
+        }
+        guard let stem = Publish3MFSelection.fileStem(name) else {
+            lastMessage = String(localized: "Choose a shorter 3MF name without path separators or a .gcode ending.")
+            return nil
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let output = directory.appendingPathComponent(stem).appendingPathExtension("3mf")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Exporting published 3MF…")
+        defer { sessionBusy = false }
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+                let selectionJSON = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+                let worker = OpaquePointer(bitPattern: bits)
+                let code = output.path.withCString { path in
+                    selectionJSON.withCString { orca_session_publish_3mf(worker, path, $0) }
+                }
+                guard code == 0 else {
+                    let error = orca_session_last_error(worker).map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+                    throw SliceError(message: error ?? String(localized: "Could not export the published 3MF."))
+                }
+                guard let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                return output
+            }.value
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            lastMessage = error.localizedDescription
+            return nil
+        }
+        #else
+        lastMessage = String(localized: "Published 3MF export requires the native engine.")
+        return nil
+        #endif
+    }
+
     /// Save each selected plate in its own directory. A failed write never
     /// replaces an earlier 3MF or clears the plate being edited.
     @MainActor
