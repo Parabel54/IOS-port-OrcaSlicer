@@ -300,10 +300,12 @@ final class OrcaEngine: ObservableObject {
         let end: Double
         let step: Double
         var title: String? = nil
+        var motion: MotionCalibrationRequest? = nil
 
         #if ORCA_LINKED
         func apply(to worker: OpaquePointer) -> Bool {
-            orca_session_set_calib(worker, Int32(mode), start, end, step) == 0
+            if let motion { return motion.apply(to: worker, prepare: false) == 0 }
+            return orca_session_set_calib(worker, Int32(mode), start, end, step) == 0
         }
         #endif
     }
@@ -2973,15 +2975,25 @@ final class OrcaEngine: ObservableObject {
             return .failed
         }
 
-        recordUndoSnapshot(snapshot, label: request.kind.title)
         let mode = request.kind == .vfa ? Int(ORCA_TOWER_VFA.rawValue) : Int(ORCA_TOWER_MAX_FLOW.rawValue)
         let title = String.localizedStringWithFormat(
             String(localized: "%@ %.3g–%.3g %@, step %.3g, %.2f mm layer height"),
             request.kind.title, request.start, result.end, request.kind.unit, request.step, result.layer_height)
-        calibration = CalibrationSweep(mode: mode, start: result.engine_start, end: result.engine_end,
-                                       step: result.engine_step, title: title)
+        let sweep = CalibrationSweep(mode: mode, start: result.engine_start, end: result.engine_end,
+                                     step: result.engine_step, title: title)
+        finishCalibrationTower(sweep, snapshot: snapshot, name: request.kind.title)
+        return .prepared
+        #else
+        lastMessage = "Engine not linked"
+        return .failed
+        #endif
+    }
+
+    private func finishCalibrationTower(_ sweep: CalibrationSweep, snapshot: URL, name: String) {
+        recordUndoSnapshot(snapshot, label: name)
+        calibration = sweep
         hasModel = true
-        modelName = request.kind.title
+        modelName = name
         selectedObjectIndex = 0
         explodeFactor = 0
         optionReadCache.removeAll()
@@ -2991,11 +3003,133 @@ final class OrcaEngine: ObservableObject {
         refreshMesh()
         refreshBounds()
         refreshModelInfo()
-        lastMessage = title
-        return .prepared
+        lastMessage = sweep.title ?? name
+    }
+
+    enum MotionCalibrationKind: Int, CaseIterable, Sendable {
+        case frequency = 10, damping = 11, cornering = 12
+
+        var title: String {
+            switch self {
+            case .frequency: String(localized: "Input shaping frequency")
+            case .damping: String(localized: "Input shaping damping")
+            case .cornering: String(localized: "Cornering")
+            }
+        }
+    }
+
+    enum CorneringKind {
+        case classicJerk, squareCornerVelocity, junctionDeviation
+
+        var title: String {
+            switch self {
+            case .classicJerk: String(localized: "Classic jerk")
+            case .squareCornerVelocity: String(localized: "Square corner velocity")
+            case .junctionDeviation: String(localized: "Junction deviation")
+            }
+        }
+
+        var unit: String { self == .junctionDeviation ? "mm" : "mm/s" }
+        var warningLimit: Double { self == .junctionDeviation ? 0.25 : 20 }
+    }
+
+    struct MotionCalibrationCapabilities {
+        var shapers: [String] = []
+        var firmware = ""
+        var cornering: CorneringKind?
+
+        var sharedFrequency: Bool { firmware == "reprapfirmware" }
+    }
+
+    func motionCalibrationCapabilities() -> MotionCalibrationCapabilities {
+        #if ORCA_LINKED
+        guard !sessionBusy, !sliceRunning, !presetsLoading, let session else { return .init() }
+        let shapers = String(cString: orca_session_motion_shapers(session))
+            .split(separator: " ").map(String.init)
+        let cornering: CorneringKind?
+        switch orca_session_cornering_kind(session) {
+        case ORCA_CORNERING_CLASSIC_JERK: cornering = .classicJerk
+        case ORCA_CORNERING_SQUARE_CORNER_VELOCITY: cornering = .squareCornerVelocity
+        case ORCA_CORNERING_JUNCTION_DEVIATION: cornering = .junctionDeviation
+        default: cornering = nil
+        }
+        return .init(shapers: shapers, firmware: getOption("gcode_flavor") ?? "", cornering: cornering)
+        #else
+        return .init()
+        #endif
+    }
+
+    struct MotionCalibrationRequest: Sendable {
+        let kind: MotionCalibrationKind
+        var model: Int32 = 0
+        var shaper = ""
+        var start: Double = 0
+        var end: Double = 0
+        var xStart: Double = 0
+        var xEnd: Double = 0
+        var yStart: Double = 0
+        var yEnd: Double = 0
+
+        #if ORCA_LINKED
+        func apply(to worker: OpaquePointer, prepare: Bool) -> Int32 {
+            shaper.withCString { shaper in
+                var request = orca_motion_calibration_t(kind: orca_motion_calibration_kind_t(rawValue: UInt32(kind.rawValue)),
+                    model: model, shaper: shaper, start: start, end: end,
+                    x_start: xStart, x_end: xEnd, y_start: yStart, y_end: yEnd)
+                return prepare ? orca_session_prepare_motion_calibration(worker, &request)
+                    : orca_session_restore_motion_calibration(worker, &request)
+            }
+        }
+        #endif
+    }
+
+    @MainActor
+    func prepareMotionCalibration(_ request: MotionCalibrationRequest) async -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        let unit = request.kind == .cornering ? motionCalibrationCapabilities().cornering?.unit : nil
+        let snapshot = undoSnapshotURL(prefix: "calibration")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Preparing calibration tower…")
+        defer { sessionBusy = false }
+        let error = await Task.detached(priority: .userInitiated) { () -> String? in
+            let worker = OpaquePointer(bitPattern: bits)!
+            guard Self.writeUndoSnapshot(session: worker, to: snapshot) else {
+                return String(localized: "Could not save an Undo step. Check available storage.")
+            }
+            guard request.apply(to: worker, prepare: true) == 0 else {
+                try? FileManager.default.removeItem(at: snapshot)
+                return orca_session_last_error(worker).map { String(cString: $0) } ?? ""
+            }
+            return nil
+        }.value
+        if let error {
+            lastMessage = error.isEmpty ? String(localized: "Could not prepare the calibration tower.") : error
+            return false
+        }
+        let title: String
+        switch request.kind {
+        case .frequency:
+            title = String.localizedStringWithFormat(
+                String(localized: "%@ · X %.3g–%.3g Hz · Y %.3g–%.3g Hz · damping %.3g"),
+                request.kind.title, request.xStart, request.xEnd, request.yStart, request.yEnd, request.start)
+        case .damping:
+            title = String.localizedStringWithFormat(
+                String(localized: "%@ %.3g–%.3g · X %.3g Hz · Y %.3g Hz"),
+                request.kind.title, request.start, request.end, request.xStart, request.yStart)
+        case .cornering:
+            title = String.localizedStringWithFormat(
+                String(localized: "%@ %.3g–%.3g %@"), request.kind.title, request.start, request.end, unit ?? "")
+        }
+        let sweep = CalibrationSweep(mode: request.kind.rawValue, start: request.start, end: request.end, step: 0,
+                                     title: title, motion: request)
+        finishCalibrationTower(sweep, snapshot: snapshot, name: request.kind.title)
+        return true
         #else
         lastMessage = "Engine not linked"
-        return .failed
+        return false
         #endif
     }
 

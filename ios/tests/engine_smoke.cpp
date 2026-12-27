@@ -184,6 +184,125 @@ static bool test_calibration_towers(const std::string &directory, const char *re
     return true;
 }
 
+static bool test_motion_calibration(const std::string &directory, const char *resources)
+{
+    using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
+    Session session(orca_session_create(resources), orca_session_destroy);
+    if (!session) return false;
+    auto *s = session.get();
+    const auto require = [s](bool success, const char *message) {
+        if (!success)
+            std::fprintf(stderr, "Motion calibration %s: %s\n", message, orca_session_last_error(s));
+        return success;
+    };
+    const char *options[][2] = {
+        {"gcode_flavor", "klipper"}, {"use_relative_e_distances", "1"}, {"layer_change_gcode", "G92 E0"},
+        {"nozzle_diameter", "0.4"}, {"layer_height", "0.25"}, {"initial_layer_print_height", "0.2"},
+        {"printable_area", "0x0,220x0,220x220,0x220"}, {"printable_height", "250"}
+    };
+    for (const auto &option : options)
+        if (!require(orca_session_set_option(s, option[0], option[1]) == 0, option[0]))
+            return false;
+    if (!require(orca_session_add_primitive(s, 0, 5, 5, 5) == 0 &&
+                 orca_session_cornering_kind(s) == ORCA_CORNERING_SQUARE_CORNER_VELOCITY &&
+                 std::string(orca_session_motion_shapers(s)).find("MZV") != std::string::npos, "Klipper capabilities"))
+        return false;
+
+    orca_motion_calibration_t frequency{ORCA_MOTION_FREQUENCY, 0, "MZV", 0.15, 0, 20, 55, 30, 80};
+    orca_motion_calibration_t invalid = frequency;
+    invalid.y_end = std::numeric_limits<double>::infinity();
+    if (!require(orca_session_prepare_motion_calibration(s, &invalid) < 0, "rejects a nonfinite sweep"))
+        return false;
+    invalid = frequency;
+    invalid.shaper = "DAA";
+    if (!require(orca_session_prepare_motion_calibration(s, &invalid) < 0 && orca_session_get_calib_mode(s) == 0 &&
+                 orca_session_object_count(s) == 1, "rejects an unsupported shaper without changing the plate"))
+        return false;
+
+    const auto slice = [&](const char *filename) {
+        const std::string path = directory + "/" + filename;
+        if (!require(orca_session_slice_to_gcode(s, path.c_str()) == 0, filename))
+            return std::string();
+        std::ifstream exported(path);
+        return std::string(std::istreambuf_iterator<char>(exported), {});
+    };
+    const auto sweeps = [](const std::string &gcode, const std::string &command, const std::string &parameter,
+                           double lower, double upper, double tolerance) {
+        std::istringstream lines(gcode);
+        std::string line;
+        bool found_lower = false;
+        while (std::getline(lines, line)) {
+            if (line.rfind(command, 0) != 0) continue;
+            const size_t field = line.find(parameter);
+            if (field == std::string::npos) continue;
+            const double value = std::strtod(line.c_str() + field + parameter.size(), nullptr);
+            if (found_lower && std::abs(value - upper) <= tolerance) return true;
+            if (std::abs(value - lower) <= tolerance) found_lower = true;
+        }
+        return false;
+    };
+
+    const std::string snapshot = directory + "/motion-frequency.3mf";
+    char value[64]{};
+    if (!require(orca_session_prepare_motion_calibration(s, &frequency) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_MOTION_FREQUENCY &&
+                 orca_session_get_option(s, "layer_height", value, sizeof(value)) == 0 &&
+                 std::abs(std::strtod(value, nullptr) - 0.2) < 1e-6 &&
+                 orca_session_snapshot(s, snapshot.c_str()) == 0 && orca_session_clear_calib(s) == 0 &&
+                 orca_session_restore_snapshot(s, snapshot.c_str()) == 0 &&
+                 orca_session_restore_motion_calibration(s, &frequency) == 0, "frequency model and restored two-axis sweep"))
+        return false;
+    const std::string klipper = slice("motion-frequency.gcode");
+    if (!require(klipper.find("SET_INPUT_SHAPER SHAPER_TYPE=MZV DAMPING_RATIO_X=0.150 DAMPING_RATIO_Y=0.150") != std::string::npos &&
+                 sweeps(klipper, "SET_INPUT_SHAPER", "SHAPER_FREQ_X=", 20, 55, 2.0) &&
+                 sweeps(klipper, "SET_INPUT_SHAPER", "SHAPER_FREQ_Y=", 30, 80, 2.0), "independent Klipper frequency ramps"))
+        return false;
+
+    const orca_motion_calibration_t cornering{ORCA_MOTION_CORNERING, 2, nullptr, 0.10, 0.25, 0, 0, 0, 0};
+    const orca_motion_calibration_t damping{ORCA_MOTION_DAMPING, 1, "ZVD", 0.1, 0.4, 32, 0, 89, 0};
+    if (!require(orca_session_set_option(s, "gcode_flavor", "reprapfirmware") == 0 &&
+                 orca_session_cornering_kind(s) == ORCA_CORNERING_UNSUPPORTED &&
+                 orca_session_prepare_motion_calibration(s, &cornering) < 0 &&
+                 orca_session_prepare_motion_calibration(s, &damping) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_MOTION_DAMPING, "RepRapFirmware's shared-frequency damping mode"))
+        return false;
+    const std::string reprap = slice("motion-damping.gcode");
+    if (!require(reprap.find("M593 P\"ZVD\" F32.00") != std::string::npos && reprap.find("M593 P\"ZVD\" F89.00") == std::string::npos &&
+                 sweeps(reprap, "M593", " S", 0.1, 0.4, 0.02), "RepRapFirmware damping ramps using one frequency"))
+        return false;
+
+    invalid = cornering;
+    invalid.end = 0.301;
+    if (!require(orca_session_set_option(s, "gcode_flavor", "marlin2") == 0 &&
+                 orca_session_set_option(s, "machine_max_junction_deviation", "0.15") == 0 &&
+                 orca_session_cornering_kind(s) == ORCA_CORNERING_JUNCTION_DEVIATION &&
+                 orca_session_prepare_motion_calibration(s, &invalid) < 0 &&
+                 orca_session_prepare_motion_calibration(s, &cornering) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_MOTION_CORNERING, "Marlin junction deviation and SCV-V2 model"))
+        return false;
+    const std::string marlin = slice("motion-cornering.gcode");
+    if (!require(sweeps(marlin, "M205 J", " J", 0.1, 0.25, 0.02), "Marlin junction deviation ramps across the tower"))
+        return false;
+
+    if (!require(orca_session_set_option(s, "gcode_flavor", "marlin") == 0 &&
+                 orca_session_prepare_motion_calibration(s, &frequency) < 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_MOTION_CORNERING,
+                 "legacy Marlin rejects input shaping without replacing the active test"))
+        return false;
+    if (!require(orca_session_set_option(s, "gcode_flavor", "klipper") == 0 &&
+                 orca_session_set_option(s, "belt_printer", "1") == 0 &&
+                 orca_session_set_option(s, "belt_slice_rotation", "x") == 0 &&
+                 orca_session_set_option(s, "belt_slice_rotation_angle", "45") == 0 &&
+                 orca_session_prepare_motion_calibration(s, &frequency) == 0 &&
+                 orca_session_get_object_option(s, 0, "enable_support", value, sizeof(value)) == 0 &&
+                 std::string(value) == "1" &&
+                 orca_session_get_object_option(s, 0, "brim_type", value, sizeof(value)) == 0 &&
+                 std::string(value) == "no_brim", "tilted belt uses a per-object support wedge with vase mode"))
+        return false;
+    std::printf("PASS: bundled motion models, firmware validation, snapshot restore and native sweeps\n");
+    return true;
+}
+
 static bool test_model_exports(const std::string &directory, const char *resources)
 {
     namespace fs = std::filesystem;
@@ -480,7 +599,8 @@ int main(int argc, char **argv)
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
-    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) || !test_calibration_towers(directory, argv[2]))
+    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
+        !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]))
         return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";

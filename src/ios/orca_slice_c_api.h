@@ -864,6 +864,41 @@ ORCA_API int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kin
                                        double start, double end, double step, int resize,
                                        int auto_adjust, int accept_adjustment, orca_tower_result_t *result);
 
+typedef enum orca_motion_calibration_kind {
+    ORCA_MOTION_FREQUENCY = 10,
+    ORCA_MOTION_DAMPING = 11,
+    ORCA_MOTION_CORNERING = 12
+} orca_motion_calibration_kind_t;
+
+typedef enum orca_cornering_kind {
+    ORCA_CORNERING_UNSUPPORTED = 0,
+    ORCA_CORNERING_CLASSIC_JERK,
+    ORCA_CORNERING_SQUARE_CORNER_VELOCITY,
+    ORCA_CORNERING_JUNCTION_DEVIATION
+} orca_cornering_kind_t;
+
+typedef struct orca_motion_calibration {
+    orca_motion_calibration_kind_t kind;
+    int model;                 /* 0: Ringing Tower, 1: Fast Tower, 2: SCV-V2 (cornering only) */
+    const char *shaper;         /* firmware shaper token; unused for cornering */
+    double start, end;         /* damping range or cornering range; frequency uses start as fixed damping */
+    double x_start, x_end;     /* frequency range in Hz; damping uses x_start as fixed frequency */
+    double y_start, y_end;     /* as above; ignored on RepRapFirmware, which shares both axes */
+} orca_motion_calibration_t;
+
+/** Space-separated shaper tokens for the current firmware, or an empty string.
+ * The returned string has static storage. */
+ORCA_API const char *orca_session_motion_shapers(const orca_session_t *s);
+ORCA_API orca_cornering_kind_t orca_session_cornering_kind(const orca_session_t *s);
+
+/** Apply the official desktop motion tower model and its calibration setup.
+ * Request strings are copied during the call. Only success changes the plate.
+ */
+ORCA_API int orca_session_prepare_motion_calibration(orca_session_t *s, const orca_motion_calibration_t *request);
+
+/** Restore a motion sweep alongside an already restored model/config snapshot. */
+ORCA_API int orca_session_restore_motion_calibration(orca_session_t *s, const orca_motion_calibration_t *request);
+
 /**
  * Per-object config override (ModelObject::config) — desktop Object Settings.
  * index: object index. set: strictly deserialize a supported key into object config.

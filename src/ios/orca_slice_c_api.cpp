@@ -5545,19 +5545,21 @@ static void resolve_vfa_tower(const orca_session_t &session, const DynamicPrintC
     }
 }
 
-static void prepare_tower_belt_support(DynamicPrintConfig &config, ModelObject &object)
+static bool prepare_tower_belt_support(DynamicPrintConfig &config, ModelObject &object, bool flip_ringing_tower = false)
 {
     const auto *belt = config.option<ConfigOptionBool>("belt_printer");
     if (!belt || !belt->value)
-        return;
+        return false;
     FullPrintConfig printer;
     printer.apply(config, true);
     if (!BeltTransformPipeline::has_rotation(printer) ||
         printer.belt_slice_rotation.value == BeltRotationAxis::Z)
-        return;
+        return false;
 
     // Desktop's counter-rotation makes the test upright in slicing space.
     // The manual tree wedge supports the floating base beneath the test.
+    if (flip_ringing_tower)
+        object.rotate(PI, Vec3d::UnitZ());
     object.instances.front()->rotate(BeltTransformPipeline::build_rotation_matrix(printer).transpose());
     object.invalidate_bounding_box();
     object.ensure_on_bed();
@@ -5567,6 +5569,21 @@ static void prepare_tower_belt_support(DynamicPrintConfig &config, ModelObject &
     object.config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsTreeHybrid));
     object.config.set_key_value("support_on_build_plate_only", new ConfigOptionBool(false));
     object.config.set_key_value("support_base_pattern", new ConfigOptionEnum<SupportMaterialPattern>(smpRectilinear));
+    return true;
+}
+
+static void commit_calibration_tower(orca_session_t *s, Model &&model, DynamicPrintConfig &&config, Calib_Params &&params)
+{
+    s->model = std::move(model);
+    s->config = std::move(config);
+    s->has_model = s->has_config = true;
+    s->calib_params = std::move(params);
+    s->has_explode_baseline = false;
+    s->explode_baseline_offsets.clear();
+    s->explode_factor_current = 0.f;
+    s->explode_saved = false;
+    s->explode_origin_offsets.clear();
+    invalidate_object_slice(s);
 }
 
 int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kind, double start, double end, double step,
@@ -5705,22 +5722,254 @@ int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kind, double
         if (!std::isfinite(params.end) || params.end >= std::numeric_limits<float>::max())
             throw std::runtime_error(_u8L("The calibration range exceeds the supported wall speed."));
 
-        s->model = std::move(model);
-        s->config = std::move(config);
-        s->has_model = s->has_config = true;
-        s->calib_params = std::move(params);
-        s->has_explode_baseline = false;
-        s->explode_baseline_offsets.clear();
-        s->explode_factor_current = 0.f;
-        s->explode_saved = false;
-        s->explode_origin_offsets.clear();
-        invalidate_object_slice(s);
+        commit_calibration_tower(s, std::move(model), std::move(config), std::move(params));
         return 0;
     } catch (const std::exception &ex) {
         s->set_error(ex.what());
         return -2;
     } catch (...) {
         s->set_error(_u8L("Could not prepare the calibration tower."));
+        return -2;
+    }
+}
+
+static GCodeFlavor motion_firmware(const DynamicPrintConfig &config)
+{
+    const auto *flavor = config.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    return flavor ? flavor->value : gcfMarlinLegacy;
+}
+
+static double motion_limit(const DynamicPrintConfig &config, const char *key)
+{
+    const auto *limit = config.option<ConfigOptionFloats>(key);
+    return limit && !limit->empty() ? limit->values.front() : 0.0;
+}
+
+static const char *motion_shapers(GCodeFlavor flavor)
+{
+    // Same choices and order as the desktop calibration dialog (Tab.cpp).
+    switch (flavor) {
+    case gcfKlipper: return "Default ZV MZV ZVD EI 2HUMP_EI 3HUMP_EI";
+    case gcfRepRapFirmware: return "Default MZV ZVD ZVDD ZVDDD EI2 EI3 DAA";
+    case gcfMarlinFirmware: return "ZV";
+    default: return "";
+    }
+}
+
+static orca_cornering_kind_t cornering_kind(const DynamicPrintConfig &config)
+{
+    switch (motion_firmware(config)) {
+    case gcfKlipper:
+        return ORCA_CORNERING_SQUARE_CORNER_VELOCITY;
+    case gcfMarlinFirmware:
+        if (motion_limit(config, "machine_max_junction_deviation") > 0.0)
+            return ORCA_CORNERING_JUNCTION_DEVIATION;
+        return ORCA_CORNERING_CLASSIC_JERK;
+    case gcfMarlinLegacy:
+    case gcfRepetier:
+        return ORCA_CORNERING_CLASSIC_JERK;
+    default:
+        // The desktop's generic M205 fallback cannot sweep RepRapFirmware's M566 jerk.
+        return ORCA_CORNERING_UNSUPPORTED;
+    }
+}
+
+const char *orca_session_motion_shapers(const orca_session_t *s)
+{
+    return s ? motion_shapers(motion_firmware(s->config)) : "";
+}
+
+orca_cornering_kind_t orca_session_cornering_kind(const orca_session_t *s)
+{
+    return s ? cornering_kind(s->config) : ORCA_CORNERING_UNSUPPORTED;
+}
+
+static Calib_Params motion_calibration_params(const DynamicPrintConfig &config, const orca_motion_calibration_t &request)
+{
+    static_assert(int(ORCA_MOTION_FREQUENCY) == int(CalibMode::Calib_Input_shaping_freq));
+    static_assert(int(ORCA_MOTION_DAMPING) == int(CalibMode::Calib_Input_shaping_damp));
+    static_assert(int(ORCA_MOTION_CORNERING) == int(CalibMode::Calib_Cornering));
+    const bool cornering = request.kind == ORCA_MOTION_CORNERING;
+    if ((!cornering && request.kind != ORCA_MOTION_FREQUENCY && request.kind != ORCA_MOTION_DAMPING) ||
+        request.model < 0 || request.model > (cornering ? 2 : 1))
+        throw std::invalid_argument(_u8L("Choose a supported calibration test and model."));
+
+    const auto in_range = [](double value, double max) { return value >= 0.0 && value <= max; };
+    const auto sweep = [&](double start, double end, double max) { return in_range(start, max) && start < end && end <= max; };
+    Calib_Params params;
+    params.mode = static_cast<CalibMode>(request.kind);
+    params.test_model = request.model;
+    params.start = request.start;
+    params.end = request.end;
+    if (cornering) {
+        const auto kind = cornering_kind(config);
+        if (kind == ORCA_CORNERING_UNSUPPORTED)
+            throw std::invalid_argument(_u8L("This G-code flavor has no supported cornering sweep."));
+        const bool junction_deviation = kind == ORCA_CORNERING_JUNCTION_DEVIATION;
+        if (!sweep(request.start, request.end, junction_deviation ? 0.3 : 100.0))
+            throw std::invalid_argument(junction_deviation
+                ? _u8L("Enter an increasing junction deviation range from 0 to 0.3 mm.")
+                : _u8L("Enter an increasing cornering range from 0 to 100 mm/s."));
+        return params;
+    }
+
+    const auto flavor = motion_firmware(config);
+    const char *supported = motion_shapers(flavor);
+    if (!*supported)
+        throw std::invalid_argument(_u8L("Input shaping requires Klipper, RepRapFirmware or Marlin 2."));
+    std::istringstream tokens(supported);
+    std::string token;
+    while (tokens >> token) {
+        if (request.shaper && token == request.shaper) {
+            params.shaper_type = token;
+            break;
+        }
+    }
+    if (params.shaper_type.empty())
+        throw std::invalid_argument(_u8L("Choose a shaper supported by the selected firmware."));
+
+    params.freqStartX = request.x_start;
+    params.freqEndX = request.x_end;
+    params.freqStartY = flavor == gcfRepRapFirmware ? request.x_start : request.y_start;
+    params.freqEndY = flavor == gcfRepRapFirmware ? request.x_end : request.y_end;
+    if (request.kind == ORCA_MOTION_FREQUENCY) {
+        if (!sweep(params.freqStartX, params.freqEndX, 500.0) || !sweep(params.freqStartY, params.freqEndY, 500.0) ||
+            !(params.start >= 0.0 && params.start < 1.0))
+            throw std::invalid_argument(_u8L("Enter increasing frequencies from 0 to 500 Hz and a damping ratio from 0 to less than 1."));
+    } else {
+        if (!in_range(params.freqStartX, 500.0) || !in_range(params.freqStartY, 500.0) ||
+            !sweep(params.start, params.end, 1.0))
+            throw std::invalid_argument(_u8L("Enter frequencies from 0 to 500 Hz and an increasing damping range from 0 to 1."));
+    }
+    return params;
+}
+
+int orca_session_restore_motion_calibration(orca_session_t *s, const orca_motion_calibration_t *request)
+{
+    if (!s || !request) return -1;
+    s->clear_error();
+    try {
+        s->calib_params = motion_calibration_params(s->config, *request);
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not restore the motion calibration sweep."));
+        return -2;
+    }
+}
+
+static void prepare_motion_pressure_advance(DynamicPrintConfig &config)
+{
+    auto *enabled = config.option<ConfigOptionBools>("enable_pressure_advance");
+    auto *pressure = config.option<ConfigOptionFloats>("pressure_advance");
+    auto *adaptive = config.option<ConfigOptionBools>("adaptive_pressure_advance");
+    if (!enabled || !pressure || !adaptive || pressure->empty() || adaptive->empty())
+        return;
+    if (pressure->size() < enabled->size())
+        pressure->resize(enabled->size());
+    if (adaptive->size() < enabled->size())
+        adaptive->resize(enabled->size());
+    for (size_t i = 0; i < enabled->size(); ++i) {
+        if (!enabled->get_at(i)) {
+            enabled->values[i] = true;
+            pressure->values[i] = 0.0;
+            adaptive->values[i] = false;
+        }
+    }
+}
+
+int orca_session_prepare_motion_calibration(orca_session_t *s, const orca_motion_calibration_t *request)
+{
+    if (!s || !request) return -1;
+    s->clear_error();
+    try {
+        DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
+        Calib_Params params = motion_calibration_params(config, *request);
+        const bool cornering = params.mode == CalibMode::Calib_Cornering;
+        const bool frequency = params.mode == CalibMode::Calib_Input_shaping_freq;
+        const char *const paths[] = {
+            "input_shaping/ringing_tower.drc", "input_shaping/fast_tower_test.drc", "cornering/SCV-V2.drc"
+        };
+        const std::string name = cornering ? _u8L("Cornering test") :
+            (frequency ? _u8L("Input shaping frequency test") : _u8L("Input shaping damping test"));
+        const fs::path path = fs::path(s->resources_path) / "calib" / paths[params.test_model];
+        Model model;
+        if (s->resources_path.empty() || !load_drc(path.string().c_str(), &model, name.c_str()) || model.objects.size() != 1)
+            throw std::runtime_error(_u8L("Could not load the bundled calibration tower."));
+        model.add_default_instances();
+        ModelObject &object = *model.objects.front();
+        object.ensure_on_bed();
+
+        if (cornering_kind(config) == ORCA_CORNERING_JUNCTION_DEVIATION) {
+            const char *key = "machine_max_junction_deviation";
+            config.set_key_value(key, new ConfigOptionFloats{cornering ? params.end : std::max(0.25, motion_limit(config, key))});
+            config.set_key_value("default_junction_deviation", new ConfigOptionFloatsNullable(1, 0.0));
+        } else {
+            const double jerk = motion_firmware(config) == gcfKlipper ? 5.0 : 10.0;
+            for (const char *key : {"machine_max_jerk_x", "machine_max_jerk_y"})
+                config.set_key_value(key, new ConfigOptionFloats{cornering ? params.end : std::max(jerk, motion_limit(config, key))});
+            config.set_key_value("default_jerk", new ConfigOptionFloatsNullable(1, 0.0));
+        }
+
+        prepare_motion_pressure_advance(config);
+        config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+        config.set_key_value("input_shaping_emit", new ConfigOptionBool(cornering));
+        if (cornering) {
+            config.set_key_value("input_shaping_type", new ConfigOptionEnum<InputShaperType>(InputShaperType::Disable));
+            const char *key = "filament_max_volumetric_speed";
+            config.set_key_value(key, new ConfigOptionFloats{std::max(200.0, motion_limit(config, key))});
+        } else {
+            config.set_key_value("accel_to_decel_enable", new ConfigOptionBool(true));
+            config.set_key_value("accel_to_decel_factor", new ConfigOptionPercent(100));
+        }
+        if (frequency)
+            config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+        config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+        config.set_key_value("slow_down_min_speed", new ConfigOptionFloats{0.0});
+        config.set_key_value("slow_down_for_layer_cooling", new ConfigOptionBools{false});
+        config.set_key_value("enable_overhang_speed", new ConfigOptionBoolsNullable(1, false));
+        config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+        config.set_key_value("wall_loops", new ConfigOptionInt(1));
+        config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+        config.set_key_value("enable_support", new ConfigOptionBool(false));
+        config.set_key_value("enforce_support_layers", new ConfigOptionInt(0));
+        config.set_key_value("raft_layers", new ConfigOptionInt(0));
+        config.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+        config.set_key_value("bottom_shell_layers", new ConfigOptionInt(1));
+        config.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+        config.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+        config.set_key_value("spiral_mode", new ConfigOptionBool(true));
+        config.set_key_value("spiral_mode_smooth", new ConfigOptionBool(false));
+        config.set_key_value("bottom_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipRectilinear));
+        config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+        const double speed = std::min(motion_limit(config, "machine_max_speed_x"), motion_limit(config, "machine_max_speed_y"));
+        const double acceleration = motion_limit(config, "machine_max_acceleration_extruding");
+        config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable(1, speed));
+        config.set_key_value("default_acceleration", new ConfigOptionFloatsNullable(1, acceleration));
+        config.set_key_value("outer_wall_acceleration", new ConfigOptionFloatsNullable(1, acceleration));
+        const bool tilted_belt = prepare_tower_belt_support(config, object, params.test_model == 0);
+        // Belt brims own layers below the model, which vase mode cannot share.
+        if (tilted_belt)
+            config.set_key_value("draft_shield", new ConfigOptionEnum<DraftShield>(dsDisabled));
+        object.config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(tilted_belt ? btNoBrim : btOuterOnly));
+        object.config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
+        object.config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+        const auto *area = config.option<ConfigOptionPoints>("printable_area");
+        if (area && !area->values.empty()) {
+            const Vec2d delta = BoundingBoxf(area->values).center() - object.bounding_box_exact().center().head<2>();
+            object.translate_instances(Vec3d(delta.x(), delta.y(), 0));
+        }
+
+        commit_calibration_tower(s, std::move(model), std::move(config), std::move(params));
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not prepare the motion calibration tower."));
         return -2;
     }
 }

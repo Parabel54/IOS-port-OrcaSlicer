@@ -220,6 +220,11 @@ class DesktopMenusTests(unittest.TestCase):
         self.assertNotIn('zip', extensions, 'Generic Open must preserve preset ZIP routing')
         if read is read_tree:
             self.assertIn('engine.recentModelPaths', app)
+            calibration = code_body(app, 'private var calibrationSheet:')
+            for action in ('motionCalibrationSection', 'calibrationTowerSection(.maxFlow', 'calibrationTowerSection(.vfa'):
+                self.assertIn(action, calibration)
+            for entry in ('orca_session_prepare_tower(', 'orca_session_prepare_motion'):
+                self.assertIn(entry, engine)
             self.assertIn('resetWorkspaceLayout()', code_body(app, 'private var cameraViewMenuItems:'))
             self.assertIn('showSpeedDial = true', code_body(app, 'private func headerBar('))
             dial = code_body(app, 'private var workspaceActions:')

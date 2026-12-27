@@ -101,9 +101,9 @@ Both desktop layouts use `MainFrame::run_calibration`. iOS **Files → Calibrati
 | `Calibration → Pressure advance` | All | Partial. **Load PA line test** accepts start, end and step. The desktop Tower and Pattern methods and the extruder-type choice are absent. |
 | `Calibration → Flow ratio` | All | Partial. **Flow rate** loads linear or original pass 1 and pass 2 tests. No desktop flow-rate wizard or surface-pattern selector. |
 | `Calibration → Retraction` | All | Available. **Retraction helper** prepares a tower with start, end and step. |
-| `Calibration → Cornering` | All | Missing. No cornering test dialog or model preparation. |
-| `Calibration → Input Shaping → Input Shaping Frequency` | All | Missing. Frequency configuration keys do not generate or prepare the desktop frequency test. |
-| `Calibration → Input Shaping → Input Shaping Damping/zeta factor` | All | Missing. No damping sweep test setup or model preparation. |
+| `Calibration → Cornering` | All | Partial. **Calibration → Cornering** prepares a native sweep for Klipper, Marlin or Repetier. RepRapFirmware needs M566, while the current generic cornering emitter writes M205. The mobile control excludes that combination. |
+| `Calibration → Input Shaping → Input Shaping Frequency` | All | Available. **Calibration → Input shaping** prepares a frequency sweep on Klipper, RepRapFirmware and supported Marlin 2 profiles. Review the firmware prerequisites before printing. |
+| `Calibration → Input Shaping → Input Shaping Damping/zeta factor` | All | Available. **Calibration → Input shaping** can sweep damping at a configured frequency. RepRapFirmware shares one frequency. Tilted-belt towers keep the support wedge and omit the brim for vase-mode compatibility. |
 | `Calibration → VFA` | All | Available. **Calibration → VFA** crops and scales the desktop tower. It can constrain the sweep to the selected filament and offers confirmation if the range needs adjustment. |
 | `Calibration → Calibration Guide` | All | Available. **Calibration → Calibration guide** opens the desktop wiki. |
 

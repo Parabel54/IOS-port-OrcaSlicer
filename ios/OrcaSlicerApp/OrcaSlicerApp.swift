@@ -5542,6 +5542,168 @@ struct OrcaRootView: View {
         }
     }
 
+    private struct MotionSweepRange {
+        var start: String
+        var end: String
+    }
+
+    @State private var motionKind: OrcaEngine.MotionCalibrationKind = .frequency
+    @State private var motionModel: Int32 = 0
+    @State private var motionShaper = ""
+    @State private var motionFrequencyX = MotionSweepRange(start: "15", end: "110")
+    @State private var motionFrequencyY = MotionSweepRange(start: "15", end: "110")
+    @State private var motionFixedDamping = "0.15"
+    @State private var motionDampingFrequencyX = "30"
+    @State private var motionDampingFrequencyY = "30"
+    @State private var motionDampingRange = MotionSweepRange(start: "0", end: "0.40")
+    @State private var motionClassicCornering = MotionSweepRange(start: "1", end: "15")
+    @State private var motionJunctionDeviation = MotionSweepRange(start: "0", end: "0.25")
+    @State private var motionWarningRequest: OrcaEngine.MotionCalibrationRequest?
+
+    private var motionCalibrationSection: some View {
+        let capabilities = engine.motionCalibrationCapabilities()
+        let isCornering = motionKind == .cornering
+        let shaper = capabilities.shapers.contains(motionShaper) ? motionShaper : (capabilities.shapers.first ?? "")
+        let model = !isCornering && motionModel == 2 ? 0 : motionModel
+        let cornering = capabilities.cornering
+        let supported = isCornering ? cornering != nil : !capabilities.shapers.isEmpty
+
+        return Section {
+            Picker("Test", selection: $motionKind) {
+                ForEach(OrcaEngine.MotionCalibrationKind.allCases, id: \.self) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .accessibilityIdentifier("calibration-motion-kind")
+            if supported {
+                Picker("Test model", selection: Binding(get: { model }, set: { motionModel = $0 })) {
+                    Text("Ringing Tower").tag(Int32(0))
+                    Text("Fast Tower").tag(Int32(1))
+                    if isCornering { Text("SCV-V2").tag(Int32(2)) }
+                }
+                if !isCornering {
+                    Picker("Shaper", selection: Binding(get: { shaper }, set: { motionShaper = $0 })) {
+                        ForEach(capabilities.shapers, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                motionCalibrationFields(capabilities)
+                Button("Load test tower") {
+                    submitMotionCalibration(model: model, shaper: shaper, capabilities: capabilities)
+                }
+                .accessibilityIdentifier("calibration-motion-load")
+                if isCornering {
+                    Link("Cornering guide", destination: URL(string: "https://www.orcaslicer.com/wiki/cornering_calib")!)
+                } else {
+                    Link("Input shaping guide", destination: URL(string: "https://www.orcaslicer.com/wiki/input_shaping_calib")!)
+                }
+            } else if !engine.sessionBusy {
+                Text(isCornering
+                     ? String(localized: "Cornering sweeps are available for Klipper, Marlin and Repetier profiles.")
+                     : String(localized: "Input shaping sweeps are available for Klipper, RepRapFirmware and Marlin 2 profiles."))
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Motion calibration")
+        } footer: {
+            if supported {
+                if let cornering, isCornering {
+                    if cornering == .squareCornerVelocity || capabilities.firmware == "marlin2" {
+                        Text("Disable input shaping on the printer before the cornering test.")
+                    }
+                } else {
+                    switch capabilities.firmware {
+                    case "klipper":
+                        Text("Requires Klipper 0.9 or later with [input_shaper] configured.")
+                    case "reprapfirmware":
+                        Text("Requires RepRapFirmware 3.4 or later. Both axes share the same frequency.")
+                    case "marlin2":
+                        Text("Requires Marlin 2.1.2 or later with input shaping enabled in firmware. Fixed-time motion is unsupported.")
+                    default:
+                        EmptyView()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func motionCalibrationFields(_ capabilities: OrcaEngine.MotionCalibrationCapabilities) -> some View {
+        switch motionKind {
+        case .frequency:
+            numericField(capabilities.sharedFrequency ? String(localized: "Start (Hz)") : String(localized: "X start (Hz)"),
+                         text: $motionFrequencyX.start)
+            numericField(capabilities.sharedFrequency ? String(localized: "End (Hz)") : String(localized: "X end (Hz)"),
+                         text: $motionFrequencyX.end)
+            if !capabilities.sharedFrequency {
+                numericField(String(localized: "Y start (Hz)"), text: $motionFrequencyY.start)
+                numericField(String(localized: "Y end (Hz)"), text: $motionFrequencyY.end)
+            }
+            numericField(String(localized: "Damping ratio"), text: $motionFixedDamping)
+        case .damping:
+            numericField(capabilities.sharedFrequency ? String(localized: "Frequency (Hz)") : String(localized: "X frequency (Hz)"),
+                         text: $motionDampingFrequencyX)
+            if !capabilities.sharedFrequency {
+                numericField(String(localized: "Y frequency (Hz)"), text: $motionDampingFrequencyY)
+            }
+            numericField(String(localized: "Start damping ratio"), text: $motionDampingRange.start)
+            numericField(String(localized: "End damping ratio"), text: $motionDampingRange.end)
+        case .cornering:
+            if let cornering = capabilities.cornering {
+                let range = cornering == .junctionDeviation ? $motionJunctionDeviation : $motionClassicCornering
+                LabeledContent("Motion setting", value: cornering.title)
+                numericField(String(localized: "Start (\(cornering.unit))"), text: range.start)
+                numericField(String(localized: "End (\(cornering.unit))"), text: range.end)
+            }
+        }
+    }
+
+    private func submitMotionCalibration(model: Int32, shaper: String, capabilities: OrcaEngine.MotionCalibrationCapabilities) {
+        var request = OrcaEngine.MotionCalibrationRequest(kind: motionKind, model: model, shaper: shaper)
+        let parse = { (input: String) in
+            Double(input.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")) ?? .nan
+        }
+        switch motionKind {
+        case .frequency:
+            request.start = parse(motionFixedDamping)
+            request.xStart = parse(motionFrequencyX.start)
+            request.xEnd = parse(motionFrequencyX.end)
+            request.yStart = capabilities.sharedFrequency ? request.xStart : parse(motionFrequencyY.start)
+            request.yEnd = capabilities.sharedFrequency ? request.xEnd : parse(motionFrequencyY.end)
+        case .damping:
+            request.start = parse(motionDampingRange.start)
+            request.end = parse(motionDampingRange.end)
+            request.xStart = parse(motionDampingFrequencyX)
+            request.yStart = capabilities.sharedFrequency ? request.xStart : parse(motionDampingFrequencyY)
+        case .cornering:
+            guard let cornering = capabilities.cornering else { return }
+            let junction = cornering == .junctionDeviation
+            let range = junction ? motionJunctionDeviation : motionClassicCornering
+            request.start = parse(range.start)
+            request.end = parse(range.end)
+            if request.start >= 0, request.start < request.end,
+               request.end > cornering.warningLimit, request.end <= (junction ? 0.3 : 100) {
+                motionWarningRequest = request
+                return
+            }
+        }
+        loadMotionCalibration(request)
+    }
+
+    private func loadMotionCalibration(_ request: OrcaEngine.MotionCalibrationRequest) {
+        calibrationTowerError = nil
+        Task { @MainActor in
+            if await engine.prepareMotionCalibration(request) {
+                status = engine.lastMessage
+                showCalibration = false
+                showProcess = false
+                mainTab = .prepare
+                fitCameraRequest = .init()
+            } else {
+                calibrationTowerError = engine.lastMessage
+            }
+        }
+    }
+
     private var calibrationSheet: AnyView {
         AnyView(NavigationStack {
             List {
@@ -5732,6 +5894,7 @@ struct OrcaRootView: View {
 
                 calibrationTowerSection(.maxFlow, range: $maxFlowRange)
                 calibrationTowerSection(.vfa, range: $vfaRange)
+                motionCalibrationSection
                 if let calibrationTowerError {
                     Section { Text(calibrationTowerError).foregroundStyle(.red) }
                 }
@@ -5761,6 +5924,18 @@ struct OrcaRootView: View {
                 }
             } message: { confirmation in
                 Text(confirmation.message)
+            }
+            .confirmationDialog("High cornering value", isPresented: Binding(
+                get: { motionWarningRequest != nil },
+                set: { if !$0 { motionWarningRequest = nil } }
+            ), titleVisibility: .visible, presenting: motionWarningRequest) { request in
+                Button("Continue") {
+                    motionWarningRequest = nil
+                    loadMotionCalibration(request)
+                }
+                Button("Cancel", role: .cancel) { motionWarningRequest = nil }
+            } message: { _ in
+                Text("High values may cause layer shifts.")
             }
             .scrollContentBackground(.hidden)
             .background(OrcaTheme.bg)
