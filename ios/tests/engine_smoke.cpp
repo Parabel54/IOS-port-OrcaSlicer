@@ -1327,6 +1327,9 @@ int main(int argc, char **argv)
                      "preview metadata uses the file's bed and materials") ||
             !require(preview_metadata.find("\"belt\":") == std::string::npos,
                      "Cartesian preview omits the belt frame despite embedded default belt settings")) return 11;
+        if (!require(preview_metadata.find("\"material_type\":\"") != std::string::npos &&
+                     preview_metadata.find("\"color\":\"#FF0000\"") != std::string::npos,
+                     "opened preview retains the file's filament material and color for printer mapping")) return 11;
         if (!require(preview_metadata.find("\"total_seconds\":") != std::string::npos &&
                      preview_metadata.find("\"prepare_seconds\":") != std::string::npos &&
                      preview_metadata.find("\"model_filament\":") != std::string::npos &&

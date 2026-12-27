@@ -730,7 +730,7 @@ struct OrcaRootView: View {
     @State private var serialHostUploadedJob: SerialPrintHostUploadedJob?
     @State private var serialHostConfirmedJobID: UUID?
     @State private var crealityPrintUploadedJob: CrealityPrintUploadedJob?
-    @State private var crealityPrintConfirmedJobID: UUID?
+    @State private var crealityPrintStartPlan: CrealityPrintStartPlan?
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
     @State private var repetierPrintRequest: RepetierPrintRequest?
@@ -1093,7 +1093,7 @@ struct OrcaRootView: View {
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
                         .confirmationDialog("Start this print?", isPresented: $confirmHostStart, titleVisibility: .visible) {
-                            Button(hostType == .crealityPrint ? "Start from spool holder" : "Start print") {
+                            Button("Start print") {
                                 Task { await startConfirmedHostPrint() }
                             }
                         } message: {
@@ -1107,8 +1107,11 @@ struct OrcaRootView: View {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             } else if let job = serialHostUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
-                            } else if let job = crealityPrintUploadedJob {
-                                Text("Print \(job.remotePath) on \(job.endpoint.absoluteString) from the spool holder? Check that the printer is ready and the correct filament is loaded.")
+                            }
+                        }
+                        .sheet(item: $crealityPrintStartPlan) { plan in
+                            CrealityPrintStartSheet(plan: plan) { selection, calibrate in
+                                Task { await startCrealityPrint(plan, selection: selection, calibrate: calibrate) }
                             }
                         }
 
@@ -1282,7 +1285,7 @@ struct OrcaRootView: View {
         serialHostUploadedJob = nil
         serialHostConfirmedJobID = nil
         crealityPrintUploadedJob = nil
-        crealityPrintConfirmedJobID = nil
+        crealityPrintStartPlan = nil
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
@@ -1396,10 +1399,7 @@ struct OrcaRootView: View {
                 confirmHostStart = true
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
-        case .crealityPrint:
-            guard canStartPrint, let job = crealityPrintUploadedJob else { return }
-            crealityPrintConfirmedJobID = job.id
-            confirmHostStart = true
+        case .crealityPrint: await prepareCrealityPrintStart()
         case .mks, .esp3d:
             guard canStartPrint, let job = serialHostUploadedJob else { return }
             serialHostConfirmedJobID = job.id
@@ -1745,8 +1745,6 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
-        } else if hostType == .crealityPrint {
-            await startCrealityPrint()
         } else if hostType.serialKind != nil {
             await startSerialHostPrint()
         }
@@ -1883,7 +1881,7 @@ struct OrcaRootView: View {
                 Text("Start the print from the printer after the G-code is uploaded to the FlashAir card.")
                     .font(.caption).foregroundStyle(OrcaTheme.muted)
             } else if hostType == .crealityPrint {
-                Text("Creality Print starts from the spool holder on direct HTTP routes with port 9999 reachable. For CFS jobs, upload to the root folder and select materials at the printer.")
+                Text("Creality Print starts on direct HTTP routes with port 9999 reachable. CFS-capable printers upload to the root G-code folder.")
                     .font(.caption).foregroundStyle(OrcaTheme.muted)
             }
         }
@@ -1937,7 +1935,7 @@ struct OrcaRootView: View {
 
     private func invalidateCrealityPrintUpload() {
         crealityPrintUploadedJob = nil
-        crealityPrintConfirmedJobID = nil
+        crealityPrintStartPlan = nil
         confirmHostStart = false
         lastUploadedFilename = nil
     }
@@ -1972,22 +1970,45 @@ struct OrcaRootView: View {
         } catch { printerStatus = error.localizedDescription }
     }
 
-    private func startCrealityPrint() async {
-        guard !isConnecting, !isJobBusy, canStartPrint,
-              let job = crealityPrintUploadedJob, job.id == crealityPrintConfirmedJobID,
-              let source = engine.gcodeURL else { return }
+    private func prepareCrealityPrintStart() async {
+        guard canStartPrint, let job = crealityPrintUploadedJob, let source = engine.gcodeURL else { return }
         isJobBusy = true
-        invalidateCrealityPrintUpload()
+        defer { isJobBusy = false }
+        let filaments = (engine.previewStatistics?.filaments ?? [])
+            .filter { $0.total.meters > 0 || $0.total.grams > 0 }
+            .sorted { $0.id < $1.id }
+            .map { CrealityPrintFilament(id: $0.id, materialType: $0.materialType, color: $0.color) }
+        do {
+            let client = try CrealityPrintClient(address: printerHost, apiKey: octoApiKey)
+            let plan = try await client.prepareStart(job, source: source, filaments: filaments)
+            guard crealityPrintUploadedJob?.id == job.id && canStartPrint else { throw CrealityPrintError.wrongJob }
+            crealityPrintStartPlan = plan
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func startCrealityPrint(_ plan: CrealityPrintStartPlan, selection: CrealityPrintMaterialSelection,
+                                    calibrate: Bool) async {
+        let job = plan.job
+        guard !isConnecting, !isJobBusy, canStartPrint, crealityPrintStartPlan?.id == plan.id,
+              crealityPrintUploadedJob?.id == job.id, let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        crealityPrintStartPlan = nil
         defer { isJobBusy = false }
         do {
             let client = try CrealityPrintClient(address: printerHost, apiKey: octoApiKey)
-            try await client.startFromSpool(job, source: source) {
+            try await client.start(plan, source: source, selection: selection, calibrate: calibrate) {
                 hostType == .crealityPrint &&
                     job.matches(endpoint: PrinterConnection.validatedAddress(printerHost, kind: CrealityPrintClient.kind),
                                 source: engine.gcodeURL)
             }
+            invalidateCrealityPrintUpload()
             printerStatus = String(localized: "Print start requested for \(job.filename)")
-        } catch { printerStatus = error.localizedDescription }
+        } catch CrealityPrintError.changedSlots {
+            printerStatus = CrealityPrintError.changedSlots.localizedDescription
+        } catch {
+            invalidateCrealityPrintUpload()
+            printerStatus = error.localizedDescription
+        }
     }
 
     private func invalidateSerialHostUpload() {
@@ -4950,6 +4971,83 @@ struct OrcaRootView: View {
 }
 
 @MainActor
+private struct CrealityPrintStartSheet: View {
+    let plan: CrealityPrintStartPlan
+    let onStart: (CrealityPrintMaterialSelection, Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var useCFS: Bool
+    @State private var slots: [Int: CrealityPrintSlot.ID]
+    @State private var calibrate = false
+
+    init(plan: CrealityPrintStartPlan, onStart: @escaping (CrealityPrintMaterialSelection, Bool) -> Void) {
+        self.plan = plan
+        self.onStart = onStart
+        _useCFS = State(initialValue: !plan.slots.isEmpty)
+        _slots = State(initialValue: Dictionary(uniqueKeysWithValues: plan.filaments.compactMap { filament in
+            plan.suggestedSlot(for: filament).map { (filament.id, $0) }
+        }))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Printer and file") {
+                    Text(plan.job.endpoint.absoluteString)
+                    Text(plan.filePath).font(.caption).textSelection(.enabled)
+                }
+                Section("Filament source") {
+                    if plan.canUseSpool && !plan.slots.isEmpty {
+                        Picker("Feed filament from", selection: $useCFS) {
+                            Text("Creality Filament System").tag(true)
+                            Text("Spool holder").tag(false)
+                        }
+                    }
+                    if useCFS {
+                        ForEach(plan.filaments) { filament in
+                            slotPicker(for: filament)
+                        }
+                    } else if plan.slots.isEmpty {
+                        Text("Spool holder")
+                    }
+                }
+                if plan.supportsCFS {
+                    Toggle("Calibrate before printing", isOn: $calibrate)
+                }
+            }
+            .navigationTitle("Start Creality print")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Start print") { onStart(useCFS ? .cfs(slots) : .spool, calibrate) }
+                        .disabled(useCFS ? !plan.canMap(slots) : !plan.canUseSpool)
+                }
+            }
+        }
+    }
+
+    private func slotPicker(for filament: CrealityPrintFilament) -> some View {
+        let material = filament.materialType.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Unknown material")
+        let selection = Binding(get: { slots[filament.id] }, set: { slots[filament.id] = $0 })
+        return Picker(selection: selection) {
+            Text("Choose a slot").tag(nil as CrealityPrintSlot.ID?)
+            ForEach(plan.slots) { slot in
+                Text("\(slot.label) · \(slot.materialType) · \(slot.color)")
+                    .tag(Optional(slot.id))
+            }
+        } label: {
+            HStack {
+                if let color = filament.color {
+                    Circle().fill(Color(uiColor: FilamentColor.uiColor(color))).frame(width: 16, height: 16)
+                }
+                Text("Filament \(filament.id + 1) · \(material)")
+            }
+        }
+    }
+}
+
 private struct ArrangeOptionsPanel: View {
     @ObservedObject var engine: OrcaEngine
     let arrange: @MainActor (Float, Bool, Bool) async -> Bool

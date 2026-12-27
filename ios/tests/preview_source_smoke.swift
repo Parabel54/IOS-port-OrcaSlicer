@@ -106,7 +106,7 @@ struct PreviewSourceSmoke {
         }
         print("PASS: source indexing observes cancellation, and the cursor skips oversized comments")
         let metrics = """
-        {"total_seconds":1619.9,"prepare_seconds":1.1,"total_filament":{"meters":1.21532,"grams":0},"model_filament":{"meters":1.21532,"grams":0},"cost":0,"roles":[{"name":"Inner wall","seconds":308.4,"filament":{"meters":0.246,"grams":0}}],"moves":[{"id":8,"seconds":80.5,"distance_mm":3370.1,"count":746}],"filaments":[{"id":0,"model":{"meters":1.21532,"grams":0},"support":{"meters":0,"grams":0},"flushed":{"meters":0,"grams":0},"tower":{"meters":0,"grams":0},"total":{"meters":1.21532,"grams":0}}],"filament_changes":1,"tool_changes":0}
+        {"total_seconds":1619.9,"prepare_seconds":1.1,"total_filament":{"meters":1.21532,"grams":0},"model_filament":{"meters":1.21532,"grams":0},"cost":0,"roles":[{"name":"Inner wall","seconds":308.4,"filament":{"meters":0.246,"grams":0}}],"moves":[{"id":8,"seconds":80.5,"distance_mm":3370.1,"count":746}],"filaments":[{"id":0,"material_type":"PETG","color":"#102030","model":{"meters":1.21532,"grams":0},"support":{"meters":0,"grams":0},"flushed":{"meters":0,"grams":0},"tower":{"meters":0,"grams":0},"total":{"meters":1.21532,"grams":0}}],"filament_changes":1,"tool_changes":0}
         """
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -117,6 +117,7 @@ struct PreviewSourceSmoke {
         precondition(stats.roles.first?.filament.meters == 0.246 && stats.percent(308.4) == String.localizedStringWithFormat("%.1f", 19.0))
         precondition(stats.moves.first?.count == 746 && stats.moves.first?.distanceMm == 3370.1)
         precondition(stats.totalFilament.meters == 1.21532 && stats.totalFilament.grams == 0)
+        precondition(stats.filaments.first?.materialType == "PETG" && stats.filaments.first?.color == "#102030")
         print("PASS: desktop-reference estimates decode and format without invented material mass")
     }
 }

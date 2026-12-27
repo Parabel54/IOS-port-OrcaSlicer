@@ -2010,7 +2010,7 @@ void GCodeProcessor::run_second_pass_injection()
 
             PreCoolingInjector injector(
                 m_result.moves,
-                m_filament_types,
+                m_result.filament_types,
                 *layered_ngr,
                 filament_nozzle_temps,
                 filament_nozzle_temps_initial,
@@ -2734,6 +2734,7 @@ void GCodeProcessorResult::reset() {
     backtrace_enabled = false;
     extruder_colors = std::vector<std::string>();
     color_print_colors.clear();
+    filament_types.clear();
     filament_diameters = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_DIAMETER);
     required_nozzle_HRC = std::vector<int>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_HRC);
     filament_densities = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_DENSITY);
@@ -3193,9 +3194,9 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
     // Pre-heat / pre-cool injector estimator inputs. Gated on enable_pre_heating; the injector
     // side-pass that consumes them runs later in run_second_pass_injection. has_filament_switcher is
     // read defensively because it is registered as a ConfigDef only, not a static PrintConfig member.
-    m_filament_types.resize(filament_count);
+    m_result.filament_types.resize(filament_count);
     for (size_t idx = 0; idx < filament_count; ++idx)
-        m_filament_types[idx] = config.filament_type.get_at(idx);
+        m_result.filament_types[idx] = config.filament_type.get_at(idx);
     m_nozzle_diameter                    = config.nozzle_diameter.values;
     m_hotend_cooling_rate                = config.hotend_cooling_rate.values;
     m_hotend_heating_rate                = config.hotend_heating_rate.values;
@@ -3423,9 +3424,9 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 
     const ConfigOptionStrings* filament_type = config.option<ConfigOptionStrings>("filament_type");
     if (filament_type != nullptr) {
-        m_filament_types.resize(filament_type->size());
+        m_result.filament_types.resize(filament_type->size());
         for (size_t idx = 0; idx < filament_type->size(); ++idx)
-            m_filament_types[idx] = filament_type->get_at(idx);
+            m_result.filament_types[idx] = filament_type->get_at(idx);
     }
 
     const ConfigOptionEnumsGeneric* extruder_type = config.option<ConfigOptionEnumsGeneric>("extruder_type");
@@ -3832,7 +3833,6 @@ void GCodeProcessor::reset()
 
     // reset pre-heat / pre-cool injector estimator inputs to defaults. Repopulated by apply_config
     // each slice.
-    m_filament_types.clear();
     m_nozzle_diameter.clear();
     m_hotend_cooling_rate = m_hotend_heating_rate = { 2.f };
     m_filament_pre_cooling_temp = { 0 };

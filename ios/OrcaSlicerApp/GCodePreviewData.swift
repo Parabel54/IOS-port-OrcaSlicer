@@ -98,6 +98,8 @@ struct GCodePreviewStatistics: Decodable {
 
     struct Filament: Decodable, Identifiable {
         let id: Int
+        let materialType: String?
+        let color: String?
         let model: Amount
         let support: Amount
         let flushed: Amount

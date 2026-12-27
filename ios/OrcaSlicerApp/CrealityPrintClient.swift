@@ -2,6 +2,7 @@ import Foundation
 
 enum CrealityPrintError: LocalizedError {
     case credential, printerInfo, route, folder, wrongJob, fileNotListed, socket
+    case filaments, slots, mapping, changedSlots
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +12,10 @@ enum CrealityPrintError: LocalizedError {
         case .folder: return String(localized: "This Creality model uploads to the root G-code folder. Clear the upload folder and try again.")
         case .wrongJob: return String(localized: "Upload the current G-code to this Creality printer before starting.")
         case .fileNotListed: return String(localized: "The Creality printer did not list the uploaded file. Check the printer’s file list.")
+        case .filaments: return String(localized: "Could not identify the filaments used by the uploaded G-code. Open its preview and try again.")
+        case .slots: return String(localized: "Could not verify the Creality filament slots. Check the printer before starting.")
+        case .mapping: return String(localized: "Choose a loaded CFS slot for every filament, or use the spool holder for a single-filament file.")
+        case .changedSlots: return String(localized: "The Creality filament slots changed. Review the mapping again before starting.")
         case .socket: return String(localized: "The Creality Print WebSocket request failed. Check the printer before trying again.")
         }
     }
@@ -23,6 +28,121 @@ struct CrealityPrintInfo: Decodable, Sendable {
     var supportsCFS: Bool {
         ["F008", "F012", "F016", "F021", "F022", "K1", "K1 Max", "K1 Max_CFS-C",
          "K1 SE", "K1 SE_CFS-C", "K1C", "K1C_CFS-C", "K1_CFS-C"].contains(model)
+    }
+}
+
+struct CrealityPrintFilament: Identifiable, Sendable {
+    let id: Int
+    let materialType: String?
+    let color: String?
+
+    fileprivate var toolID: String {
+        // The firmware addresses source tools as T1A, T1B, …, independently of the destination box.
+        "T1" + String(UnicodeScalar(65 + id)!)
+    }
+}
+
+struct CrealityPrintSlot: Identifiable, Hashable, Sendable {
+    struct ID: Hashable, Sendable {
+        let box: Int
+        let material: Int
+    }
+
+    let id: ID
+    let materialType: String
+    let color: String
+
+    var label: String { "\(id.box)\(UnicodeScalar(65 + id.material)!)" }
+
+    fileprivate static func normalizedColor(_ color: String) -> String? {
+        guard color.hasPrefix("#") else { return nil }
+        let digits = color.count == 8 ? color.dropFirst(2) : color.dropFirst()
+        guard digits.utf8.count == 6, digits.utf8.allSatisfy({
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }) else { return nil }
+        return "#" + digits.uppercased()
+    }
+}
+
+struct CrealityPrintStartPlan: Identifiable, Sendable {
+    let id = UUID()
+    let job: CrealityPrintUploadedJob
+    let filePath: String
+    let filaments: [CrealityPrintFilament]
+    fileprivate let inventory: CrealityPrintInventory
+
+    var supportsCFS: Bool { job.model.supportsCFS }
+    var slots: [CrealityPrintSlot] { inventory.slots }
+    var canUseSpool: Bool { !supportsCFS || (inventory.hasSpool && filaments.count == 1) }
+
+    func suggestedSlot(for filament: CrealityPrintFilament) -> CrealityPrintSlot.ID? {
+        guard let material = filament.materialType, !material.isEmpty else { return nil }
+        let matches = slots.filter { $0.materialType == material }
+        let color = filament.color.flatMap(CrealityPrintSlot.normalizedColor)
+        return (matches.first { $0.color == color } ?? matches.first)?.id
+    }
+
+    func canMap(_ selections: [Int: CrealityPrintSlot.ID]) -> Bool {
+        !filaments.isEmpty && filaments.allSatisfy { filament in
+            slots.contains { $0.id == selections[filament.id] }
+        }
+    }
+}
+
+enum CrealityPrintMaterialSelection: Sendable {
+    case spool
+    case cfs([Int: CrealityPrintSlot.ID])
+}
+
+private struct CrealityPrintInventory: Sendable {
+    let slots: [CrealityPrintSlot]
+    let hasSpool: Bool
+
+    struct Reply: Decodable {
+        struct BoxsInfo: Decodable {
+            struct Box: Decodable {
+                struct Material: Decodable {
+                    let id: Int
+                    let state: Int?
+                    let type: String?
+                    let color: String?
+                }
+                let id: Int
+                let type: Int?
+                let state: Int?
+                let materials: [Material]?
+            }
+            let materialBoxs: [Box]
+        }
+        let boxsInfo: BoxsInfo
+    }
+
+    struct Status: Decodable { let cfsConnect: Int? }
+
+    static func read(_ data: Data, noCFS: Bool) throws -> Self {
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        var slots: [CrealityPrintSlot] = []
+        var ids: Set<CrealityPrintSlot.ID> = []
+        var hasSpool = false
+        var hasActiveCFS = false
+        for box in reply.boxsInfo.materialBoxs {
+            if box.id == 0, box.type == 1 {
+                hasSpool = true
+                continue
+            }
+            guard box.id > 0, (box.type ?? 0) == 0, box.state == 1 else { continue }
+            hasActiveCFS = true
+            for material in box.materials ?? [] {
+                guard (0..<26).contains(material.id), material.state != 0, let type = material.type,
+                      !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, type.utf8.count <= 128,
+                      type.rangeOfCharacter(from: .controlCharacters) == nil,
+                      let color = CrealityPrintSlot.normalizedColor(material.color ?? "#FFFFFF") else { continue }
+                let id = CrealityPrintSlot.ID(box: box.id, material: material.id)
+                guard ids.insert(id).inserted else { throw CrealityPrintError.slots }
+                slots.append(CrealityPrintSlot(id: id, materialType: type, color: color))
+            }
+        }
+        return Self(slots: slots, hasSpool: hasSpool || (noCFS && !hasActiveCFS))
     }
 }
 
@@ -144,31 +264,125 @@ struct CrealityPrintClient: Sendable {
                                         model: info, fileVersion: version)
     }
 
-    func startFromSpool(_ job: CrealityPrintUploadedJob, source: URL,
-                        isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async throws {
+    func prepareStart(_ job: CrealityPrintUploadedJob, source: URL,
+                      filaments: [CrealityPrintFilament]) async throws -> CrealityPrintStartPlan {
+        let url = try await verifyJob(job, source: source)
+        if job.model.supportsCFS {
+            guard !filaments.isEmpty, Set(filaments.map(\.id)).count == filaments.count,
+                  filaments.allSatisfy({ (0..<26).contains($0.id) }) else { throw CrealityPrintError.filaments }
+        }
+        let filePath = try await withSocket(url, timeout: .seconds(5)) { try await listedPath(job.remotePath, on: $0) }
+        let inventory = job.model.supportsCFS ? try await readInventory(url) : CrealityPrintInventory(slots: [], hasSpool: true)
+        let plan = CrealityPrintStartPlan(job: job, filePath: filePath, filaments: filaments, inventory: inventory)
+        guard plan.canUseSpool || !plan.slots.isEmpty else { throw CrealityPrintError.slots }
+        return plan
+    }
+
+    func start(_ plan: CrealityPrintStartPlan, source: URL, selection: CrealityPrintMaterialSelection,
+               calibrate: Bool, isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async throws {
+        guard await isCurrent() else { throw CrealityPrintError.wrongJob }
+        switch selection {
+        case .spool:
+            guard plan.canUseSpool else { throw CrealityPrintError.mapping }
+        case .cfs(let slots):
+            guard plan.supportsCFS, plan.canMap(slots), slots.count == plan.filaments.count else {
+                throw CrealityPrintError.mapping
+            }
+        }
+        let job = plan.job
+        let url = try await verifyJob(job, source: source)
+        let inventory = plan.supportsCFS ? try await readInventory(url) : plan.inventory
+        let selfTest = calibrate ? 1 : 0
+        let commands: [String]
+        switch selection {
+        case .spool:
+            guard inventory.hasSpool else { throw CrealityPrintError.changedSlots }
+            var parameters: [String: Any] = ["opGcodeFile": "printprt:" + plan.filePath]
+            if plan.supportsCFS { parameters["enableSelfTest"] = selfTest }
+            commands = [try Self.command("set", parameters)]
+        case .cfs(let selections):
+            let mappings: [[String: Any]] = try plan.filaments.map { filament in
+                guard let destination = plan.slots.first(where: { $0.id == selections[filament.id] }),
+                      inventory.slots.contains(destination) else { throw CrealityPrintError.changedSlots }
+                return ["id": filament.toolID, "type": destination.materialType, "color": destination.color,
+                        "boxId": destination.id.box, "materialId": destination.id.material]
+            }
+            commands = [
+                try Self.command("set", ["colorMatch": ["path": plan.filePath, "list": mappings]]),
+                try Self.command("set", ["multiColorPrint": ["gcode": plan.filePath, "enableSelfTest": selfTest]])
+            ]
+        }
+        let path = try await withSocket(url, timeout: .seconds(5)) { try await listedPath(job.remotePath, on: $0) }
+        guard path == plan.filePath, await isCurrent(), try CrealityFileVersion(source) == job.fileVersion else {
+            throw CrealityPrintError.wrongJob
+        }
+        // Send the confirmed commands on a fresh connection, in desktop order.
+        try await withSocket(url, timeout: .seconds(5)) { socket in
+            for command in commands {
+                guard await isCurrent(), try CrealityFileVersion(source) == job.fileVersion else {
+                    throw CrealityPrintError.wrongJob
+                }
+                try Task.checkCancellation()
+                try await socket.send(command)
+            }
+            // Some firmware closes immediately after accepting a start.
+            try await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private func verifyJob(_ job: CrealityPrintUploadedJob, source: URL) async throws -> URL {
         guard job.matches(endpoint: endpoint, source: source), try CrealityFileVersion(source) == job.fileVersion else {
             throw CrealityPrintError.wrongJob
         }
         guard let url = Self.webSocketURL(for: endpoint) else { throw CrealityPrintError.route }
         let info = try await connect()
         guard info.model == job.model.model else { throw CrealityPrintError.wrongJob }
-        let path = try await withSocket(url, timeout: .seconds(5)) { socket in
-            try await listedPath(job.remotePath, on: socket)
+        return url
+    }
+
+    private func readInventory(_ url: URL) async throws -> CrealityPrintInventory {
+        try Task.checkCancellation()
+        let socket = makeSocket(url)
+        defer { socket.close() }
+        let request = try Self.command("get", ["boxsInfo": 1])
+        try await socketOperation(socket, timeout: .seconds(5)) { try await socket.send(request) }
+        let clock = ContinuousClock()
+        let sent = clock.now
+        var deadline = sent.advanced(by: .seconds(5))
+        var noCFS = false
+        while clock.now < deadline {
+            let text: String
+            do {
+                text = try await socketOperation(socket, timeout: clock.now.duration(to: deadline)) {
+                    try await socket.receive()
+                }
+            } catch {
+                try Task.checkCancellation()
+                break
+            }
+            if text.contains("heart_beat") {
+                try await socketOperation(socket, timeout: clock.now.duration(to: deadline)) { try await socket.send("ok") }
+                continue
+            }
+            let data = Data(text.utf8)
+            if let frame = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               frame["boxsInfo"] != nil {
+                do { return try CrealityPrintInventory.read(data, noCFS: noCFS) }
+                catch { throw CrealityPrintError.slots }
+            }
+            switch (try? JSONDecoder().decode(CrealityPrintInventory.Status.self, from: data))?.cfsConnect {
+            case 0 where !noCFS:
+                noCFS = true
+                deadline = min(deadline, clock.now.advanced(by: .seconds(2)))
+            case 1:
+                noCFS = false
+                deadline = sent.advanced(by: .seconds(10))
+            default: break
+            }
         }
-        guard await isCurrent(), try CrealityFileVersion(source) == job.fileVersion else {
-            throw CrealityPrintError.wrongJob
-        }
-        var parameters: [String: Any] = ["opGcodeFile": "printprt:" + path]
-        if info.supportsCFS { parameters["enableSelfTest"] = 0 }
-        let command = try Self.command("set", parameters)
-        // Some firmware closes the list connection after replying. Send the start on a fresh connection.
-        try await withSocket(url, timeout: .seconds(5)) { socket in
-            guard await isCurrent() else { throw CrealityPrintError.wrongJob }
-            try Task.checkCancellation()
-            try await socket.send(command)
-            // Allow firmware to process the text frame before sending the close frame.
-            try await Task.sleep(for: .milliseconds(250))
-        }
+        // CFS Lite can report cfsConnect=0 and still subsequently provide its slot list.
+        guard noCFS else { throw CrealityPrintError.slots }
+        return CrealityPrintInventory(slots: [], hasSpool: true)
     }
 
     private func request(_ path: String, timeout: TimeInterval) throws -> URLRequest {
@@ -188,13 +402,22 @@ struct CrealityPrintClient: Sendable {
         async throws -> Result {
         try Task.checkCancellation()
         let socket = makeSocket(url)
+        defer { socket.close() }
+        return try await socketOperation(socket, timeout: timeout) { try await operation(socket) }
+    }
+
+    private func socketOperation<Result: Sendable>(_ socket: any CrealityPrintSocket, timeout: Duration,
+                                                    operation: @escaping @Sendable () async throws -> Result)
+        async throws -> Result {
+        try Task.checkCancellation()
         do {
             return try await withTaskCancellationHandler {
                 try await withThrowingTaskGroup(of: Result.self) { group in
-                    defer { socket.close(); group.cancelAll() }
-                    group.addTask { try await operation(socket) }
+                    defer { group.cancelAll() }
+                    group.addTask { try await operation() }
                     group.addTask {
                         try await Task.sleep(for: timeout)
+                        socket.close()
                         throw CrealityPrintError.socket
                     }
                     guard let result = try await group.next() else { throw CrealityPrintError.socket }

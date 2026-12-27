@@ -85,11 +85,13 @@ struct CrealityPrintSmoke {
         precondition(CrealityPrintClient.webSocketURL(for: URL(string: "http://[::1]:3000")) == URL(string: "ws://[::1]:9999/"))
 
         do {
-            try await client.startFromSpool(job, source: sourceDir.appendingPathComponent("other.gcode"))
+            _ = try await client.prepareStart(job, source: sourceDir.appendingPathComponent("other.gcode"), filaments: [])
             preconditionFailure("Started a different source")
         } catch CrealityPrintError.wrongJob {}
+        let legacyPlan = try await client.prepareStart(job, source: source, filaments: [])
+        precondition(legacyPlan.filePath == "/usr/data/printer_data/gcodes/prints/" + filename)
         do {
-            try await client.startFromSpool(job, source: source) { false }
+            try await client.start(legacyPlan, source: source, selection: .spool, calibrate: false) { false }
             preconditionFailure("Started after the selection changed")
         } catch CrealityPrintError.wrongJob {}
         precondition(list.frames.last == "ok" && start.frames.isEmpty)
@@ -98,17 +100,58 @@ struct CrealityPrintSmoke {
         let noMatch = LoopbackCrealitySocket(Array(repeating: missing, count: 4))
         let noMatchClient = try CrealityPrintClient(address: route.connectionAddress, apiKey: apiKey, socket: { _ in noMatch })
         do {
-            try await noMatchClient.startFromSpool(job, source: source)
+            _ = try await noMatchClient.prepareStart(job, source: source, filaments: [])
             preconditionFailure("Started an unlisted or invalid path")
         } catch CrealityPrintError.fileNotListed {}
         precondition(noMatch.frames.count == 4 && noMatch.frames.allSatisfy { $0.contains("reqGcodeFile") })
 
-        let socketClient = try CrealityPrintClient(address: route.connectionAddress, apiKey: apiKey, socket: { url in
+        let liveLoopback: @Sendable (URL) -> any CrealityPrintSocket = { url in
             precondition(url == URL(string: "ws://127.0.0.1:9999/"))
             let fixtureSocket = URL(string: "ws://127.0.0.1:\(port)/")!
             return CrealityURLSessionSocket(url: fixtureSocket, session: PrinterHostHTTP.session)
-        })
-        try await socketClient.startFromSpool(job, source: source)
+        }
+        let socketClient = try CrealityPrintClient(address: route.connectionAddress, apiKey: apiKey, socket: liveLoopback)
+        let spool = try await socketClient.prepareStart(job, source: source, filaments: [])
+        try await socketClient.start(spool, source: source, selection: .spool, calibrate: false)
+
+        let cfsClient = try CrealityPrintClient(address: address, apiKey: "loopback-cfs-key", socket: liveLoopback)
+        let cfsJob = try await cfsClient.upload(source: source)
+        let filaments = [CrealityPrintFilament(id: 0, materialType: "PLA", color: "#112233"),
+                         CrealityPrintFilament(id: 2, materialType: "PETG", color: "#aabbcc")]
+        let cfs = try await cfsClient.prepareStart(cfsJob, source: source, filaments: filaments)
+        precondition(cfs.supportsCFS && cfs.filePath == "/mnt/UDISK/printer_data/gcodes/" + filename)
+        precondition(!cfs.canUseSpool && cfs.slots.map(\.label) == ["3B", "5C"])
+        let mapping = [0: CrealityPrintSlot.ID(box: 3, material: 1), 2: CrealityPrintSlot.ID(box: 5, material: 2)]
+        for filament in filaments {
+            precondition(cfs.suggestedSlot(for: filament) == mapping[filament.id])
+        }
+        precondition(!cfs.canMap([0: mapping[0]!]) && cfs.canMap(mapping))
+        do {
+            try await cfsClient.start(cfs, source: source, selection: .spool, calibrate: false)
+            preconditionFailure("Started a multi-filament file on the spool holder")
+        } catch CrealityPrintError.mapping {}
+        let changedSlot = LoopbackCrealitySocket([
+            ##"{"boxsInfo":{"materialBoxs":[{"id":3,"type":0,"state":1,"materials":[{"id":1,"state":1,"type":"ABS","color":"#112233"}]}]}}"##
+        ])
+        let changedClient = try CrealityPrintClient(address: address, apiKey: "loopback-cfs-key", socket: { _ in changedSlot })
+        do {
+            try await changedClient.start(cfs, source: source, selection: .cfs(mapping), calibrate: true)
+            preconditionFailure("Started with a changed CFS slot")
+        } catch CrealityPrintError.changedSlots {}
+        precondition(changedSlot.frames.count == 1 && changedSlot.frames[0].contains("boxsInfo"))
+        let changedPath = LoopbackCrealitySocket([
+            #"{"retGcodeFileInfo2":[{"path":"/mnt/UDISK/printer_data/gcodes/prints/calibration_é+#%.gcode"}]}"#
+        ])
+        let changedPathClient = try CrealityPrintClient(address: address, apiKey: apiKey, socket: { _ in changedPath })
+        do {
+            try await changedPathClient.start(spool, source: source, selection: .spool, calibrate: false)
+            preconditionFailure("Started with a changed printer-listed path")
+        } catch CrealityPrintError.wrongJob {}
+        precondition(changedPath.frames.count == 1 && changedPath.frames[0].contains("reqGcodeFile"))
+        try await cfsClient.start(cfs, source: source, selection: .cfs(mapping), calibrate: true)
+        let external = try await cfsClient.prepareStart(cfsJob, source: source, filaments: [filaments[0]])
+        precondition(external.canUseSpool)
+        try await cfsClient.start(external, source: source, selection: .spool, calibrate: false)
 
         let k1Client = try CrealityPrintClient(address: address + "/k1", apiKey: "")
         let k1Job = try await k1Client.upload(source: source)
@@ -118,7 +161,7 @@ struct CrealityPrintSmoke {
             preconditionFailure("Sent a folder to a CFS-capable model")
         } catch CrealityPrintError.folder {}
         do {
-            try await k1Client.startFromSpool(k1Job, source: source)
+            _ = try await k1Client.prepareStart(k1Job, source: source, filaments: [])
             preconditionFailure("Tried to start over a path-based HTTP relay")
         } catch CrealityPrintError.route {}
         do {
@@ -136,15 +179,19 @@ struct CrealityPrintSmoke {
 
         try Data("G28\n".utf8).write(to: source)
         do {
-            try await client.startFromSpool(job, source: source)
+            _ = try await client.prepareStart(job, source: source, filaments: [])
             preconditionFailure("Started an obsolete file")
         } catch CrealityPrintError.wrongJob {}
 
         let (data, _) = try await URLSession.shared.data(from: endpoint.appendingPathComponent("fixture-state"))
         let events = try JSONDecoder().decode([String].self, from: data)
         precondition(!events.contains("redirect followed"))
-        precondition(events.filter { $0.hasPrefix("upload ") }.count == 2)
-        precondition(events.filter { $0 == "list" || $0 == "start" } == ["list", "start"])
-        print("PASS: Creality Print routes, bearer scope, model probe, multipart upload and confirmed file start")
+        precondition(events.filter { $0.hasPrefix("upload ") }.count == 3)
+        let socketEvents = events.filter { ["list", "start", "boxes", "mapping", "mapped start", "spool start"].contains($0) }
+        precondition(socketEvents == [
+            "list", "list", "start", "list", "boxes", "boxes", "list", "mapping", "mapped start",
+            "list", "boxes", "boxes", "list", "spool start"
+        ])
+        print("PASS: Creality Print routes, multipart upload, CFS mapping, spool start, calibration and stale selection checks")
     }
 }

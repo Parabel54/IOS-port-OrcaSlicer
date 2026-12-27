@@ -383,6 +383,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         size_t filaments_count;
         bool backtrace_enabled;
         std::vector<std::string> extruder_colors;
+        std::vector<std::string> filament_types;
         // When a color change is present, indexes here match the moves' cp_color_id.
         std::vector<std::string> color_print_colors;
         std::vector<float> filament_diameters;
@@ -465,6 +466,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             settings_ids = std::forward<Other>(other).settings_ids;
             filaments_count = std::forward<Other>(other).filaments_count;
             extruder_colors = std::forward<Other>(other).extruder_colors;
+            filament_types = std::forward<Other>(other).filament_types;
             color_print_colors = std::forward<Other>(other).color_print_colors;
             filament_diameters = std::forward<Other>(other).filament_diameters;
             filament_densities = std::forward<Other>(other).filament_densities;
@@ -1300,7 +1302,6 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         // Pre-heat / pre-cool injector estimator inputs. Populated from the config in apply_config
         // (both overloads) and cleared in reset(), so the PreCoolingInjector has its inputs in place.
         // Consumed only by the injector two-pass side-pass, gated on m_enable_pre_heating.
-        std::vector<std::string> m_filament_types;
         std::vector<double> m_nozzle_diameter;
         std::vector<double> m_hotend_cooling_rate{ 2.f };
         std::vector<double> m_hotend_heating_rate{ 2.f };

@@ -558,8 +558,13 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
         model_grams += model * grams_per_mm3;
         if (id < result.filament_costs.size())
             cost += volume * grams_per_mm3 * result.filament_costs[id] * 0.001;
-        filaments.push_back({{"id", id}, {"model", amount(model)}, {"support", amount(support)},
+        auto &filament = filaments.emplace_back(nlohmann::json{
+            {"id", id}, {"model", amount(model)}, {"support", amount(support)},
             {"flushed", amount(flushed)}, {"tower", amount(tower)}, {"total", amount(volume)}});
+        if (id < result.filament_types.size())
+            filament["material_type"] = result.filament_types[id];
+        if (id < result.extruder_colors.size())
+            filament["color"] = result.extruder_colors[id];
     }
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
     if (!belt.is_null())
