@@ -1283,6 +1283,13 @@ ORCA_API int orca_session_mesh_boolean(
 ORCA_API int orca_session_simplify_mesh(
     orca_session_t *s, int object_index, int target_faces);
 
+/** Simplify one solid part using desktop's Detail level presets. Levels 0–4
+ * map Extra high through Extra low to quadric error limits of 0.001, 0.01,
+ * 0.1, 0.5 and 1. Returns the new part triangle count, 0 if unchanged, or a
+ * negative error. The native model is edited only when simplification succeeds. */
+ORCA_API int orca_session_simplify_part_detail(
+    orca_session_t *s, int object_index, int part_index, int detail_level);
+
 /**
  * Advanced plane cut: plane point (px,py,pz) + unit normal (nx,ny,nz) in world mm.
  * The plane is applied in the first instance's frame. Copies share the cut geometry.

@@ -108,7 +108,7 @@ The rows follow active constructors in `GLGizmosManager::init`. Selection, orbit
 | `GLGizmoSVG` | — | Files accepts SVG and the C bridge imports a planar solid from printable outlines. Desktop editing, face placement and conformal projection are missing. |
 | `GLGizmoMeasure` | `measure` | `PlateMeasurement` measures distance, XYZ deltas, three-point angles and the acute angle between face planes. It snaps to a picked mesh triangle’s vertices, edges or midpoints. Merged planar features, fitted circles and desktop scale-to-measure are still missing. |
 | `GLGizmoAssembly` | — | Assembly View exposes part selection, an exploded inspection view and distance, angle and snapping tools in displayed coordinates. Desktop assembly relationship selection and constraints are missing. |
-| `GLGizmoSimplify` | — | `MeshToolsPanel` → Simplify through `orca_session_simplify_mesh` sets a target triangle count. Desktop live error/quality controls and visualization are missing. |
+| `GLGizmoSimplify` | — | **Mesh tools → Simplify** accepts a triangle count for each solid part of the selected object or a desktop Detail level for the selected part. Detail level applies the desktop quadric error presets. Live simplification preview remains a desktop feature. |
 | `GLGizmoBrimEars` | `paintBrimEars` | `plateToolsRow` adds, erases and clears native brim-ear points using a plate tap and adjustable radius. Desktop automatic and interactive placement workflow differs. |
 
 ## Printer hosts

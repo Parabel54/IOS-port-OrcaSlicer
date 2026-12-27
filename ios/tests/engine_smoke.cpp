@@ -1240,6 +1240,48 @@ static bool test_model_exports(const std::string &directory, const char *resourc
     return true;
 }
 
+static bool test_simplify_detail(const char *resources)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> session(orca_session_create(resources), orca_session_destroy);
+    auto *s = session.get();
+    const auto require = [s](bool condition, const char *message) {
+        if (!condition) std::fprintf(stderr, "Simplify detail %s: %s\n", message, orca_session_last_error(s));
+        return condition;
+    };
+    const auto faces = [s](int object, int instance, int part) {
+        orca_selection_info info{};
+        return orca_session_selection_info(s, object, instance, part, &info) == 0 ? info.triangles : uint64_t(0);
+    };
+    if (!require(s && orca_session_add_primitive(s, 1, 20, 20, 20) == 0 &&
+                 orca_session_capture_model_selection(s, 0, -1, 0, 0) == 0 &&
+                 orca_session_paste_model_selection(s, 0) == 0 && orca_session_model_part_count(s, 0) == 2 &&
+                 orca_session_set_object_instances(s, 0, 2) == 0 && orca_session_paint_fill(s, 0, 0, 1) > 0,
+                 "creates two identical painted cylinder parts shared by linked copies")) return false;
+    const uint64_t original = faces(0, 0, 0);
+    if (!require(original > 64 && faces(0, 0, 1) == original &&
+                 orca_session_simplify_part_detail(s, -1, 0, 2) < 0 &&
+                 orca_session_simplify_part_detail(s, 0, 2, 2) < 0 &&
+                 orca_session_simplify_part_detail(s, 0, 0, 5) < 0 && faces(0, 0, 0) == original,
+                 "rejects invalid selection and detail without changing the mesh")) return false;
+
+    const int high = orca_session_simplify_part_detail(s, 0, 0, 0);
+    const uint64_t high_faces = faces(0, 0, 0);
+    if (!require(high >= 0 && high_faces == (high == 0 ? original : uint64_t(high)) &&
+                 high_faces > 0 && high_faces <= original && faces(0, 0, 1) == original,
+                 "Extra high simplifies only the requested part")) return false;
+    const int low = orca_session_simplify_part_detail(s, 0, 1, 4);
+    int painted = 0;
+    if (!require(low > 0 && uint64_t(low) < high_faces && faces(0, 0, 0) == high_faces &&
+                 faces(0, 0, 1) == uint64_t(low) && faces(0, 1, 1) == uint64_t(low) &&
+                 orca_session_paint_stats(s, 0, 0, 1, &painted) == 0 && uint64_t(painted) == high_faces + uint64_t(low),
+                 "Extra low collapses more triangles and preserves paint and linked geometry")) return false;
+    if (!require(orca_session_add_primitive(s, 0, 20, 20, 20) == 1 && faces(1, 0, 0) == 12 &&
+                 orca_session_simplify_part_detail(s, 1, 0, 0) == 0 && faces(1, 0, 0) == 12,
+                 "an already simple cube reports no change at Extra high")) return false;
+    std::puts("PASS: Simplify Detail level thresholds, part scope, linked copies and paint");
+    return true;
+}
+
 static bool test_model_clipboard(const std::string &directory, const char *resources,
                                  const std::string &preview_file)
 {
@@ -1594,6 +1636,8 @@ int main(int argc, char **argv)
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc == 4 && std::string(argv[3]) == "--dense-mesh")
         return test_dense_mesh_import(argv[1], argv[2]);
+    if (argc == 4 && std::string_view(argv[3]) == "--simplify-detail")
+        return test_simplify_detail(argv[2]) ? 0 : 4;
     if (argc == 4 && std::string(argv[3]) == "--filament-migration")
         return test_filament_migration(argv[1], argv[2]);
     if (argc == 4 && std::string_view(argv[3]) == "--desktop-support")
@@ -2468,6 +2512,7 @@ int main(int argc, char **argv)
                          "union preserves the operands' world bounds")) return 4;
     }
     std::printf("PASS: native simplify, plane cut and overlapping mesh union\n");
+    if (!test_simplify_detail(argv[2])) return 4;
     {
         // One STL volume, two disconnected solids at different heights. This
         // distinguishes native Parts (one object) from Objects (independent).

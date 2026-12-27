@@ -5594,6 +5594,22 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
+    enum SimplifyDetail: Int32, CaseIterable, Identifiable, Sendable {
+        case extraHigh, high, medium, low, extraLow
+
+        var id: Int32 { rawValue }
+
+        var title: String {
+            switch self {
+            case .extraHigh: String(localized: "Extra high")
+            case .high: String(localized: "High")
+            case .medium: String(localized: "Medium")
+            case .low: String(localized: "Low")
+            case .extraLow: String(localized: "Extra low")
+            }
+        }
+    }
+
     enum MeshEdit: Sendable {
         case arrange(spacing: Float, allowRotation: Bool, alignToY: Bool)
         case repair
@@ -5609,6 +5625,7 @@ final class OrcaEngine: ObservableObject {
         case heightRange(object: Int, index: Int, bounds: HeightRange?)
         case copies(Int)
         case simplify(Int)
+        case simplifyDetail(object: Int, part: Int, level: SimplifyDetail)
         case textureDisplacement(part: Int, png: Data, depth: Float, tileSize: Float, refinement: Float, projection: TextureProjection, invert: Bool)
         case cut(object: Int, point: SIMD3<Float>, normal: SIMD3<Float>, upper: Bool, lower: Bool)
         case boolean(other: Int, operation: Int, removeOther: Bool)
@@ -5628,7 +5645,7 @@ final class OrcaEngine: ObservableObject {
             case .overrideValue: return String(localized: "Change print settings")
             case .heightRange: return String(localized: "Edit height range")
             case .copies: return String(localized: "Set number of copies")
-            case .simplify: return String(localized: "Simplify mesh")
+            case .simplify, .simplifyDetail: return String(localized: "Simplify mesh")
             case .textureDisplacement: return String(localized: "Bake texture displacement")
             case .cut: return String(localized: "Cut model")
             case .boolean: return String(localized: "Boolean operation")
@@ -5637,6 +5654,7 @@ final class OrcaEngine: ObservableObject {
 
         var preservesModelOnFailure: Bool {
             switch self {
+            case .simplify, .simplifyDetail: return true
             case .arrange, .split, .layOnFace, .layerHeights, .copies, .overrideValue, .heightRange, .textureDisplacement, .cut, .clone: return true
             default: return false
             }
@@ -5668,6 +5686,7 @@ final class OrcaEngine: ObservableObject {
         switch edit {
         case .clone(let target, _, _, _, _, _, _, _):
             index = target; wholePlate = target == -1 && allObjectsSelected
+        case .simplifyDetail(let target, _, _): index = target; wholePlate = false
         case .duplicate(let target): index = target ?? -1; wholePlate = target == nil
         case .delete(let target): index = target; wholePlate = false
         case .arrange, .clearPlate: index = -1; wholePlate = true
@@ -5690,6 +5709,11 @@ final class OrcaEngine: ObservableObject {
             if objectInstanceCounts.indices.contains(index), objectInstanceCounts[index] == count { return true }
         case .simplify(let target):
             guard target >= 0 && target <= Int(Int32.max) else { lastMessage = "Invalid triangle count"; return false }
+        case .simplifyDetail(_, let part, _):
+            guard part >= 0, Int32(exactly: part) != nil else {
+                lastMessage = String(localized: "Select a model part to simplify")
+                return false
+            }
         case .textureDisplacement(let part, let png, let depth, let tileSize, let refinement, _, _):
             guard part >= 0, part <= Int(Int32.max), !png.isEmpty,
                   (0.01...10).contains(depth), (0.2...200).contains(tileSize),
@@ -5733,6 +5757,7 @@ final class OrcaEngine: ObservableObject {
         case .arrange: sessionBusyMessage = String(localized: "Arranging objects…")
         case .clone(_, _, _, _, let fill, _, _, _):
             sessionBusyMessage = fill ? String(localized: "Filling bed with instances…") : String(localized: "Cloning selection…")
+        case .simplify, .simplifyDetail: sessionBusyMessage = String(localized: "Simplifying mesh…")
         case .textureDisplacement: sessionBusyMessage = String(localized: "Baking texture displacement…")
         default: sessionBusyMessage = "Updating model…"
         }
@@ -5796,6 +5821,8 @@ final class OrcaEngine: ObservableObject {
                     }
                 }
             case .simplify(let target): code = orca_session_simplify_mesh(s, Int32(index), Int32(target))
+            case .simplifyDetail(_, let part, let level):
+                code = orca_session_simplify_part_detail(s, Int32(index), Int32(part), level.rawValue)
             case .textureDisplacement(let part, let png, let depth, let tileSize, let refinement, let projection, let invert):
                 code = png.withUnsafeBytes { bytes in
                     orca_session_bake_texture_displacement(s, Int32(index), Int32(part),
@@ -5816,6 +5843,11 @@ final class OrcaEngine: ObservableObject {
             }
             return (code, error.isEmpty ? "Mesh operation failed" : error, restoreFailed, true)
         }.value
+        if result.0 == 0, case .simplifyDetail = edit {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = String(localized: "No triangles changed at this detail level")
+            return true
+        }
         if result.0 == 0, case .layerHeights(_, .brush) = edit {
             try? FileManager.default.removeItem(at: snapshot)
             lastMessage = String(localized: "No layer heights changed in this band")
@@ -5884,6 +5916,13 @@ final class OrcaEngine: ObservableObject {
         if case .textureDisplacement = edit {
             clearPaintOverlay()
             lastMessage = String(localized: "Baked texture displacement")
+        }
+        switch edit {
+        case .simplify: explodeFactor = 0
+        case .simplifyDetail:
+            explodeFactor = 0
+            lastMessage = String(localized: "Simplified part to \(result.0) triangles")
+        default: break
         }
         return true
         #else

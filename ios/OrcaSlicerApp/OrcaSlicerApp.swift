@@ -8756,6 +8756,8 @@ private struct MeshToolsPanel: View {
     var openCut: () -> Void
     var onComplete: () -> Void
     @State private var targetFaces = "0"
+    @State private var simplifyByDetail = false
+    @State private var simplifyDetail: OrcaEngine.SimplifyDetail = .medium
     @State private var otherObject = -1
     @State private var booleanOperation = 0
     @State private var removeOther = true
@@ -8834,12 +8836,28 @@ private struct MeshToolsPanel: View {
                 Text("Repair uses the engine's mesh repair tools. It cannot reconstruct every damaged model.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Simplify") {
-                TextField("Triangles per part (0 = half)", text: $targetFaces).keyboardType(.numberPad)
-                Button("Simplify selected object") {
-                    guard let target = Int(targetFaces), target == 0 || (target >= 4 && target <= Int(Int32.max)) else {
-                        failure = "Enter 0 or a triangle count of at least 4."; return
+                Picker("Simplify by", selection: $simplifyByDetail) {
+                    Text("Triangle count").tag(false)
+                    Text("Detail level").tag(true)
+                }.pickerStyle(.segmented).accessibilityIdentifier("simplify-mode")
+                if simplifyByDetail {
+                    Picker("Detail level", selection: $simplifyDetail) {
+                        ForEach(OrcaEngine.SimplifyDetail.allCases) { level in Text(level.title).tag(level) }
                     }
-                    run(.simplify(target))
+                    .accessibilityIdentifier("simplify-detail-level")
+                    Button("Simplify selected part") {
+                        run(.simplifyDetail(object: engine.selectedObjectIndex, part: selectedPart, level: simplifyDetail))
+                    }
+                    .disabled(!partNames.indices.contains(selectedPart))
+                    .accessibilityIdentifier("simplify-selected-part")
+                } else {
+                    TextField("Triangles per part (0 = half)", text: $targetFaces).keyboardType(.numberPad)
+                    Button("Simplify selected object") {
+                        guard let target = Int(targetFaces), target == 0 || (target >= 4 && target <= Int(Int32.max)) else {
+                            failure = "Enter 0 or a triangle count of at least 4."; return
+                        }
+                        run(.simplify(target))
+                    }
                 }
             }.disabled(!hasSelection)
             textureDisplacementSection

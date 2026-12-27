@@ -10284,90 +10284,128 @@ int orca_session_mesh_boolean(
     }
 }
 
-int orca_session_simplify_mesh(
-    orca_session_t *s, int object_index, int target_faces)
+static bool simplify_model_volume(ModelVolume *vol, uint32_t wanted_faces, float *error_limit)
 {
-    if (!s || !s->has_model)
-        return -1;
-    if (object_index < 0)
-        object_index = 0;
-    if (object_index >= int(s->model.objects.size())) {
+    const TriangleMesh &mesh = vol->mesh();
+    const size_t cur = mesh.its.indices.size();
+    if (wanted_faces >= cur) return false;
+    if (cur > std::numeric_limits<uint32_t>::max())
+        throw std::length_error(_u8L("The selected part has too many triangles to simplify."));
+    indexed_triangle_set its = mesh.its;
+    its_quadric_edge_collapse(its, wanted_faces, error_limit, nullptr, nullptr);
+    if (its.indices.size() == cur) return false;
+    if (its.indices.empty())
+        throw std::runtime_error(_u8L("Simplifying would remove the selected mesh."));
+
+    std::array<int, 4> uniform_states;
+    for (int kind = 0; kind < 4; ++kind) {
+        uniform_states[kind] = -1;
+        const auto &annotation = paint_annotation_for(vol, kind)->get_data();
+        if (annotation.triangles_to_split.size() != cur) continue;
+        // Normalize through the official selector so omitted/unpainted
+        // roots and stale serialized state flags cannot look uniform.
+        TriangleSelector selector(mesh);
+        selector.deserialize(annotation, false);
+        const auto data = selector.serialize();
+        if (data.triangles_to_split.size() == cur && !data.used_states[0] &&
+            std::count(data.used_states.begin(), data.used_states.end(), true) == 1)
+            uniform_states[kind] = int(std::distance(data.used_states.begin(),
+                std::find(data.used_states.begin(), data.used_states.end(), true)));
+    }
+    auto painting = vol->save_painting();
+    if (painting) {
+        std::array<TriangleSelector::TriangleSplittingData *, 4> channels = {
+            &painting->supported, &painting->seam, &painting->mmu, &painting->fuzzy};
+        for (int kind = 0; kind < 4; ++kind)
+            if (uniform_states[kind] >= 0) *channels[kind] = {};
+    }
+    // Rebuild cached statistics after editing the indexed triangles,
+    // and remap annotations through the desktop simplify path.
+    vol->set_mesh(TriangleMesh(std::move(its)));
+    vol->restore_painting(painting);
+    // Uniform paint is independent of surface tessellation. Spatial
+    // remapping it can create hundreds of thousands of subdivisions and
+    // leave holes when simplification moves the surface inward.
+    for (int kind = 0; kind < 4; ++kind)
+        if (uniform_states[kind] >= 0)
+            paint_volume_all(vol, kind, EnforcerBlockerType(uniform_states[kind]));
+    vol->calculate_convex_hull();
+    vol->invalidate_convex_hull_2d();
+    vol->set_new_unique_id();
+    return true;
+}
+
+int orca_session_simplify_mesh(orca_session_t *s, int object_index, int target_faces)
+{
+    if (!s || !s->has_model) return -1;
+    s->clear_error();
+    if (object_index < 0) object_index = 0;
+    if (size_t(object_index) >= s->model.objects.size() || !s->model.objects[size_t(object_index)]) {
         s->set_error("simplify_mesh: bad object index");
         return -2;
     }
     try {
-        ModelObject *obj = s->model.objects[size_t(object_index)];
-        if (!obj) {
-            s->set_error("simplify_mesh: null object");
-            return -3;
+        Model staged = s->model;
+        ModelObject *object = staged.objects[size_t(object_index)];
+        bool changed = false;
+        size_t total_faces = 0;
+        for (ModelVolume *volume : object->volumes) {
+            if (!volume || !volume->is_model_part()) continue;
+            const size_t current = volume->mesh().its.indices.size();
+            const size_t target = target_faces > 0 ? std::min(size_t(target_faces), current) : current / 2;
+            if (target > std::numeric_limits<uint32_t>::max())
+                throw std::length_error(_u8L("The selected part has too many triangles to simplify."));
+            changed |= simplify_model_volume(volume, uint32_t(std::max(size_t(4), target)), nullptr);
+            const size_t faces = volume->mesh().its.indices.size();
+            if (faces > size_t(std::numeric_limits<int>::max()) - total_faces)
+                throw std::length_error(_u8L("The result has too many triangles."));
+            total_faces += faces;
         }
-        int total_faces = 0;
-        s->sliced_plate.reset();
-        for (ModelVolume *vol : obj->volumes) {
-            if (!vol || !vol->is_model_part())
-                continue;
-            TriangleMesh mesh = vol->mesh();
-            indexed_triangle_set &its = mesh.its;
-            if (its.indices.empty())
-                continue;
-            const int cur = int(its.indices.size());
-            uint32_t want = 0;
-            if (target_faces > 0)
-                want = uint32_t(std::max(4, std::min(target_faces, cur)));
-            else
-                want = uint32_t(std::max(4, cur / 2));
-            if (want >= uint32_t(cur)) {
-                total_faces += cur;
-                continue;
-            }
-            std::array<int, 4> uniform_states;
-            for (int kind = 0; kind < 4; ++kind) {
-                uniform_states[kind] = -1;
-                const auto &annotation = paint_annotation_for(vol, kind)->get_data();
-                if (annotation.triangles_to_split.size() != size_t(cur)) continue;
-                // Normalize through the official selector so omitted/unpainted
-                // roots and stale serialized state flags cannot look uniform.
-                TriangleSelector selector(mesh);
-                selector.deserialize(annotation, false);
-                const auto data = selector.serialize();
-                if (data.triangles_to_split.size() == size_t(cur) && !data.used_states[0] &&
-                    std::count(data.used_states.begin(), data.used_states.end(), true) == 1)
-                    uniform_states[kind] = int(std::distance(data.used_states.begin(),
-                        std::find(data.used_states.begin(), data.used_states.end(), true)));
-            }
-            auto painting = vol->save_painting();
-            if (painting) {
-                std::array<TriangleSelector::TriangleSplittingData *, 4> channels = {
-                    &painting->supported, &painting->seam, &painting->mmu, &painting->fuzzy};
-                for (int kind = 0; kind < 4; ++kind)
-                    if (uniform_states[kind] >= 0) *channels[kind] = {};
-            }
-            its_quadric_edge_collapse(its, want, nullptr, nullptr, nullptr);
-            // Rebuild cached statistics after editing the indexed triangles,
-            // and remap annotations through the desktop simplify path.
-            vol->set_mesh(TriangleMesh(std::move(its)));
-            vol->restore_painting(painting);
-            // Uniform paint is independent of surface tessellation. Spatial
-            // remapping it can create hundreds of thousands of subdivisions and
-            // leave holes when simplification moves the surface inward.
-            for (int kind = 0; kind < 4; ++kind)
-                if (uniform_states[kind] >= 0)
-                    paint_volume_all(vol, kind, EnforcerBlockerType(uniform_states[kind]));
-            vol->calculate_convex_hull();
-            vol->invalidate_convex_hull_2d();
-            vol->set_new_unique_id();
-            total_faces += int(vol->mesh().its.indices.size());
+        if (changed) {
+            object->invalidate_bounding_box();
+            object->ensure_on_bed();
+            finish_clipboard_edit(s, std::move(staged));
         }
-        obj->invalidate_bounding_box();
-        obj->ensure_on_bed();
-        return total_faces;
+        return int(total_faces);
     } catch (const std::exception &ex) {
         s->set_error(std::string("simplify_mesh: ") + ex.what());
-        return -4;
     } catch (...) {
-        s->set_error("simplify_mesh: unknown error");
-        return -4;
+        s->set_error(_u8L("Could not simplify the mesh."));
     }
+    return -4;
+}
+
+int orca_session_simplify_part_detail(orca_session_t *s, int object_index, int part_index, int detail_level)
+{
+    if (!s || !s->has_model) return -1;
+    s->clear_error();
+    // GLGizmoSimplify passes these quadric error limits to the native worker.
+    constexpr std::array<float, 5> limits{1e-3f, 1e-2f, 0.1f, 0.5f, 1.f};
+    if (object_index < 0 || size_t(object_index) >= s->model.objects.size() ||
+        part_index < 0 || !model_part_at(s->model.objects[size_t(object_index)], part_index) ||
+        detail_level < 0 || size_t(detail_level) >= limits.size()) {
+        s->set_error(_u8L("Select a valid model part and detail level."));
+        return -2;
+    }
+    try {
+        Model staged = s->model;
+        ModelObject *object = staged.objects[size_t(object_index)];
+        ModelVolume *volume = model_part_at(object, part_index);
+        float error_limit = limits[size_t(detail_level)];
+        if (!simplify_model_volume(volume, 0, &error_limit)) return 0;
+        const size_t faces = volume->mesh().its.indices.size();
+        if (faces > size_t(std::numeric_limits<int>::max()))
+            throw std::length_error(_u8L("The result has too many triangles."));
+        object->invalidate_bounding_box();
+        object->ensure_on_bed();
+        finish_clipboard_edit(s, std::move(staged));
+        return int(faces);
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("simplify_part_detail: ") + ex.what());
+    } catch (...) {
+        s->set_error(_u8L("Could not simplify the selected part."));
+    }
+    return -4;
 }
 
 int orca_session_model_part_count(orca_session_t *s, int object_index)
