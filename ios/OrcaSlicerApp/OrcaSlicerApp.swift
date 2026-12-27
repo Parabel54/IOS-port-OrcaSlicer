@@ -245,6 +245,10 @@ struct OrcaRootView: View {
         }
     }
 
+    private var paintOverlaySelection: Int? {
+        engine.hasObjectSelection ? engine.selectedObjectIndex : nil
+    }
+
     private var paintOverlayUIColor: UIColor {
         switch gizmoMode {
         case .paintSupport: return UIColor(red: 0.15, green: 0.85, blue: 0.35, alpha: 0.88)
@@ -485,6 +489,7 @@ struct OrcaRootView: View {
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showMMUPalette) { mmuPalette }
         .sheet(isPresented: $showWizard) {
             PrinterSetupWizard(engine: engine, finish: {
                 showWizard = false
@@ -653,6 +658,7 @@ struct OrcaRootView: View {
         .onChange(of: mainTab) { tab in
             if tab != .preview { engine.pauseToolheadPlayback() }
             if tab != .prepare { closePlaneCut() }
+            else { refreshCurrentPaintOverlay() }
             engine.setCollisionVolumesRequested(showCollisionVolumes && tab == .prepare)
         }
         .onChange(of: showCollisionVolumes) { enabled in
@@ -801,16 +807,31 @@ struct OrcaRootView: View {
         }
         if mode == .paintBrimEars {
             brimEarErase = false
-            engine.refreshBrimEarOverlay()
+            refreshCurrentPaintOverlay()
             status = "Brim ears: tap plate to place · r=\(String(format: "%.1f", brimEarRadius)) mm"
-        } else if let kind = paintKind(for: mode) {
+        } else if isFacetPaintGizmo {
             paintStrokeNeedsUndo = true
-            engine.refreshPaintOverlay(kind: kind)
-            engine.refreshPaintStats(kind: kind)
+            refreshCurrentPaintOverlay()
             status = "\(mode.rawValue) · \(surfaceTool.label)"
         } else {
             engine.clearPaintOverlay()
             status = "Gizmo: \(mode.rawValue)"
+        }
+    }
+
+    private func refreshCurrentPaintOverlay() {
+        guard mainTab == .prepare, isPaintGizmo, !workspaceActionBusy else { return }
+        guard paintOverlaySelection != nil else {
+            engine.clearPaintOverlay()
+            return
+        }
+        if gizmoMode == .paintBrimEars {
+            engine.refreshBrimEarOverlay()
+        } else if let kind = activePaintKind {
+            // Persistent MMU colors are refreshed by the mesh and paint paths.
+            if kind == .mmu { engine.clearPaintOverlay() }
+            else { engine.refreshPaintOverlay(kind: kind) }
+            engine.refreshPaintStats(kind: kind)
         }
     }
 
@@ -844,10 +865,7 @@ struct OrcaRootView: View {
         ArrangeOptionsPanel(engine: engine) { spacing, rotate, align in
             let arranged = await engine.arrange(spacing: spacing, allowRotation: rotate, alignToY: align)
             status = engine.lastMessage
-            if arranged {
-                if gizmoMode == .paintBrimEars { engine.refreshBrimEarOverlay() }
-                else { engine.refreshPaintOverlay(kind: paintKind(for: gizmoMode)) }
-            }
+            if arranged { refreshCurrentPaintOverlay() }
             return arranged
         }
     }
@@ -884,7 +902,7 @@ struct OrcaRootView: View {
     }
 
     private var shortcutModalPresented: Bool {
-        editingModalPresented || showSceneBenchmark || showPublish3MF || showMMUPalette || showLayerJump ||
+        editingModalPresented || showSceneBenchmark || showPublish3MF || showLayerJump ||
             confirmPlateDeletion || confirmHostStart || obicoLogin != nil || printerOSLogin != nil ||
             crealityPrintStartPlan != nil || recentUnavailable || operationError != nil ||
             modelExportWarning != nil || !documents.errorMessage.isEmpty
@@ -4746,9 +4764,6 @@ struct OrcaRootView: View {
                         engine.scale(factor: 1.1); status = engine.lastMessage
                     }
                 }
-                if isFacetPaintGizmo {
-                    paintToolChips
-                }
                 if gizmoMode == .paintBrimEars {
                     brimEarToolChips
                 }
@@ -4881,8 +4896,8 @@ struct OrcaRootView: View {
                 },
                 measureMode: gizmoMode == .measure && mainTab == .prepare,
                 measurement: measurement,
-                paintMode: isPaintGizmo && mainTab == .prepare && engine.hasModel,
-                paintOverlay: isPaintGizmo && mainTab == .prepare ? engine.paintOverlayMesh : nil,
+                paintMode: isPaintGizmo && mainTab == .prepare && engine.hasModel && !workspaceActionBusy,
+                paintOverlay: currentPaintMask,
                 paintOverlayColor: paintOverlayUIColor,
                 cutPlane: gizmoMode == .cut && mainTab == .prepare ? planeCut?.preview : nil,
                 onDragCommit: { dx, dy, objIdx in
@@ -4932,6 +4947,7 @@ struct OrcaRootView: View {
                     HStack(spacing: 0) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
+                            viewportPaintChips
                             ForEach(PlateTouchMode.allCases) { mode in
                                 if mainTab == .prepare || mode == .orbit || mode == .pan {
                                     toolChip(mode.rawValue, mode.icon, selected: activePlateTouchMode == mode) {
@@ -4958,6 +4974,7 @@ struct OrcaRootView: View {
                             }
                         }.padding(8)
                     }
+                    if mainTab == .prepare { viewportPaintMenu }
                     modelInformationMenu
                     toolChip("Home", "house") { selectCameraView(.home) }
                         .accessibilityIdentifier("camera-home").padding(.trailing, 8)
@@ -4984,8 +5001,14 @@ struct OrcaRootView: View {
             }
             .overlay(alignment: .topTrailing) {
                 gizmoStatusBadges.padding(12)
-                    .onChange(of: engine.meshRevision) { _ in measurement.clear(); closePlaneCut() }
+                    .onChange(of: engine.meshRevision) { _ in
+                        measurement.clear()
+                        closePlaneCut()
+                        refreshCurrentPaintOverlay()
+                    }
                     .onChange(of: engine.selectedObjectIndex) { _ in closePlaneCut() }
+                    .onChange(of: paintOverlaySelection) { _ in refreshCurrentPaintOverlay() }
+                    .onChange(of: workspaceActionBusy) { busy in if !busy { refreshCurrentPaintOverlay() } }
                     .onChange(of: gizmoMode) { mode in
                         measurement.clear()
                         if mode != .cut { planeCut = nil }
@@ -5150,6 +5173,35 @@ struct OrcaRootView: View {
         }
     }
 
+    private var currentPaintMask: MeshGeometry? {
+        guard isPaintGizmo, mainTab == .prepare, paintOverlaySelection != nil,
+              activePaintKind != .mmu, !workspaceActionBusy else { return nil }
+        return engine.paintOverlayMesh
+    }
+
+    @ViewBuilder private var viewportPaintChips: some View {
+        if mainTab == .prepare && isFacetPaintGizmo && engine.hasModel {
+            paintToolChips.disabled(workspaceActionBusy)
+        }
+    }
+
+    private var viewportPaintMenu: some View {
+        Menu {
+            ForEach([GizmoMode.paintSupport, .paintSeam, .paintMMU, .paintFuzzy], id: \.self) { mode in
+                Button { chooseGizmo(mode) } label: { Label(mode.rawValue, systemImage: gizmoIcon(mode)) }
+            }
+            if isPaintGizmo {
+                Button("Done painting") { chooseGizmo(.select) }
+            }
+        } label: {
+            Image(systemName: isPaintGizmo ? gizmoIcon(gizmoMode) : "paintbrush.pointed")
+                .frame(width: 44, height: 44)
+        }
+        .disabled(!engine.hasModel || workspaceActionBusy)
+        .accessibilityLabel("Paint tools")
+        .accessibilityIdentifier("viewport-paint-menu")
+    }
+
     private var mmuPaletteButton: some View {
         let colors = engine.projectFilamentColors
         let current = selectedMMUFilament
@@ -5166,7 +5218,6 @@ struct OrcaRootView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("mmu-paint-palette")
         .accessibilityHint("Choose the filament to paint")
-        .sheet(isPresented: $showMMUPalette) { mmuPalette }
     }
 
     private var mmuPalette: some View {
@@ -5231,23 +5282,7 @@ struct OrcaRootView: View {
     @ViewBuilder
     private var paintToolChips: some View {
         Group {
-            if gizmoMode == .paintSupport || gizmoMode == .paintSeam {
-                toolChip("Enforce", "plus.circle", selected: paintToolState == 1) {
-                    paintToolState = 1; status = "Brush: enforcer"
-                }
-                toolChip("Block", "minus.circle", selected: paintToolState == 2) {
-                    paintToolState = 2; status = "Brush: blocker"
-                }
-            } else if gizmoMode == .paintMMU {
-                mmuPaletteButton
-            } else if gizmoMode == .paintFuzzy {
-                toolChip("Fuzzy", "scribble.variable", selected: paintToolState == 1) {
-                    paintToolState = 1; status = "Brush: fuzzy skin"
-                }
-            }
-            toolChip("Erase", "eraser", selected: paintToolState == 0) {
-                paintToolState = 0; status = "Brush: erase"
-            }
+            if gizmoMode == .paintMMU { mmuPaletteButton }
             Menu {
                 Picker("Paint tool", selection: $surfaceTool) {
                     ForEach(OrcaEngine.SurfaceTool.allCases) { tool in Text(tool.label).tag(tool) }
@@ -5276,6 +5311,21 @@ struct OrcaRootView: View {
                 } label: {
                     Label("\(surfaceAngle.formatted())°", systemImage: "angle").frame(minHeight: 44)
                 }
+            }
+            if gizmoMode == .paintSupport || gizmoMode == .paintSeam {
+                toolChip("Enforce", "plus.circle", selected: paintToolState == 1) {
+                    paintToolState = 1; status = "Brush: enforcer"
+                }
+                toolChip("Block", "minus.circle", selected: paintToolState == 2) {
+                    paintToolState = 2; status = "Brush: blocker"
+                }
+            } else if gizmoMode == .paintFuzzy {
+                toolChip("Fuzzy", "scribble.variable", selected: paintToolState == 1) {
+                    paintToolState = 1; status = "Brush: fuzzy skin"
+                }
+            }
+            toolChip("Erase", "eraser", selected: paintToolState == 0) {
+                paintToolState = 0; status = "Brush: erase"
             }
             toolChip("Fill object", "paintbrush.fill") {
                 guard let kind = activePaintKind else { return }
@@ -6913,6 +6963,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
+        showMMUPalette ||
         slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || cloneSelection != nil || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
