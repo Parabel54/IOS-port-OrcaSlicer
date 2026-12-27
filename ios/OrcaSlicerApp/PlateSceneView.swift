@@ -518,6 +518,14 @@ struct PlaneCutPreview: Equatable, Sendable {
     let sideLength: Float
 }
 
+/// Each native mask export owns a snapshot. Copies of the viewport can identify
+/// the same mask without comparing every vertex on the main thread.
+final class PaintMask: Sendable {
+    let mesh: MeshGeometry
+
+    init(_ mesh: MeshGeometry) { self.mesh = mesh }
+}
+
 struct PlateSceneView: UIViewRepresentable {
     static let cameraControlsBottomInset: CGFloat = 112
     static let navigationCubeSize: CGFloat = 84
@@ -586,7 +594,7 @@ struct PlateSceneView: UIViewRepresentable {
     /// Paint gizmo: tap/drag paints facets via libslic3r FacetsAnnotation.
     var paintMode: Bool = false
     /// Painted facet overlay mesh (world slic3r coords)
-    var paintOverlay: MeshGeometry? = nil
+    var paintOverlay: PaintMask? = nil
     /// Overlay color for current paint kind
     var paintOverlayColor: UIColor = UIColor(red: 0.2, green: 0.85, blue: 0.35, alpha: 0.85)
     var cutPlane: PlaneCutPreview? = nil
@@ -897,6 +905,22 @@ struct PlateSceneView: UIViewRepresentable {
             return fail("Prepare analysis expected one triangle for each of the two face groups", #line)
         }
         let viewport = Coordinator()
+        let content = SCNNode()
+        let mask = PaintMask(mesh)
+        viewport.updatePaintOverlay(in: content, mask: mask, color: .systemTeal)
+        guard let overlay = content.childNodes.first, let overlayGeometry = overlay.geometry,
+              let material = overlayGeometry.firstMaterial else { return fail("Paint overlay missing", #line) }
+        for _ in 0..<64 { viewport.updatePaintOverlay(in: content, mask: mask, color: .systemTeal) }
+        viewport.updatePaintOverlay(in: content, mask: mask, color: .systemOrange)
+        guard content.childNodes.count == 1, content.childNodes.first === overlay,
+              overlay.geometry === overlayGeometry, overlayGeometry.firstMaterial === material,
+              material.diffuse.contents as? UIColor == .systemOrange, !material.writesToDepthBuffer else {
+            return fail("Repeated paint overlay updates must retain geometry and material", #line)
+        }
+        viewport.updatePaintOverlay(in: content, mask: PaintMask(mesh), color: .systemTeal)
+        guard overlay.parent == nil, content.childNodes.count == 1 else { return fail("Paint mask replacement", #line) }
+        viewport.updatePaintOverlay(in: content, mask: nil, color: .systemTeal)
+        guard content.childNodes.isEmpty else { return fail("Paint mask removal", #line) }
         let model = SCNNode()
         model.addChildNode(object)
         var prefs = PlateSceneView()
@@ -1342,21 +1366,7 @@ struct PlateSceneView: UIViewRepresentable {
         (view as? PlateSCNView)?.setObjectLabels(showGCode ? [] : objectLabels,
             selection: selectedObjectIndex, navigator: context.coordinator.navigationCube)
 
-        // Paint overlay (support/seam/mmu/fuzzy facets)
-        content.childNode(withName: "paintOverlay", recursively: false)?.removeFromParentNode()
-        if let paintOverlay, paintOverlay.vertexCount > 0 {
-            let node = paintOverlay.makeNode(color: paintOverlayColor)
-            node.name = "paintOverlay"
-            // Slight inflate so painted faces sit above base mesh
-            node.renderingOrder = 10
-            if let mats = node.geometry?.materials {
-                for m in mats {
-                    m.writesToDepthBuffer = false
-                    m.transparencyMode = .singleLayer
-                }
-            }
-            content.addChildNode(node)
-        }
+        context.coordinator.updatePaintOverlay(in: content, mask: paintOverlay, color: paintOverlayColor)
         benchmarkSource?.attach(view, preparedToolpaths: gcodeNode, showShell: showShell)
     }
 
@@ -1911,6 +1921,31 @@ struct PlateSceneView: UIViewRepresentable {
         var parent: PlateSceneView?
         var lastMeshKey: String = ""
         private var rulerPicks: [PlateMeasurement.Pick] = []
+
+        private weak var displayedPaintMask: PaintMask?
+
+        func updatePaintOverlay(in content: SCNNode, mask: PaintMask?, color: UIColor) {
+            let previous = content.childNode(withName: "paintOverlay", recursively: false)
+            guard let mask, mask.mesh.vertexCount > 0 else {
+                previous?.removeFromParentNode()
+                displayedPaintMask = nil
+                return
+            }
+            if displayedPaintMask === mask, let previous {
+                if let material = previous.geometry?.firstMaterial, material.diffuse.contents as? UIColor != color {
+                    material.diffuse.contents = color
+                }
+                return
+            }
+            let node = mask.mesh.makeNode(color: color)
+            node.name = "paintOverlay"
+            node.renderingOrder = 10
+            node.geometry?.firstMaterial?.writesToDepthBuffer = false
+            node.geometry?.firstMaterial?.transparencyMode = .singleLayer
+            previous?.removeFromParentNode()
+            content.addChildNode(node)
+            displayedPaintMask = mask
+        }
 
         func updateRuler(in content: SCNNode, picks: [PlateMeasurement.Pick]) {
             guard picks != rulerPicks else { return }

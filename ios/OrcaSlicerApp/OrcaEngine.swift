@@ -295,7 +295,7 @@ final class OrcaEngine: ObservableObject {
     /// Last mesh health report (open edges / manifold)
     @Published var meshHealthText: String = ""
     /// Painted facet overlay (support/seam/mmu/fuzzy) for SceneKit
-    @Published var paintOverlayMesh: MeshGeometry?
+    @Published var paintOverlayMesh: PaintMask?
     /// Facets painted in last brush stroke / fill
     @Published var lastPaintCount: Int = 0
     /// Running total for active paint kind (any non-NONE)
@@ -5311,7 +5311,7 @@ final class OrcaEngine: ObservableObject {
             return
         }
         guard let kind else { paintOverlayMesh = nil; return }
-        paintOverlayMesh = exportedPaintMesh(objectIndex: selectedObjectIndex, kind: kind, state: -1)
+        paintOverlayMesh = exportedPaintMesh(objectIndex: selectedObjectIndex, kind: kind, state: -1).map(PaintMask.init)
     }
 
     private func refreshFilamentPaint(objectIndex: Int? = nil) {
@@ -5490,7 +5490,7 @@ final class OrcaEngine: ObservableObject {
             bmin = min(bmin, p)
             bmax = max(bmax, p)
         }
-        paintOverlayMesh = MeshGeometry(positions: positions, indices: indices, min: bmin, max: bmax)
+        paintOverlayMesh = PaintMask(MeshGeometry(positions: positions, indices: indices, min: bmin, max: bmax))
         #else
         paintOverlayMesh = nil
         #endif

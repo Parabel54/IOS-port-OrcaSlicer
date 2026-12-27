@@ -5188,7 +5188,7 @@ struct OrcaRootView: View {
         }
     }
 
-    private var currentPaintMask: MeshGeometry? {
+    private var currentPaintMask: PaintMask? {
         guard isPaintGizmo, mainTab == .prepare, paintOverlaySelection != nil,
               activePaintKind != .mmu, !workspaceActionBusy else { return nil }
         return engine.paintOverlayMesh
