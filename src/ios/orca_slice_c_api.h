@@ -384,6 +384,15 @@ ORCA_API int orca_session_orient_object(orca_session_t *s, int index);
  * that instance to the bed. Rejected picks leave model/preview untouched. */
 ORCA_API int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float y, float z);
 
+/** Enumerate desktop hull polygons for the copy containing a rendered object-mesh triangle.
+ * Each callback receives the object-space outward normal and inset world-space display vertices in XYZ mm.
+ * Arrays are borrowed only during the callback. Returns the copy index or a negative error. */
+typedef void (*orca_lay_face_visitor)(void *context, const float *normal, const float *xyz, size_t vertex_count);
+ORCA_API int orca_session_visit_lay_faces(orca_session_t *s, int object_index, int mesh_triangle,
+    orca_lay_face_visitor visit, void *context);
+/** Validate a candidate normal from the visitor and place that face on this copy only. */
+ORCA_API int orca_session_lay_on_copy_face(orca_session_t *s, int object_index, int copy, float nx, float ny, float nz);
+
 /**
  * Auto-arrange objects on bed (libnest2d arrange_objects).
  */

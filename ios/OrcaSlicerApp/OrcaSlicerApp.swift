@@ -176,6 +176,7 @@ struct OrcaRootView: View {
 
     @State private var rotationAxis = 2
     @State private var planeCut: PlaneCutSetup?
+    @State private var layFaces: LayFacePreview?
     @State private var plateTouchMode: PlateTouchMode = .orbit
     @State private var fitCameraRequest = CameraFitRequest()
     @State private var cameraView: CameraPreset = .home
@@ -882,6 +883,22 @@ struct OrcaRootView: View {
     private func closePlaneCut() {
         planeCut = nil
         if gizmoMode == .cut { gizmoMode = .select; plateTouchMode = .select }
+    }
+
+    private func requestLayFaces(object: Int, triangle: Int) {
+        guard activePlateTouchMode == .layOnFace, !workspaceActionBusy else { return }
+        engine.selectedObjectIndex = object
+        layFaces = nil
+        let revision = engine.meshRevision
+        Task { @MainActor in
+            guard activePlateTouchMode == .layOnFace, engine.selectedObjectIndex == object,
+                  revision == engine.meshRevision, !workspaceActionBusy else { return }
+            let faces = await engine.layFacePreview(object: object, triangle: triangle)
+            guard activePlateTouchMode == .layOnFace, engine.selectedObjectIndex == object,
+                  revision == engine.meshRevision else { return }
+            layFaces = faces
+            if faces == nil { status = String(localized: "No stable faces found on this copy.") }
+        }
     }
 
     private func applyPlaneCut() {
@@ -4999,10 +5016,15 @@ struct OrcaRootView: View {
                     }
                     status = engine.lastMessage
                 },
-                onFacePick: { index, point in
-                    engine.selectedObjectIndex = index
+                layFaces: activePlateTouchMode == .layOnFace && !workspaceActionBusy &&
+                    layFaces?.object == engine.selectedObjectIndex && layFaces?.revision == engine.meshRevision ? layFaces : nil,
+                onLayTarget: requestLayFaces,
+                onFacePick: { faces, normal in
+                    guard !workspaceActionBusy, layFaces?.id == faces.id else { return }
                     Task { @MainActor in
-                        if await engine.editMesh(.layOnFace(point)) == false { operationError = engine.lastMessage }
+                        guard activePlateTouchMode == .layOnFace, engine.selectedObjectIndex == faces.object,
+                              engine.meshRevision == faces.revision, layFaces?.id == faces.id else { return }
+                        if await engine.editMesh(.layOnFace(copy: faces.copy, normal: normal)) == false { operationError = engine.lastMessage }
                         status = engine.lastMessage
                     }
                 },
@@ -5084,10 +5106,21 @@ struct OrcaRootView: View {
                 gizmoStatusBadges.padding(12)
                     .onChange(of: engine.meshRevision) { _ in
                         measurement.clear()
+                        layFaces = nil
                         closePlaneCut()
                         refreshCurrentPaintOverlay()
                     }
-                    .onChange(of: engine.selectedObjectIndex) { _ in closePlaneCut() }
+                    .onChange(of: engine.selectedObjectIndex) { index in
+                        if layFaces?.object != index { layFaces = nil }
+                        closePlaneCut()
+                    }
+                    .onChange(of: activePlateTouchMode) { mode in
+                        layFaces = nil
+                        let index = engine.selectedObjectIndex
+                        if mode == .layOnFace, engine.objectMeshes.indices.contains(index) {
+                            requestLayFaces(object: index, triangle: 0)
+                        }
+                    }
                     .onChange(of: paintOverlaySelection) { _ in refreshCurrentPaintOverlay() }
                     .onChange(of: workspaceActionBusy) { busy in if !busy { refreshCurrentPaintOverlay() } }
                     .onChange(of: gizmoMode) { mode in
@@ -5493,7 +5526,8 @@ struct OrcaRootView: View {
     private var gizmoStatusBadges: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if activePlateTouchMode == .layOnFace && mainTab == .prepare {
-                Text("Tap a flat outer face · drag to orbit")
+                Text(layFaces == nil ? String(localized: "Tap a copy to show its stable faces") :
+                    String(localized: "Tap a highlighted face to place it on the bed · drag to orbit"))
                     .font(.caption).padding(8)
                     .background(.regularMaterial, in: Capsule())
             }

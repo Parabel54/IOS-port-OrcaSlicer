@@ -5619,7 +5619,7 @@ final class OrcaEngine: ObservableObject {
         case delete(Int)
         case clearPlate
         case split(toObjects: Bool, part: Int, dropToBed: Bool)
-        case layOnFace(SIMD3<Float>)
+        case layOnFace(copy: Int32, normal: SIMD3<Float>)
         case layerHeights(object: Int, action: LayerHeightEdit)
         case overrideValue(object: Int, target: OverrideTarget, key: String, value: String?)
         case heightRange(object: Int, index: Int, bounds: HeightRange?)
@@ -5670,6 +5670,33 @@ final class OrcaEngine: ObservableObject {
         #else
         guard objectMeshes.indices.contains(object) else { return nil }
         return (objectMeshes[object].min, objectMeshes[object].max)
+        #endif
+    }
+
+    @MainActor
+    func layFacePreview(object: Int, triangle: Int) async -> LayFacePreview? {
+        #if ORCA_LINKED
+        guard requireIdleSession(), let session, objectMeshes.indices.contains(object),
+              let face = Int32(exactly: triangle), face >= 0 else { return nil }
+        let bits = UInt(bitPattern: session), revision = meshRevision
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Finding stable faces…")
+        defer { sessionBusy = false }
+        return await Task.detached(priority: .userInitiated) {
+            var result = LayFacePreview(object: object, revision: revision)
+            let copy = withUnsafeMutablePointer(to: &result) { output in
+                orca_session_visit_lay_faces(OpaquePointer(bitPattern: bits), Int32(object), face, { ctx, normal, xyz, count in
+                    guard let ctx, let normal, let xyz else { return }
+                    ctx.assumingMemoryBound(to: LayFacePreview.self).pointee.append(
+                        normal: SIMD3(normal[0], normal[1], normal[2]), xyz: xyz, count: count)
+                }, output)
+            }
+            guard copy >= 0, !result.indices.isEmpty else { return nil as LayFacePreview? }
+            result.copy = copy
+            return result
+        }.value
+        #else
+        return nil
         #endif
     }
 
@@ -5750,8 +5777,8 @@ final class OrcaEngine: ObservableObject {
             }
         case .split(_, let part, _):
             guard part >= 0 && part <= Int(Int32.max) else { lastMessage = "Choose a valid part"; return false }
-        case .layOnFace(let point):
-            guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { lastMessage = "Choose a valid face"; return false }
+        case .layOnFace(let copy, let normal):
+            guard copy >= 0, normal.x.isFinite, normal.y.isFinite, normal.z.isFinite else { lastMessage = "Choose a valid face"; return false }
         }
         switch edit {
         case .arrange: sessionBusyMessage = String(localized: "Arranging objects…")
@@ -5793,8 +5820,8 @@ final class OrcaEngine: ObservableObject {
             case .repair: code = orca_session_repair_mesh(s, Int32(index))
             case .split(let objects, let part, let drop):
                 code = orca_session_split_model(s, Int32(index), Int32(part), objects ? 1 : 0, drop ? 1 : 0)
-            case .layOnFace(let point):
-                code = orca_session_lay_on_face(s, Int32(index), point.x, point.y, point.z)
+            case .layOnFace(let copy, let normal):
+                code = orca_session_lay_on_copy_face(s, Int32(index), copy, normal.x, normal.y, normal.z)
             case .overrideValue(_, let target, let key, let value):
                 code = key.withCString { k in
                     if let value {

@@ -530,6 +530,28 @@ struct ManualToolpathScrubber: View {
 }
 
 /// Interactive build plate with official-engine mesh geometry + optional G-code paths.
+struct LayFacePreview: Sendable {
+    let id = UUID()
+    let object: Int
+    let revision: Int
+    var copy: Int32 = -1
+    var vertices: [SIMD3<Float>] = []
+    var indices: [UInt32] = []
+    // SceneKit reports triangle indices in element order. Each triangle points
+    // back to its native hull normal, independent of the display offset.
+    var normals: [SIMD3<Float>] = []
+
+    mutating func append(normal: SIMD3<Float>, xyz: UnsafePointer<Float>, count: Int) {
+        guard count >= 3 else { return }
+        let base = UInt32(vertices.count)
+        for i in 0..<count { vertices.append(SIMD3(xyz[3*i], xyz[3*i+1], xyz[3*i+2])) }
+        for i in 1..<(count - 1) {
+            indices.append(contentsOf: [base, base + UInt32(i), base + UInt32(i+1)])
+            normals.append(normal)
+        }
+    }
+}
+
 struct PlaneCutPreview: Equatable, Sendable {
     let point: SIMD3<Float>
     let normal: SIMD3<Float>
@@ -636,7 +658,9 @@ struct PlateSceneView: UIViewRepresentable {
     var onPaintHit: ((PaintHit, Bool /*isBegin*/) -> Void)? = nil
     /// User tapped an object on the plate (-1 = empty bed / deselect).
     var onSelectObject: ((Int) -> Void)? = nil
-    var onFacePick: ((Int, SIMD3<Float>) -> Void)? = nil
+    var layFaces: LayFacePreview?
+    var onLayTarget: ((Int, Int) -> Void)?
+    var onFacePick: ((LayFacePreview, SIMD3<Float>) -> Void)? = nil
     var benchmarkSource: SceneBenchmarkSource? = nil
 
     /// Run on the simulator main thread against a real SceneKit camera.
@@ -845,6 +869,7 @@ struct PlateSceneView: UIViewRepresentable {
             let actual = view.defaultCameraController.target
             guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
         }
+        guard layFaceOverlaySmokeTest() else { return fail("Lay on Face overlay geometry and picking") }
         guard prepareModesSmokeTest(fail: fail) else { return false }
         guard prepareLabelsSmokeTest(fail: fail) else { return false }
         guard prepareOutlineSmokeTest() else { return fail("Prepare selection outline") }
@@ -900,6 +925,32 @@ struct PlateSceneView: UIViewRepresentable {
               abs(after.y - before.y - 20) < 2 else { return fail("Prepare labels follow camera pan", #line) }
         view.setObjectLabels([], selection: -1, navigator: nil)
         return visibleChips().isEmpty || fail("Prepare labels are removed when hidden", #line)
+    }
+
+    private static func layFaceOverlaySmokeTest() -> Bool {
+        var target = LayFacePreview(object: 2, revision: 3)
+        let first = SIMD3<Float>(0, 1, 0), second = SIMD3<Float>(0, 0, 1)
+        let quad: [Float] = [0,0,1, 4,0,1, 4,8,1, 0,8,1]
+        let triangle: [Float] = [0,0,5, 4,0,5, 2,8,5]
+        quad.withUnsafeBufferPointer { target.append(normal: first, xyz: $0.baseAddress!, count: 4) }
+        triangle.withUnsafeBufferPointer { target.append(normal: second, xyz: $0.baseAddress!, count: 3) }
+        let coordinator = Coordinator(), content = SCNNode()
+        coordinator.updateLayFaces(in: content, preview: target)
+        guard let node = content.childNodes.first, let geometry = node.geometry,
+              geometry.firstMaterial?.readsFromDepthBuffer == true,
+              geometry.firstMaterial?.writesToDepthBuffer == false,
+              geometry.elements.first?.primitiveCount == 3,
+              node.categoryBitMask & Coordinator.selectableCategories == 0,
+              target.normals == [first, first, second] else { return false }
+        let hits = content.hitTestWithSegment(from: SCNVector3(2, 3, 10), to: SCNVector3(2, 3, 0),
+            options: [.categoryBitMask: node.categoryBitMask, .backFaceCulling: false,
+                      .searchMode: SCNHitTestSearchMode.all.rawValue])
+        guard let nearest = hits.max(by: { $0.worldCoordinates.z < $1.worldCoordinates.z }),
+              nearest.node === node, nearest.faceIndex == 2 else { return false }
+        coordinator.updateLayFaces(in: content, preview: target)
+        guard content.childNodes.first === node else { return false }
+        coordinator.updateLayFaces(in: content, preview: nil)
+        return content.childNodes.isEmpty
     }
 
     private static func prepareModesSmokeTest(fail: (String, Int) -> Bool) -> Bool {
@@ -1398,6 +1449,7 @@ struct PlateSceneView: UIViewRepresentable {
         (view as? PlateSCNView)?.setObjectLabels(showGCode ? [] : objectLabels,
             selection: selectedObjectIndex, navigator: context.coordinator.navigationCube)
 
+        context.coordinator.updateLayFaces(in: content, preview: touchMode == .layOnFace && !showGCode ? layFaces : nil)
         context.coordinator.updatePaintOverlay(in: content, mask: paintOverlay, color: paintOverlayColor)
         benchmarkSource?.attach(view, preparedToolpaths: gcodeNode, showShell: showShell)
     }
@@ -1954,6 +2006,32 @@ struct PlateSceneView: UIViewRepresentable {
         var lastMeshKey: String = ""
         private var rulerPicks: [PlateMeasurement.Pick] = []
 
+        private static let layFaceCategory = 1 << 6
+        private weak var layFaceNode: SCNNode?
+        private var layFaceID: UUID?
+
+        fileprivate func updateLayFaces(in content: SCNNode, preview: LayFacePreview?) {
+            guard layFaceID != preview?.id || (preview != nil && layFaceNode?.parent !== content) else { return }
+            layFaceNode?.removeFromParentNode()
+            layFaceID = preview?.id
+            guard let preview, !preview.indices.isEmpty else { return }
+            let source = SCNGeometrySource(vertices: preview.vertices.map { SCNVector3($0.x, $0.y, $0.z) })
+            let faces = SCNGeometryElement(indices: preview.indices, primitiveType: .triangles)
+            let geometry = SCNGeometry(sources: [source], elements: [faces])
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor.systemYellow.withAlphaComponent(0.55)
+            material.isDoubleSided = true
+            material.writesToDepthBuffer = false
+            geometry.materials = [material]
+            let node = SCNNode(geometry: geometry)
+            node.name = "lay-on-face-candidates"
+            node.categoryBitMask = Self.layFaceCategory
+            node.renderingOrder = 9
+            content.addChildNode(node)
+            layFaceNode = node
+        }
+
         private weak var displayedPaintMask: PaintMask?
 
         func updatePaintOverlay(in content: SCNNode, mask: PaintMask?, color: UIColor) {
@@ -2017,7 +2095,7 @@ struct PlateSceneView: UIViewRepresentable {
         var lastCutPlane: PlaneCutPreview?
         private static let outlineCategory = 1 << 1
         fileprivate static let selectableCategories = ~(outlineCategory | PlateSceneView.collisionVolumeCategory
-            | PlateSceneView.imexToolheadCategory | PlateSceneView.cutPlaneCategory)
+            | PlateSceneView.imexToolheadCategory | PlateSceneView.cutPlaneCategory | layFaceCategory)
         private weak var selectionOutline: SCNNode?
         var overhangTask: Task<Void, Never>?
         private var lastOverhangSettings: PrepareOverhangSettings?
@@ -2635,7 +2713,25 @@ struct PlateSceneView: UIViewRepresentable {
             }
             let screen = gr.location(in: view)
             if parent.touchMode == .layOnFace {
-                if let hit = hitObject(view: view, screen: screen) { parent.onFacePick?(hit.index, hit.point) }
+                // Walk front-to-back; another object's base mesh occludes gizmos behind it.
+                let hits = view.hitTest(screen, options: [.searchMode: SCNHitTestSearchMode.all.rawValue,
+                    .categoryBitMask: Self.selectableCategories | Self.layFaceCategory])
+                guard let camera = view.pointOfView?.presentation else { return }
+                func cameraZ(_ hit: SCNHitTestResult) -> Float {
+                    camera.convertPosition(hit.worldCoordinates, from: nil).z
+                }
+                for hit in hits.sorted(by: { cameraZ($0) > cameraZ($1) }) {
+                    if hit.node === layFaceNode, let preview = parent.layFaces, preview.id == layFaceID,
+                       preview.normals.indices.contains(hit.faceIndex) {
+                        parent.onFacePick?(preview, preview.normals[hit.faceIndex])
+                        break
+                    }
+                    if hit.node.parent?.name == "model", let name = hit.node.name,
+                       name.hasPrefix("object_"), let index = Int(name.dropFirst("object_".count)) {
+                        parent.onLayTarget?(index, hit.faceIndex)
+                        break
+                    }
+                }
                 return
             }
             if parent.paintMode {

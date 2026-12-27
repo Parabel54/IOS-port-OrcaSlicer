@@ -174,7 +174,7 @@ class DesktopInventoryTests(unittest.TestCase):
 
         engine = read_tree(MOBILE_ENGINE)
         body = code_body(engine, 'func editMesh(')
-        for command in ('orca_session_set_object_instances', 'orca_session_split_model', 'orca_session_lay_on_face',
+        for command in ('orca_session_set_object_instances', 'orca_session_split_model', 'orca_session_lay_on_copy_face',
                         'orca_session_edit_layer_profile', 'orca_session_brush_layer_profile',
                         'orca_session_simplify_mesh', 'orca_session_cut_object_plane', 'orca_session_mesh_boolean'):
             with self.subTest(native_command=command):

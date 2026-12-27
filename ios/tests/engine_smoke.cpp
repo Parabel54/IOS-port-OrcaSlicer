@@ -2301,6 +2301,29 @@ int main(int argc, char **argv)
         for (size_t axis = 0; axis < original_face_bounds.size(); ++axis)
             if (!require(std::fabs(b[axis] - original_face_bounds[axis]) < 0.001,
                          "face snapshot retains original world-space placement")) return 4;
+        struct FaceCheck {
+            std::vector<std::array<float, 3>> normals;
+            bool quads = true;
+        } candidates;
+        const auto collect = [](void *ctx, const float *normal, const float *xyz, size_t n) {
+            auto &input = *static_cast<FaceCheck *>(ctx);
+            input.normals.push_back({normal[0], normal[1], normal[2]});
+            input.quads &= n == 4;
+            for (size_t j = 0; j < 3*n; ++j) input.quads &= std::isfinite(xyz[j]);
+        };
+        if (!require(orca_session_set_object_instances(shape.get(), 0, 2) == 0, "second face target copy") ||
+            !require(orca_session_visit_lay_faces(shape.get(), 0, 12, collect, &candidates) == 1 &&
+                     candidates.quads && candidates.normals.size() == 6, "export six transformed faces for second copy") ||
+            !require(orca_session_visit_lay_faces(shape.get(), 0, 24, collect, &candidates) < 0 &&
+                     candidates.normals.size() == 6, "reject stale rendered triangle")) return 4;
+        std::array<float, 3> low{}, high{}, low_after{}, high_after{};
+        const auto &pick = candidates.normals.front();
+        if (!require(orca_session_object_instance_bounds(shape.get(), 0, 0, low.data(), high.data()) == 0 &&
+                     orca_session_lay_on_copy_face(shape.get(), 0, -1, pick[0], pick[1], pick[2]) < 0 &&
+                     orca_session_lay_on_copy_face(shape.get(), 0, 1, 0, 0, 0) < 0 &&
+                     orca_session_lay_on_copy_face(shape.get(), 0, 1, pick[0], pick[1], pick[2]) == 0 &&
+                     orca_session_object_instance_bounds(shape.get(), 0, 0, low_after.data(), high_after.data()) == 0 &&
+                     low == low_after && high == high_after, "place exported face without moving first copy")) return 4;
         std::printf("PASS: native Lay on Face, transformed hit coordinates, bed contact and painting retention\n");
     }
     {

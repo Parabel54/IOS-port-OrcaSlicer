@@ -3185,7 +3185,51 @@ int orca_session_orient_object(orca_session_t *s, int index)
     }
 }
 
-int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float y, float z)
+int orca_session_visit_lay_faces(orca_session_t *s, int object_index, int mesh_triangle,
+    orca_lay_face_visitor visit, void *context)
+{
+    if (!s || !s->has_model || !visit || mesh_triangle < 0 || object_index < 0 ||
+        size_t(object_index) >= s->model.objects.size()) return -1;
+    try {
+        const ModelObject *object = s->model.objects[size_t(object_index)];
+        if (!object) return -1;
+        // Match export_render_buffers: each copy emits all model-part triangles in order.
+        size_t per_copy = 0;
+        for (const auto *part : object->volumes)
+            if (part && part->is_model_part()) per_copy += part->mesh().its.indices.size();
+        if (per_copy == 0) return -1;
+        size_t ordinal = size_t(mesh_triangle) / per_copy;
+        for (size_t i = 0; i < object->instances.size(); ++i) {
+            const auto *instance = object->instances[i];
+            if (!instance) continue;
+            if (ordinal != 0) { --ordinal; continue; }
+            const Transform3d matrix = instance->get_matrix_no_offset();
+            const auto planes = lay_on_face_planes(*object, matrix);
+            // Desktop offers the largest 254 hull faces. Leave a gutter between adjacent targets.
+            for (size_t j = 0; j < std::min<size_t>(254, planes.size()); ++j) {
+                const auto &plane = planes[j];
+                if (plane.outline.size() < 3) continue;
+                const Vec3d middle = plane.to_plane_frame * (matrix * plane.center);
+                const Transform3d to_world = instance->get_transformation().get_offset_matrix() * plane.to_plane_frame.inverse();
+                const Vec3f normal = plane.normal.cast<float>();
+                std::vector<float> points;
+                points.reserve(3 * plane.outline.size());
+                for (const Vec3d &vertex : plane.outline) {
+                    Vec3d p = middle + 0.9 * (vertex - middle);
+                    p.z() = middle.z() + 0.1;
+                    const Vec3f world = (to_world * p).cast<float>();
+                    points.insert(points.end(), world.data(), world.data() + 3);
+                }
+                visit(context, normal.data(), points.data(), plane.outline.size());
+            }
+            return int(i);
+        }
+    } catch (const std::exception &e) { s->set_error(e.what()); }
+      catch (...) { s->set_error("Could not read candidate faces"); }
+    return -1;
+}
+
+static int lay_on_picked_face(orca_session_t *s, int object_index, int copy, float x, float y, float z)
 {
     if (!s) return -1;
     s->clear_error();
@@ -3199,15 +3243,27 @@ int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float
         Model staged = s->model;
         ModelObject *object = staged.objects[size_t(object_index)];
         if (!object) { s->set_error("The selected object is unavailable"); return -2; }
-        const Vec3d world(x, y, z);
+        const Vec3d pick(x, y, z);
         for (size_t i = 0; i < object->instances.size(); ++i) {
+            if (copy >= 0 && size_t(copy) != i) continue;
             const ModelInstance *instance = object->instances[i];
             if (!instance) continue;
             const Transform3d matrix = instance->get_matrix_no_offset();
             const auto planes = lay_on_face_planes(*object, matrix);
-            const Vec3d local = instance->get_matrix().inverse() * world;
-            const int plane = find_plane_at_point(planes, matrix, local, 0.01);
-            if (plane < 0) continue;
+            int plane;
+            if (copy >= 0) {
+                // Desktop rotates by the selected hull normal. Matching the emitted normal
+                // distinguishes the two sides of parts thinner than the point-pick tolerance.
+                const auto face = std::find_if(planes.begin(), planes.end(), [&](const LayOnFacePlane &candidate) {
+                    return (candidate.normal - pick).squaredNorm() < 1e-12;
+                });
+                if (face == planes.end()) break;
+                plane = int(face - planes.begin());
+            } else {
+                const Vec3d local = instance->get_matrix().inverse() * pick;
+                plane = find_plane_at_point(planes, matrix, local, 0.01);
+                if (plane < 0) continue;
+            }
             lay_on_face(*object, i, planes[size_t(plane)].normal);
             s->model = std::move(staged);
             invalidate_object_slice(s);
@@ -3220,6 +3276,16 @@ int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float
     } catch (const std::exception &ex) {
         s->set_error(std::string("lay_on_face: ") + ex.what()); return -4;
     } catch (...) { s->set_error("lay_on_face: unknown error"); return -4; }
+}
+
+int orca_session_lay_on_face(orca_session_t *s, int object_index, float x, float y, float z)
+{
+    return lay_on_picked_face(s, object_index, -1, x, y, z);
+}
+
+int orca_session_lay_on_copy_face(orca_session_t *s, int object_index, int copy, float nx, float ny, float nz)
+{
+    return copy < 0 ? -1 : lay_on_picked_face(s, object_index, copy, nx, ny, nz);
 }
 
 int orca_session_extruder_count(orca_session_t *s)

@@ -417,7 +417,7 @@ private struct DesktopTipPanel: View {
         case "G-code window": return "On iOS, open Preview controls and expand G-code source."
         case "Switch workspaces": return "On iOS, tap Prepare or Preview in the workspace tabs."
         case "How to use keyboard shortcuts": return "Open Keyboard shortcuts from the workspace menu to see iOS controls."
-        case "Lay on Face": return "On iOS, choose Lay on face in Prepare and tap a face on the model."
+        case "Lay on Face": return "In Prepare, choose Lay on face. Tap a copy to see its stable faces, then tap a highlighted face to place it on the bed."
         case "Fix Model": return "On iOS, open Objects and tools and use Repair."
         case "Simplify Model": return "On iOS, open Objects and tools and use Simplify."
         case "Slicing Parameter Table": return "On iOS, select an object and open Object settings to edit its overrides."
