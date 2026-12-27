@@ -3901,6 +3901,11 @@ private struct LayerHeightPanel: View {
     @State private var radius = 5
     @State private var keepMinimum = false
     @State private var failure: String?
+    @State private var brush = OrcaEngine.LayerHeightBrush.thinner
+    @State private var brushWidth = 2.0
+    @State private var brushZ = 0.0
+    @State private var stroke: [Double] = []
+    @GestureState private var brushing = false
 
     var body: some View {
         Form {
@@ -3909,7 +3914,28 @@ private struct LayerHeightPanel: View {
             }
             if let profile {
                 Section("Layer height along object") {
+                    Picker("Brush", selection: $brush) {
+                        ForEach(OrcaEngine.LayerHeightBrush.allCases, id: \.self) { action in
+                            switch action {
+                            case .thicker: Text("Thicker layers").tag(action)
+                            case .thinner: Text("Thinner layers").tag(action)
+                            case .restore: Text("Toward default height").tag(action)
+                            case .smooth: Text("Smooth the band").tag(action)
+                            }
+                        }
+                    }
+                    Stepper(value: $brushWidth, in: 1.5...10, step: 0.5) {
+                        Text("Brush width: \(brushWidth.formatted(.number.precision(.fractionLength(1)))) mm")
+                    }
                     profileChart(profile)
+                    Text("Drag on the graph to brush a band of layers.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Slider(value: $brushZ, in: 0...profile.objectHeight, step: min(0.1, profile.objectHeight))
+                        .accessibilityLabel("Brush position")
+                        .accessibilityValue(Text("\(brushZ.formatted(.number.precision(.fractionLength(0...2)))) millimeters above the base"))
+                    Button("Apply brush at Z \(brushZ.formatted(.number.precision(.fractionLength(0...2)))) mm") {
+                        run(.brush(brush, width: brushWidth, positions: [brushZ]))
+                    }
                     if profile.custom {
                         Text("Custom layer heights").font(.caption).foregroundStyle(.secondary)
                     } else {
@@ -3947,6 +3973,7 @@ private struct LayerHeightPanel: View {
         .overlay {
             if engine.sessionBusy { ProgressView(engine.sessionBusyMessage).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
         }
+        .onChange(of: brushing) { active in if !active { stroke.removeAll() } }
         .task(id: [objectIndex, engine.meshRevision]) { await reload() }
     }
 
@@ -3957,13 +3984,28 @@ private struct LayerHeightPanel: View {
             Text("Top · \(profile.objectHeight.formatted(.number.precision(.fractionLength(1...2)))) mm")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
             GeometryReader { geometry in
-                Path { path in
-                    for (index, point) in profile.points.enumerated() {
-                        let position = CGPoint(x: CGFloat((point.y - bounds.0) / width) * geometry.size.width,
-                            y: (1 - CGFloat(point.x / max(profile.objectHeight, 0.001))) * geometry.size.height)
-                        if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
-                    }
-                }.stroke(OrcaTheme.accent, lineWidth: 2)
+                let size = geometry.size
+                let currentZ = (brushing ? stroke.last : nil) ?? brushZ
+                let lowZ = max(0, ((brushing ? stroke.min() : nil) ?? brushZ) - brushWidth / 2)
+                let highZ = min(profile.objectHeight, ((brushing ? stroke.max() : nil) ?? brushZ) + brushWidth / 2)
+                let y = { (z: Double) in (1 - CGFloat(z / profile.objectHeight)) * size.height }
+                ZStack(alignment: .topLeading) {
+                    Rectangle().fill(OrcaTheme.accent.opacity(brushing ? 0.25 : 0.12))
+                        .frame(height: max(0, y(lowZ) - y(highZ))).offset(y: y(highZ))
+                    Path { path in
+                        for (index, point) in profile.points.enumerated() {
+                            let position = CGPoint(x: CGFloat((point.y - bounds.0) / width) * size.width, y: y(point.x))
+                            if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
+                        }
+                    }.stroke(OrcaTheme.accent, lineWidth: 2)
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: y(currentZ)))
+                        path.addLine(to: CGPoint(x: size.width, y: y(currentZ)))
+                    }.stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+                .clipped()
+                .contentShape(Rectangle())
+                .highPriorityGesture(brushGesture(objectHeight: profile.objectHeight, chartHeight: size.height))
             }
             .frame(height: 200).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             HStack {
@@ -3977,16 +4019,39 @@ private struct LayerHeightPanel: View {
         .accessibilityLabel(Text("Layer height profile. Object height: \(profile.objectHeight) mm."))
     }
 
+    private func brushGesture(objectHeight: Double, chartHeight: CGFloat) -> some Gesture {
+        let position = { (y: CGFloat) in objectHeight * Double(1 - min(1, max(0, y / max(1, chartHeight)))) }
+        return DragGesture(minimumDistance: 0)
+            .updating($brushing) { _, active, _ in active = true }
+            .onChanged { value in
+                if stroke.isEmpty { stroke.append(position(value.startLocation.y)) }
+                let z = position(value.location.y)
+                if let previous = stroke.last, abs(z - previous) >= 0.05 * brushWidth, stroke.count < 4095 {
+                    stroke.append(z)
+                }
+            }
+            .onEnded { value in
+                let end = position(value.location.y)
+                let samples = (stroke.isEmpty ? [position(value.startLocation.y)] : stroke) + [end]
+                stroke.removeAll()
+                brushZ = end
+                run(.brush(brush, width: brushWidth, positions: samples))
+            }
+    }
+
     @MainActor
     private func reload() async {
         let value = await engine.layerHeightProfile(object: objectIndex)
+        if let value {
+            brushZ = profile == nil ? value.objectHeight / 2 : min(brushZ, value.objectHeight)
+        }
         profile = value
         failure = value == nil ? engine.lastMessage : nil
     }
 
     private func run(_ action: OrcaEngine.LayerHeightEdit) {
         Task { @MainActor in
-            if await engine.editMesh(.layerHeights(action)) { onChanged(); await reload() }
+            if await engine.editMesh(.layerHeights(object: objectIndex, action: action)) { onChanged(); await reload() }
             else { failure = engine.lastMessage }
         }
     }

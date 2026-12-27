@@ -263,6 +263,14 @@ int main(int argc, char **argv)
             orca_free(points);
             return std::make_pair(info, std::move(values));
         };
+        auto height_at = [](const std::vector<orca_layer_height_point_t> &points, double z) {
+            const auto next = std::upper_bound(points.begin(), points.end(), z,
+                [](double position, const auto &point) { return position < point.z; });
+            if (next == points.end()) return points.empty() ? 0.0 : points.back().height;
+            if (next == points.begin()) return next->height;
+            const auto previous = std::prev(next);
+            return previous->height + (next->height - previous->height) * (z - previous->z) / (next->z - previous->z);
+        };
         if (!require(orca_session_add_primitive(layers.get(), 2, 20, 20, 20) == 0 &&
                      orca_session_add_primitive(layers.get(), 0, 5, 5, 5) == 1 &&
                      orca_session_translate_object(layers.get(), 1, 30, 0, 0) == 0 &&
@@ -273,6 +281,43 @@ int main(int argc, char **argv)
                      orca_session_set_option(layers.get(), "layer_change_gcode", "G92 E0") == 0,
                      "variable-layer fixture uses relative extrusion with a layer reset")) return 4;
         const auto baseline = profile(0);
+        const auto neighbor_before_brush = profile(1);
+        const double base_z = 0;
+        const double stroke[] = {6, 14};
+        const double mid_z = 10;
+        const std::string before_brush = directory + "/before-layer-brush.3mf";
+        if (!require(!baseline.second.empty() && !neighbor_before_brush.second.empty() &&
+                     orca_session_snapshot(layers.get(), before_brush.c_str()) == 0 &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THICKER, 2, &base_z, 1) == 0 &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THICKER, 2, stroke, 2) == 1,
+                     "brush preserves the first layer and applies a continuous sparse stroke")) return 4;
+        const auto brushed = profile(0);
+        const auto neighbor_after_brush = profile(1);
+        if (!require(brushed.first.is_custom && !brushed.second.empty() &&
+                     brushed.second.front().height == baseline.second.front().height &&
+                     height_at(brushed.second, mid_z) > height_at(baseline.second, mid_z) + 0.005 &&
+                     neighbor_after_brush.second.size() == neighbor_before_brush.second.size() && !neighbor_after_brush.first.is_custom &&
+                     std::equal(neighbor_before_brush.second.begin(), neighbor_before_brush.second.end(), neighbor_after_brush.second.begin(),
+                         [](const auto &a, const auto &b) { return a.z == b.z && a.height == b.height; }),
+                     "stroke fills gaps between touches and preserves the neighboring object's exact curve") ||
+            !require(std::is_sorted(brushed.second.begin(), brushed.second.end(),
+                         [](const auto &a, const auto &b) { return a.z < b.z; }) &&
+                     std::all_of(brushed.second.begin(), brushed.second.end(), [&](const auto &point) {
+                         return point.height >= brushed.first.min_height && point.height <= brushed.first.max_height;
+                     }), "brushed profile stays ordered and within nozzle limits") ||
+            !require(orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_SMOOTH, 2, stroke, 1) == 1 &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_RESTORE, 2, &mid_z, 1) == 1 &&
+                     height_at(profile(0).second, mid_z) < height_at(brushed.second, mid_z) &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THINNER, 2, &mid_z, 1) == 1,
+                     "native localized smoothing, return toward default and thinning") ||
+            !require(orca_session_restore_snapshot(layers.get(), before_brush.c_str()) == 0,
+                     "restore the pre-stroke snapshot for undo")) return 4;
+        const auto after_brush_undo = profile(0);
+        if (!require(!after_brush_undo.second.empty() && !after_brush_undo.first.is_custom &&
+                     after_brush_undo.second.size() == baseline.second.size() &&
+                     std::equal(after_brush_undo.second.begin(), after_brush_undo.second.end(), baseline.second.begin(),
+                         [](const auto &a, const auto &b) { return std::fabs(a.z-b.z) < 1e-5 && std::fabs(a.height-b.height) < 1e-5; }),
+                     "undo restores the effective pre-stroke curve")) return 4;
         if (!require(!baseline.second.empty() && !baseline.first.is_custom && baseline.first.min_height > 0 &&
                      baseline.first.max_height >= baseline.first.min_height && baseline.first.object_height > 0,
                      "effective default profile comes from real native slicing parameters") ||
@@ -331,10 +376,35 @@ int main(int argc, char **argv)
                 variable_height = true;
         if (!require(exported == 0 && moves && total == count && variable_height,
                      "processed toolpaths contain the actual variable bead heights")) return 4;
+        const double invalid_stroke[] = {mid_z, std::numeric_limits<double>::quiet_NaN()};
+        const auto interior = std::find_if(restored.second.begin(), restored.second.end(), [&](const auto &point) {
+            return point.z > 1 && point.z < restored.first.object_height - 1;
+        });
+        if (!require(interior != restored.second.end() && orca_session_preview_metadata_json(layers.get()) &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THICKER, 2, invalid_stroke, 2) < 0 &&
+                     orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THINNER, 2, &base_z, 1) == 0 &&
+                     orca_session_preview_metadata_json(layers.get()),
+                     "invalid and no-op strokes retain the processed preview")) return 4;
+        const auto direction = interior->height < (restored.first.min_height + restored.first.max_height) / 2
+            ? ORCA_LAYER_BRUSH_THICKER : ORCA_LAYER_BRUSH_THINNER;
+        if (!require(orca_session_brush_layer_profile(layers.get(), 0, direction, 2, &interior->z, 1) == 1 &&
+                     !orca_session_preview_metadata_json(layers.get()), "a committed brush invalidates processed toolpaths")) return 4;
         char global[64]{};
         if (!require(orca_session_get_option(layers.get(), "layer_height", global, sizeof(global)) == 0 &&
                      std::fabs(std::strtod(global, nullptr) - 0.2) < 1e-6, "adaptive editing leaves global layer height unchanged")) return 4;
         std::printf("PASS: native adaptive/smooth/reset layers, limits, isolation, 3MF restore and actual sliced bead heights\n");
+
+        if (!require(orca_session_edit_layer_profile(layers.get(), 0, 2, 0, 0, 0) == 0 &&
+                     orca_session_set_option(layers.get(), "raft_layers", "1") == 0,
+                     "raft fixture allows editing into the first layer's band")) return 4;
+        const double raft_z = 0.35;
+        if (!require(orca_session_brush_layer_profile(layers.get(), 0, ORCA_LAYER_BRUSH_THICKER, 2, &raft_z, 1) == 1,
+                     "raft stroke can start its band at the first profile point")) return 4;
+        const auto raft = profile(0);
+        if (!require(raft.first.is_custom && !raft.second.empty() && raft.second.front().z == 0 &&
+                     height_at(raft.second, raft_z) > 0.2,
+                     "raft stroke retains the base and increases layer heights near it")) return 4;
+        std::printf("PASS: native graphical layer brush actions, interpolation, undo, isolation, raft and preview invalidation\n");
     }
     // All desktop primitives must be real, bed-placed engine objects.
     for (int kind = 0; kind < 6; ++kind) {

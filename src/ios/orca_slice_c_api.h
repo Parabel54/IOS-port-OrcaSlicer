@@ -691,6 +691,20 @@ ORCA_API int orca_session_export_layer_profile(orca_session_t *s, int object_ind
 ORCA_API int orca_session_edit_layer_profile(orca_session_t *s, int object_index,
     int mode, float quality, int radius, int keep_min);
 
+typedef enum orca_layer_brush_action {
+    ORCA_LAYER_BRUSH_THICKER = 0,
+    ORCA_LAYER_BRUSH_THINNER = 1,
+    ORCA_LAYER_BRUSH_RESTORE = 2,
+    ORCA_LAYER_BRUSH_SMOOTH = 3
+} orca_layer_brush_action_t;
+/** Apply one stroke using the desktop brush strength and a band width of 1.5–10 mm.
+ * z contains 1–4096 touch samples in capture order, in object-relative mm.
+ * Sampling between touches keeps fast strokes continuous.
+ * Returns 1 for a committed change, 0 for no change, or a negative code on error.
+ * Only a committed change invalidates the last slice. */
+ORCA_API int orca_session_brush_layer_profile(orca_session_t *s, int object_index,
+    int action, double band_width, const double *z, size_t point_count);
+
 /**
  * Assign extruder (1-based desktop convention; 0 = default) on object config.
  */

@@ -3429,10 +3429,26 @@ final class OrcaEngine: ObservableObject {
         let points: [SIMD2<Double>]
     }
 
+    enum LayerHeightBrush: CaseIterable, Hashable, Sendable {
+        case thicker, thinner, restore, smooth
+
+        #if ORCA_LINKED
+        var nativeValue: Int32 {
+            switch self {
+            case .thicker: return Int32(ORCA_LAYER_BRUSH_THICKER.rawValue)
+            case .thinner: return Int32(ORCA_LAYER_BRUSH_THINNER.rawValue)
+            case .restore: return Int32(ORCA_LAYER_BRUSH_RESTORE.rawValue)
+            case .smooth: return Int32(ORCA_LAYER_BRUSH_SMOOTH.rawValue)
+            }
+        }
+        #endif
+    }
+
     enum LayerHeightEdit: Sendable {
         case adaptive(Float)
         case smooth(radius: Int, keepMinimum: Bool)
         case reset
+        case brush(LayerHeightBrush, width: Double, positions: [Double])
     }
 
     @MainActor
@@ -3470,7 +3486,7 @@ final class OrcaEngine: ObservableObject {
         case clearPlate
         case split(toObjects: Bool, part: Int, dropToBed: Bool)
         case layOnFace(SIMD3<Float>)
-        case layerHeights(LayerHeightEdit)
+        case layerHeights(object: Int, action: LayerHeightEdit)
         case copies(Int)
         case simplify(Int)
         case cut(position: Float, axis: Int, upper: Bool, lower: Bool)
@@ -3515,6 +3531,7 @@ final class OrcaEngine: ObservableObject {
         case .delete(let target): index = target; wholePlate = false
         case .clearPlate: index = -1; wholePlate = true
         case .repair: index = selectedObjectIndex; wholePlate = index < 0
+        case .layerHeights(let target, _): index = target; wholePlate = false
         default: index = selectedObjectIndex; wholePlate = false
         }
         if !wholePlate && !objectNames.indices.contains(index) {
@@ -3532,7 +3549,7 @@ final class OrcaEngine: ObservableObject {
             guard objectNames.indices.contains(other), other != index, (0...2).contains(operation) else {
                 lastMessage = "Choose two different objects and a valid operation"; return false
             }
-        case .layerHeights(let action):
+        case .layerHeights(_, let action):
             if case .adaptive(let quality) = action, !quality.isFinite || !(0...1).contains(quality) {
                 lastMessage = String(localized: "Choose adaptive quality between 0 and 1"); return false
             }
@@ -3575,11 +3592,15 @@ final class OrcaEngine: ObservableObject {
                 code = orca_session_split_model(s, Int32(index), Int32(part), objects ? 1 : 0, drop ? 1 : 0)
             case .layOnFace(let point):
                 code = orca_session_lay_on_face(s, Int32(index), point.x, point.y, point.z)
-            case .layerHeights(let action):
+            case .layerHeights(_, let action):
                 switch action {
                 case .adaptive(let quality): code = orca_session_edit_layer_profile(s, Int32(index), 0, quality, 0, 0)
                 case .smooth(let radius, let keep): code = orca_session_edit_layer_profile(s, Int32(index), 1, 0, Int32(radius), keep ? 1 : 0)
                 case .reset: code = orca_session_edit_layer_profile(s, Int32(index), 2, 0, 0, 0)
+                case .brush(let brush, let width, let positions):
+                    code = positions.withUnsafeBufferPointer { samples in
+                        orca_session_brush_layer_profile(s, Int32(index), brush.nativeValue, width, samples.baseAddress, samples.count)
+                    }
                 }
             case .simplify(let target): code = orca_session_simplify_mesh(s, Int32(index), Int32(target))
             case .cut(let position, let axis, let upper, let lower):
@@ -3598,6 +3619,11 @@ final class OrcaEngine: ObservableObject {
             }
             return (code, error.isEmpty ? "Mesh operation failed" : error, restoreFailed, true)
         }.value
+        if result.0 == 0, case .layerHeights(_, .brush) = edit {
+            try? FileManager.default.removeItem(at: snapshot)
+            lastMessage = String(localized: "No layer heights changed in this band")
+            return true
+        }
         if result.0 >= 0 || result.2 { recordUndoSnapshot(snapshot, label: edit.undoLabel) }
         else { try? FileManager.default.removeItem(at: snapshot) }
         if result.0 < 0 && (!result.3 || edit.preservesModelOnFailure) { lastMessage = result.1; return false }

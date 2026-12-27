@@ -4134,6 +4134,76 @@ int orca_session_edit_layer_profile(orca_session_t *s, int index, int mode, floa
     }
 }
 
+int orca_session_brush_layer_profile(orca_session_t *s, int index, int action,
+    double band_width, const double *z, size_t point_count)
+{
+    if (!s || !s->has_model || index < 0 || index >= int(s->model.objects.size())) return -1;
+    s->clear_error();
+    try {
+        ModelObject *object = s->model.objects[size_t(index)];
+        if (!object) return -1;
+        constexpr std::array actions{LAYER_HEIGHT_EDIT_ACTION_INCREASE, LAYER_HEIGHT_EDIT_ACTION_DECREASE,
+            LAYER_HEIGHT_EDIT_ACTION_REDUCE, LAYER_HEIGHT_EDIT_ACTION_SMOOTH};
+        if (action < 0 || size_t(action) >= actions.size() || !std::isfinite(band_width) ||
+            band_width < 1.5 || band_width > 10 || !z || point_count == 0 || point_count > 4096)
+            throw std::runtime_error(_u8L("Choose a valid layer-height brush and stroke"));
+
+        const auto params = layer_profile_parameters(s, index);
+        const double object_height = params.object_print_z_uncompensated_height();
+        for (size_t i = 0; i < point_count; ++i)
+            if (!std::isfinite(z[i]) || z[i] < 0 || z[i] > object_height)
+                throw std::runtime_error(_u8L("The stroke must stay within the object's height"));
+        if (params.first_object_layer_height_fixed() && object_height <= params.first_object_layer_height)
+            return 0;
+
+        auto valid_profile = [object_height](const std::vector<coordf_t> &curve) {
+            if (curve.size() < 4 || curve.size() % 2 != 0 || curve.front() != 0 ||
+                std::abs(curve[curve.size() - 2] - object_height) > 1e-3 || curve[curve.size() - 4] > object_height)
+                return false;
+            for (size_t i = 0; i < curve.size(); i += 2)
+                if (!std::isfinite(curve[i]) || !std::isfinite(curve[i + 1]) || curve[i + 1] <= 0 ||
+                    (i > 0 && curve[i] < curve[i - 2]))
+                    return false;
+            return true;
+        };
+        std::vector<coordf_t> profile;
+        PrintObject::update_layer_height_profile(*object, params, profile);
+        if (!valid_profile(profile))
+            throw std::runtime_error(_u8L("Invalid layer-height profile"));
+        // 3MF rounds stored coordinates. Match the exact top that the native brush expects.
+        profile[profile.size() - 2] = object_height;
+        const auto original = profile;
+        constexpr double strength = 0.005;
+        const double spacing = band_width * 0.25;
+        auto brush = [&](double position) {
+            adjust_layer_height_profile(*object, params, profile, position, strength, band_width, actions[size_t(action)]);
+        };
+        brush(z[0]);
+        double remaining = spacing;
+        size_t samples = 1;
+        for (size_t i = 1; i < point_count; ++i) {
+            const double difference = z[i] - z[i - 1];
+            const double distance = std::abs(difference);
+            for (; remaining <= distance; remaining += spacing) {
+                if (++samples > 8192)
+                    throw std::runtime_error(_u8L("The layer-height stroke is too long"));
+                brush(std::clamp(z[i - 1] + std::copysign(remaining, difference), 0.0, object_height));
+            }
+            remaining -= distance;
+        }
+        if (remaining <= 0.5 * spacing) brush(z[point_count - 1]);
+        if (profile == original) return 0;
+        if (!valid_profile(profile))
+            throw std::runtime_error(_u8L("The native layer-height operation produced an invalid profile"));
+        object->layer_height_profile.set(std::move(profile));
+        invalidate_object_slice(s);
+        return 1;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("layer heights: ") + ex.what());
+        return -2;
+    }
+}
+
 int orca_session_set_object_extruder(
     orca_session_t *s, int index, int extruder_1based)
 {

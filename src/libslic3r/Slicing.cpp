@@ -602,7 +602,9 @@ void adjust_layer_height_profile(
     size_t idx = 0;
     while (idx < layer_height_profile.size() && layer_height_profile[idx] < lo)
         idx += 2;
-    idx -= 2;
+    // With a raft the editable band can start at the first profile point.
+    if (idx != 0)
+        idx -= 2;
 
     std::vector<double> profile_new;
     profile_new.reserve(layer_height_profile.size());
@@ -615,7 +617,7 @@ void adjust_layer_height_profile(
         coordf_t z1 = layer_height_profile[idx];
         coordf_t h1 = layer_height_profile[idx + 1];
         coordf_t height = h1;
-        if (next < layer_height_profile.size()) {
+        if (next < layer_height_profile.size() && layer_height_profile[next] > z1) {
             coordf_t z2 = layer_height_profile[next];
             coordf_t h2 = layer_height_profile[next + 1];
             height = lerp(h1, h2, (zz - z1) / (z2 - z1));

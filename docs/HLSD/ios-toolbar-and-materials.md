@@ -99,20 +99,24 @@ selection rather than exporting that geometry twice.
 
 ## Variable layer height
 
-An object-level panel exposes adaptive heights, native smoothing with radius
-and Keep min, reset and the effective height/thickness graph. `Print::apply` and
-validation resolve printer/nozzle variants, shrinkage and object slicing
-parameters. The shared adaptive/smoothing algorithms write the existing
-`ModelObject::layer_height_profile`; no new project schema or defaults are added.
-Quality/Speed balance follows native direction: finer detail at the low end,
-faster printing at the high end.
+The object-level panel shows the effective height/thickness graph and supports
+adaptive heights, profile smoothing with radius and Keep min, and reset. Drag
+along the graph to highlight and brush a Z band, or set its center with the Z
+slider and apply the brush there. The brush increases or decreases thickness,
+moves it toward the default, or smooths the local band. The width control uses
+the desktop brush's 1.5–10 mm range. Adaptive quality runs from finer detail to
+faster printing.
 
-Profile reads and edits own the session gate. Edits use asynchronous snapshot
-undo and invalidate slicing without exporting unchanged model meshes. The panel
-reloads after its edits and after mesh revisions from Undo/Redo. Reset can clear
-a malformed stored curve even when an effective profile cannot be read. Native
-3MF stores the profile for later slicing. Surface brushing and 3D layer-band
-editing are not represented by the graph-only interface.
+`Print::apply` and validation resolve printer and nozzle variants, shrinkage,
+and object slicing parameters. The bridge samples between stroke positions and
+applies Orca's `adjust_layer_height_profile` to a staged curve so a whole drag
+commits in one edit. The shared algorithms update the object's existing
+`ModelObject::layer_height_profile`, which native 3MF persists.
+
+Profile reads and edits own the session gate. A committed stroke adds one
+snapshot undo entry and invalidates slicing without exporting mesh geometry.
+The panel reloads after edits and mesh revisions from Undo or Redo. Reset can
+clear a malformed stored curve when an effective profile cannot be read.
 
 ## Materials and mixing
 
