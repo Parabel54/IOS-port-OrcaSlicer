@@ -20,6 +20,20 @@ private final class PrinterFixtureProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class SerialFixtureChannel: PrinterTCPChannel {
+    private var replies: [String]
+    private(set) var commands: [String] = []
+    private(set) var closed = false
+
+    init(_ replies: [String]) { self.replies = replies }
+
+    func write(_ data: Data) async throws { commands.append(String(decoding: data, as: UTF8.self)) }
+    func read(timeout: TimeInterval) async throws -> Data {
+        replies.isEmpty ? Data() : Data(replies.removeFirst().utf8)
+    }
+    func close() { closed = true }
+}
+
 @main
 struct PrinterConnectionsSmoke {
     @MainActor
@@ -165,6 +179,26 @@ struct PrinterConnectionsSmoke {
         precondition(persistedAstroKey == astroKey && persistedFlashKey.isEmpty)
         let savedStorageHosts = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
         precondition(!savedStorageHosts.contains(astroKey) && !savedStorageHosts.contains("do-not-store"))
+        failWrites = true
+        let mksKind = SerialPrintHostKind.mks.rawValue
+        let esp3dKind = SerialPrintHostKind.esp3d.rawValue
+        store.save(name: "MKS test", address: "mks-fixture.test:8001/mks", kind: mksKind, apiKey: "unused-secret")
+        let mks = store.printers.last!
+        precondition(mks.kind == mksKind && mks.address == "http://mks-fixture.test:8001/mks")
+        store.save(name: "ESP3D test", address: "esp3d.local", kind: esp3dKind, apiKey: "unused-secret")
+        let esp3d = store.printers.last!
+        precondition(esp3d.kind == esp3dKind && esp3d.address == "http://esp3d.local")
+        precondition(store.setRemoteRoute(for: esp3d, address: "https://esp3d-fixture.test/esp3d", enabled: true))
+        precondition(!store.setRemoteRoute(for: esp3d, address: "http://user:password@esp3d-fixture.test", enabled: true))
+        let withSerial = PrinterConnections(defaults: defaults, credentials: credentials)
+        let savedESP3D = withSerial.printers.last!
+        let savedMKSKey = try withSerial.apiKey(for: mks)
+        let savedESP3DKey = try withSerial.apiKey(for: savedESP3D)
+        precondition(savedMKSKey.isEmpty && savedESP3DKey.isEmpty && keys[mks.id] == nil && keys[esp3d.id] == nil)
+        precondition(savedESP3D.connectionAddress == "https://esp3d-fixture.test/esp3d")
+        let savedSerial = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
+        precondition(!savedSerial.contains("unused-secret") && !savedSerial.contains("user:password"))
+        failWrites = false
         let corrupt = Data("invalid json".utf8)
         defaults.set(corrupt, forKey: "orca.ios.printer-connections.v1")
         let damaged = PrinterConnections(defaults: defaults, credentials: credentials)
@@ -177,6 +211,7 @@ struct PrinterConnectionsSmoke {
         try await testPrusaLink(address: remotePrusa.connectionAddress, options: restoredOptions)
         try await testAstroBox(address: savedAstro.connectionAddress, key: persistedAstroKey)
         try await testFlashAir(address: savedFlash.connectionAddress)
+        try await testSerialHosts(mksAddress: mks.connectionAddress, esp3dAddress: savedESP3D.connectionAddress)
     }
 
     static func testDuet(address: String, password: String) async throws {
@@ -761,6 +796,123 @@ struct PrinterConnectionsSmoke {
             precondition(requests == ["probe", "protect", "folder", "file"])
         }
         print("PASS: FlashAir read-only probe, packed timestamp, root and encoded folder, and sequenced upload failure handling")
+    }
+
+    static func testSerialHosts(mksAddress: String, esp3dAddress: String) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrinterFixtureProtocol.self]
+        let session = PrinterHostHTTP.makeSession(configuration: config)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            session.invalidateAndCancel()
+            PrinterFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let source = directory.appendingPathComponent("Sélect + #é.gcode")
+        let unsafe = directory.appendingPathComponent("file;different.gcode")
+        for url in [source, unsafe] { try Data("; fixture\nG90\n".utf8).write(to: url) }
+        let probe = SerialFixtureChannel(["T:19.8\r\no", "K\r\n"])
+        let rejected = SerialFixtureChannel(["echo:open failed\nok\n"])
+        let disconnected = SerialFixtureChannel(["File selected\r\n"])
+        let start = SerialFixtureChannel(["File selected\no", "k\n", "ok\r\n"])
+        var channels = [probe, rejected, disconnected, start]
+        var waits = 0
+        let mks = try SerialPrintHostClient(kind: .mks, address: mksAddress, session: session,
+                                            makeConsole: { channels.removeFirst() }, waitForStorage: { waits += 1 })
+        let esp3d = try SerialPrintHostClient(kind: .esp3d, address: esp3dAddress, session: session,
+                                              makeConsole: { preconditionFailure("ESP3D opened a TCP console") },
+                                              waitForStorage: { waits += 1 })
+        let shortName = "S_lect__.gco"
+        var requests: [String] = []
+        var mksReply = (200, #"{"err":0}"#)
+        var espUploadReply = (200, "")
+        var espSelectReply = (200, "File selected\nok\n")
+        PrinterFixtureProtocol.handler = { request in
+            let url = request.url!
+            let query = queryItems(url)
+            precondition(request.value(forHTTPHeaderField: "X-Api-Key") == nil)
+            precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
+            switch (request.httpMethod, url.path) {
+            case ("POST", "/mks/upload"):
+                precondition(url.host == "mks-fixture.test" && url.port == 8001)
+                precondition(query == ["X-Filename": source.lastPathComponent])
+                precondition(url.absoluteString.contains("%2B%20%23"))
+                precondition(request.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
+                requests.append("MKS upload")
+                return mksReply
+            case ("POST", "/esp3d/upload_serial"):
+                precondition(url.host == "esp3d-fixture.test" && url.scheme == "https" && query.isEmpty)
+                precondition(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=OrcaGCode") == true)
+                requests.append("ESP3D upload")
+                return espUploadReply
+            case ("GET", "/esp3d/command"):
+                precondition(url.host == "esp3d-fixture.test" && url.scheme == "https" && query.count == 1)
+                switch query["plain"] {
+                case "M105": requests.append("M105"); return (200, "ok T:19.8\n")
+                case "M23 \(shortName)": requests.append("M23"); return espSelectReply
+                case "M24": requests.append("M24"); return (200, "ok\n")
+                default: preconditionFailure("Unexpected ESP3D command")
+                }
+            default: preconditionFailure("Unexpected serial host request \(url.path)")
+            }
+        }
+
+        try await mks.connect()
+        precondition(requests.isEmpty && probe.commands == ["M105\n"] && probe.closed)
+        do { _ = try await mks.upload(source: unsafe); preconditionFailure("Unsafe MKS filename accepted") }
+        catch PrinterFileTransferError.invalidFile {}
+        precondition(requests.isEmpty)
+        mksReply = (200, #"{"err":3}"#)
+        do { _ = try await mks.upload(source: source); preconditionFailure("MKS rejected upload accepted") }
+        catch SerialPrintHostError.rejected {}
+        mksReply = (200, "not JSON")
+        do { _ = try await mks.upload(source: source); preconditionFailure("Malformed MKS response accepted") }
+        catch SerialPrintHostError.invalidReply {}
+        mksReply = (200, #"{"err":"0"}"#)
+        let mksJob = try await mks.upload(source: source)
+        precondition(mksJob.filename == source.lastPathComponent && requests == Array(repeating: "MKS upload", count: 3))
+        let wrongMKSHost = try SerialPrintHostClient(kind: .mks, address: "other-fixture.test", session: session,
+                                                     makeConsole: { preconditionFailure("Wrong host console opened") })
+        do { try await wrongMKSHost.start(mksJob, source: source); preconditionFailure("MKS accepted a different route") }
+        catch SerialPrintHostError.wrongJob {}
+        do { try await mks.start(mksJob, source: unsafe); preconditionFailure("MKS accepted a changed source") }
+        catch SerialPrintHostError.wrongJob {}
+        precondition(waits == 0 && channels.count == 3)
+        let selection = "M23 \(source.lastPathComponent)\n"
+        do { try await mks.start(mksJob, source: source); preconditionFailure("MKS ignored a failed file select") }
+        catch SerialPrintHostError.rejected {}
+        precondition(rejected.commands == [selection] && rejected.closed)
+        do { try await mks.start(mksJob, source: source); preconditionFailure("MKS ignored EOF before acknowledgement") }
+        catch SerialPrintHostError.consoleUnavailable {}
+        precondition(disconnected.commands == [selection] && disconnected.closed)
+        try await mks.start(mksJob, source: source)
+        precondition(start.commands == [selection, "M24\n"] && start.closed && waits == 3)
+
+        requests = []
+        try await esp3d.connect()
+        espUploadReply = (200, "Error: upload failed")
+        do { _ = try await esp3d.upload(source: source); preconditionFailure("ESP3D ignored a failed upload") }
+        catch SerialPrintHostError.rejected {}
+        espUploadReply = (200, "")
+        let espJob = try await esp3d.upload(source: source)
+        precondition(espJob.filename == shortName && requests == ["M105", "ESP3D upload", "ESP3D upload"])
+        let sameRouteMKS = try SerialPrintHostClient(kind: .mks, address: esp3dAddress, session: session,
+                                                     makeConsole: { preconditionFailure("Wrong transport opened") })
+        do { try await sameRouteMKS.start(espJob, source: source); preconditionFailure("A different host type accepted ESP3D's job") }
+        catch SerialPrintHostError.wrongJob {}
+        espSelectReply = (200, "echo:open failed\n")
+        do { try await esp3d.start(espJob, source: source); preconditionFailure("ESP3D ignored a failed file select") }
+        catch SerialPrintHostError.rejected {}
+        precondition(requests.last == "M23")
+        espSelectReply = (503, "Unavailable")
+        do { try await esp3d.start(espJob, source: source); preconditionFailure("ESP3D ignored a failed command request") }
+        catch PrinterFileTransferError.http(503) {}
+        precondition(Array(requests.suffix(2)) == ["M23", "M23"])
+        espSelectReply = (200, "File selected\nok\n")
+        try await esp3d.start(espJob, source: source)
+        precondition(Array(requests.suffix(2)) == ["M23", "M24"] && waits == 6)
+        print("PASS: MKS TCP acknowledgements and raw upload, ESP3D HTTP and 8.3 upload, explicit start and route/source isolation")
     }
 
     static func queryItems(_ url: URL) -> [String: String] {

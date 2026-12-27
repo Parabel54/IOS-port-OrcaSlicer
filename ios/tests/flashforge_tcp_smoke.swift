@@ -1,6 +1,6 @@
 import Foundation
 
-private final class FixtureChannel: FlashforgeTCPChannel {
+private final class FixtureChannel: PrinterTCPChannel {
     var reads: [Data]
     var writes: [Data] = []
     var closed = false
@@ -24,7 +24,7 @@ private final class FixtureConnections {
     var channels: [FixtureChannel]
     var opened = 0
     init(_ channels: [FixtureChannel]) { self.channels = channels }
-    func next() -> FlashforgeTCPChannel {
+    func next() -> PrinterTCPChannel {
         precondition(opened < channels.count, "Unexpected connection: upload must not start or save after failure")
         let result = channels[opened]
         opened += 1

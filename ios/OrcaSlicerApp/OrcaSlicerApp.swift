@@ -493,6 +493,9 @@ struct OrcaRootView: View {
         .onChange(of: cloudAccount.busy) { busy in if !busy { importCloudPresetsIfReady() } }
         .onChange(of: cloudAccount.profileRevision) { _ in importCloudPresetsIfReady() }
         .onChange(of: engine.sessionBusy) { importing in if !importing { importPendingDocuments(); importCloudPresetsIfReady() } }
+        .onChange(of: engine.gcodeURL) { source in
+            if let job = serialHostUploadedJob, job.source != source { invalidateSerialHostUpload() }
+        }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { _ in importPendingDocuments() }
         .onChange(of: engine.startupFinished) { _ in
@@ -621,6 +624,8 @@ struct OrcaRootView: View {
         case repetier = "Repetier Server"
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
+        case mks = "MKS"
+        case esp3d = "ESP3D"
         case flashforge = "Flashforge"
         case flashforgeTCP = "Flashforge TCP"
         var id: String { rawValue }
@@ -634,6 +639,8 @@ struct OrcaRootView: View {
             case .repetier: return "Repetier Server host"
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
+            case .mks: return "MKS host"
+            case .esp3d: return "ESP3D host"
             case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
             case .flashforgeTCP: return "Flashforge legacy TCP host (port 8899)"
             }
@@ -648,6 +655,8 @@ struct OrcaRootView: View {
             case .repetier: return "http://repetier.local:3344"
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
+            case .mks: return "mks.local"
+            case .esp3d: return "esp3d.local"
             case .flashforge: return "http://192.168.1.100:8898"
             case .flashforgeTCP: return "tcp://printer.local:8899"
             }
@@ -663,7 +672,8 @@ struct OrcaRootView: View {
             }
         }
 
-        var hasCredential: Bool { self != .flashforgeTCP && self != .flashair }
+        var hasCredential: Bool { PrinterConnection.hasCredential(kind: rawValue) }
+        var serialKind: SerialPrintHostKind? { SerialPrintHostKind(rawValue: rawValue) }
     }
 
     @State private var hostType: PrinterHostType = .moonraker
@@ -678,6 +688,8 @@ struct OrcaRootView: View {
     @State private var flashforgeUploadedJob: FlashforgeUploadedJob?
     @State private var flashforgeTCPUploadedJob: FlashforgeTCPUploadedJob?
     @State private var duetUploadedJob: DuetUploadedJob?
+    @State private var serialHostUploadedJob: SerialPrintHostUploadedJob?
+    @State private var serialHostConfirmedJobID: UUID?
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
     @State private var repetierPrintRequest: RepetierPrintRequest?
@@ -933,6 +945,10 @@ struct OrcaRootView: View {
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
                 if hostType == .astrobox || hostType == .flashair { storageHostOptions }
+                if hostType == .mks {
+                    Text("MKS uploads over HTTP and uses TCP port 8080 to connect and start prints.")
+                        .font(.caption).foregroundStyle(OrcaTheme.muted)
+                }
                 if hostType == .flashforgeTCP {
                     Text("Use this for Flashforge firmware with the desktop TCP protocol enabled. Upload and Start print are separate actions. For AD5X material mapping, live temperatures and Cancel, use Flashforge with its LAN access code. TCP can also use your saved Tailscale or WireGuard route.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -1023,6 +1039,8 @@ struct OrcaRootView: View {
                             } else if let request = astroBoxPrintRequest {
                                 Text("Send and print \(request.destination) on \(request.endpoint.absoluteString)?")
                             } else if let job = duetUploadedJob {
+                                Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
+                            } else if let job = serialHostUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             }
                         }
@@ -1125,6 +1143,10 @@ struct OrcaRootView: View {
 
     private var canStartPrint: Bool {
         if hostType == .flashair { return false }
+        if let kind = hostType.serialKind {
+            let endpoint = PrinterConnection.validatedAddress(printerHost, kind: kind.rawValue)
+            return serialHostUploadedJob?.matches(kind: kind, endpoint: endpoint, source: engine.gcodeURL) == true
+        }
         if hostType == .repetier || hostType == .astrobox { return canUploadGCode }
         if hostType == .duet {
             return duetUploadedJob != nil && engine.gcodeURL == duetUploadedJob?.source
@@ -1143,7 +1165,7 @@ struct OrcaRootView: View {
     private var canUploadGCode: Bool {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
-        if hostType == .astrobox || hostType == .flashair {
+        if hostType == .astrobox || hostType == .flashair || hostType.serialKind != nil {
             return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
         }
         return true
@@ -1184,6 +1206,8 @@ struct OrcaRootView: View {
         flashforgeUploadedJob = nil
         flashforgeTCPUploadedJob = nil
         duetUploadedJob = nil
+        serialHostUploadedJob = nil
+        serialHostConfirmedJobID = nil
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
@@ -1238,6 +1262,7 @@ struct OrcaRootView: View {
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
         case .astrobox, .flashair: await connectStorageHost()
+        case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint: await connectOctoPrint()
@@ -1253,6 +1278,7 @@ struct OrcaRootView: View {
         case .duet: await uploadGCodeToDuet()
         case .repetier: await sendRepetierGCode(.store)
         case .astrobox, .flashair: await transferStorageHostGCode()
+        case .mks, .esp3d: await uploadGCodeToSerialHost()
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
         }
@@ -1278,6 +1304,10 @@ struct OrcaRootView: View {
                 confirmHostStart = true
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
+        case .mks, .esp3d:
+            guard canStartPrint, let job = serialHostUploadedJob else { return }
+            serialHostConfirmedJobID = job.id
+            confirmHostStart = true
         case .flashforge: await startFlashforgePrint()
         case .flashforgeTCP: await startFlashforgeTCPPrint()
         }
@@ -1288,7 +1318,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair: return
+        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair, .mks, .esp3d: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1301,6 +1331,7 @@ struct OrcaRootView: View {
         case .duet: await refreshDuetStatus()
         case .repetier: await refreshRepetierQueues()
         case .astrobox, .flashair: await connectStorageHost()
+        case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint: await refreshOctoPrintJobStatus()
@@ -1613,6 +1644,8 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
+        } else if hostType.serialKind != nil {
+            await startSerialHostPrint()
         }
     }
 
@@ -1701,6 +1734,55 @@ struct OrcaRootView: View {
                 lastUploadedFilename = filename
                 printerStatus = String(localized: "Uploaded \(filename)")
             }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func invalidateSerialHostUpload() {
+        serialHostUploadedJob = nil
+        serialHostConfirmedJobID = nil
+        confirmHostStart = false
+        lastUploadedFilename = nil
+    }
+
+    private func connectSerialHost() async {
+        guard let kind = hostType.serialKind else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            try await SerialPrintHostClient(kind: kind, address: printerHost).connect()
+            printerStatus = String(localized: "Connected to \(kind.rawValue)")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func uploadGCodeToSerialHost() async {
+        guard let kind = hostType.serialKind, let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateSerialHostUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try SerialPrintHostClient(kind: kind, address: printerHost)
+            let job = try await client.upload(source: source)
+            let endpoint = PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue)
+            guard hostType.serialKind == kind, job.matches(kind: kind, endpoint: endpoint, source: engine.gcodeURL) else {
+                throw SerialPrintHostError.wrongJob
+            }
+            serialHostUploadedJob = job
+            lastUploadedFilename = job.filename
+            printerStatus = String(localized: "Uploaded \(job.filename) · ready to start")
+            engine.recordHostJob(host: job.endpoint.absoluteString, file: job.filename, hostType: kind.rawValue)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func startSerialHostPrint() async {
+        guard let kind = hostType.serialKind, !isConnecting, !isJobBusy, canStartPrint,
+              let job = serialHostUploadedJob, job.id == serialHostConfirmedJobID,
+              let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateSerialHostUpload()
+        defer { isJobBusy = false }
+        do {
+            try await SerialPrintHostClient(kind: kind, address: printerHost).start(job, source: source)
+            printerStatus = String(localized: "Print start requested for \(job.filename)")
         } catch { printerStatus = error.localizedDescription }
     }
 
@@ -2104,7 +2186,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair: return
+        case .flashforgeTCP, .duet, .repetier, .astrobox, .flashair, .mks, .esp3d: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

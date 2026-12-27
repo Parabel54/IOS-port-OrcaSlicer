@@ -13,57 +13,11 @@ enum FlashforgeTCPError: LocalizedError {
     }
 }
 
-// One stream belongs to one operation. Injection lets host fixtures exercise the
-// real acknowledgement parser and upload lifecycle without commanding a printer.
-protocol FlashforgeTCPChannel: AnyObject {
-    func write(_ data: Data) async throws
-    func read(timeout: TimeInterval) async throws -> Data
-    func close()
-}
-
-private final class FlashforgeTCPStream: FlashforgeTCPChannel {
-    private let task: URLSessionStreamTask
-
-    init(host: String, port: Int) {
-        task = URLSession.shared.streamTask(withHostName: host, port: port)
-        task.resume()
-    }
-
-    func write(_ data: Data) async throws {
-        try Task.checkCancellation()
-        try await withTaskCancellationHandler(operation: {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                task.write(data, timeout: 10) { error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume() }
-                }
-            }
-        }, onCancel: { self.task.cancel() })
-        try Task.checkCancellation()
-    }
-
-    func read(timeout: TimeInterval) async throws -> Data {
-        try Task.checkCancellation()
-        let data: Data = try await withTaskCancellationHandler(operation: {
-            try await withCheckedThrowingContinuation { continuation in
-                task.readData(ofMinLength: 1, maxLength: 65_536, timeout: timeout) { data, _, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else { continuation.resume(returning: data ?? Data()) }
-                }
-            }
-        }, onCancel: { self.task.cancel() })
-        try Task.checkCancellation()
-        return data
-    }
-
-    func close() { task.cancel() }
-}
-
 private final class FlashforgeTCPConsole {
-    let channel: FlashforgeTCPChannel
+    let channel: PrinterTCPChannel
     private var pending = Data()
 
-    init(_ channel: FlashforgeTCPChannel) { self.channel = channel }
+    init(_ channel: PrinterTCPChannel) { self.channel = channel }
 
     func command(_ command: String) async throws -> [String] {
         try Task.checkCancellation()
@@ -105,15 +59,15 @@ struct FlashforgeTCPUploadedJob {
 // It offers upload/start, not the HTTP material-station or cancel controls.
 struct FlashforgeTCPClient {
     let endpoint: URL
-    private let makeChannel: () -> FlashforgeTCPChannel
+    private let makeChannel: () -> PrinterTCPChannel
     private let waitForSave: () async throws -> Void
 
-    init(address: String, makeChannel: (() -> FlashforgeTCPChannel)? = nil,
+    init(address: String, makeChannel: (() -> PrinterTCPChannel)? = nil,
          waitForSave: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 3_000_000_000) }) throws {
         guard let url = PrinterConnection.validatedTCPURL(address), let host = url.host,
               let port = url.port else { throw ConnectionError.invalidTCPAddress }
         endpoint = url
-        self.makeChannel = makeChannel ?? { FlashforgeTCPStream(host: host, port: port) }
+        self.makeChannel = makeChannel ?? { PrinterTCPStream(host: host, port: port) }
         self.waitForSave = waitForSave
     }
 

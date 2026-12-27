@@ -111,10 +111,15 @@ struct RemotePrinterRoutePanel: View {
                 Section("Access from other networks") {
                     if printer.kind == "Flashforge TCP" {
                         Text("Enable Tailscale or WireGuard on this device and your home network. Enter the printer’s reachable VPN address, such as tcp://printer.home:8899. An HTTP relay cannot carry this TCP connection.")
+                    } else if printer.kind == SerialPrintHostKind.mks.rawValue {
+                        Text("Use an address that reaches both the printer's HTTP server and TCP port 8080, such as its address on your VPN.")
                     } else {
                         Text("Use a VPN such as Tailscale or WireGuard on this device and your home network, or enter a reachable HTTPS relay URL. The printer must be reachable through that route.")
                     }
-                    Text("Orca Cloud preset sync does not provide a tunnel to LAN printers. Your saved printer credentials are also used for the remote route.")
+                    Text("Orca Cloud preset sync does not provide a tunnel to LAN printers.")
+                    if PrinterConnection.hasCredential(kind: printer.kind) {
+                        Text("Your saved printer credentials are also used for the remote route.")
+                    }
                 }
                 if !connections.message.isEmpty { Text(connections.message) }
                 Button("Save route") {

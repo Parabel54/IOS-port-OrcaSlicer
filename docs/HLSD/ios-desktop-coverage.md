@@ -113,8 +113,8 @@ The desktop factory `PrintHost::get_print_host` and the `PrintHostType` option r
 | `htRepetier` | `repetier` | `Repetier` | `repetier` | Queue discovery, upload and queue-specific control have offline fixtures in `7ce8734b1`. Hardware acceptance remains open. |
 | `htPrusaLink` | `prusalink` | `PrusaLink` | `prusalink` | Since `a6be1e800`, PrusaLink uses an API key or Digest, writable storage selection, capability-based PUT or legacy upload and job-specific cancellation. The Apple Digest challenge and hardware operations remain unverified. |
 | `htPrusaConnect` | `prusaconnect` | `PrusaConnect` | — | Missing native adapter and Prusa Connect service authentication. |
-| `htMKS` | `mks` | `MKS` | — | Missing native adapter. |
-| `htESP3D` | `esp3d` | `ESP3D` | — | Missing native adapter. |
+| `htMKS` | `mks` | `MKS` | `mks` | `SerialPrintHostClient` probes with `M105` over TCP port 8080 and uploads the selected G-code as a raw HTTP body. The confirmed start selects the uploaded file with `M23` and waits for its acknowledgement before `M24`. The route must carry both HTTP and TCP. Hardware acceptance remains open. |
+| `htESP3D` | `esp3d` | `ESP3D` | `esp3d` | `SerialPrintHostClient` probes with HTTP `M105` and sends a multipart serial upload using a firmware-safe 8.3 filename. The confirmed start sends HTTP `M23` with that filename, followed by `M24` after a successful selection request. Hardware acceptance remains open. |
 | `htCrealityPrint` | `crealityprint` | `CrealityPrint` | — | Missing native adapter, distinct from a reachable Klipper/Moonraker endpoint. |
 | `htObico` | `obico` | `Obico` | — | Missing native adapter and Obico service integration. |
 | `htFlashforge` | `flashforge` | `Flashforge` | `flashforge`, `flashforgeTCP` | `FlashforgeClient` handles AD5X/5M HTTP status/upload, mapped slots, and start/cancel. `FlashforgeTCPClient` is the legacy transport with connect/upload/start and no verified cancel. Test fixtures include a loopback TCP peer. Hardware/model acceptance remains open. |

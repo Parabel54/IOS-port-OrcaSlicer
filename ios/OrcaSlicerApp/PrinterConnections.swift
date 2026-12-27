@@ -42,14 +42,25 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
         return parts.url
     }
 
+    private static let bareAddressKinds: Set<String> = [
+        DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind,
+        SerialPrintHostKind.mks.rawValue, SerialPrintHostKind.esp3d.rawValue
+    ]
+
     static func validatedAddress(_ address: String, kind: String) -> URL? {
-        switch kind {
-        case "Flashforge TCP": return validatedTCPURL(address)
-        case DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind:
-            let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
-            return validatedURL(text.contains("://") ? text : "http://" + text)
-        default: return validatedURL(address)
-        }
+        if kind == "Flashforge TCP" { return validatedTCPURL(address) }
+        guard bareAddressKinds.contains(kind) else { return validatedURL(address) }
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return validatedURL(text.contains("://") ? text : "http://" + text)
+    }
+
+    static func hasCredential(kind: String) -> Bool {
+        kind != "Flashforge TCP" && kind != FlashAirClient.kind && SerialPrintHostKind(rawValue: kind) == nil
+    }
+
+    static func savedRemoteAddress(_ address: String, validated: URL?, kind: String) -> String? {
+        if bareAddressKinds.contains(kind) { return validated?.absoluteString }
+        return address.isEmpty ? nil : address
     }
 }
 
@@ -212,10 +223,11 @@ final class PrinterConnections: ObservableObject {
             var updated = printers
             if let existing { updated[existing] = printer } else { updated.append(printer) }
             let data = try JSONEncoder().encode(updated)
-            let key = kind == FlashAirClient.kind ? "" : apiKey
-            let credential = try prusaOptions?.authentication.keychainValue()
-                ?? (kind == DuetClient.kind ? key : key.trimmingCharacters(in: .whitespacesAndNewlines))
-            try credentials.write(printer.id, credential)
+            if PrinterConnection.hasCredential(kind: kind) {
+                let credential = try prusaOptions?.authentication.keychainValue()
+                    ?? (kind == DuetClient.kind ? apiKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                try credentials.write(printer.id, credential)
+            }
             defaults.set(data, forKey: storageKey)
             printers = updated
             message = String(localized: "Printer connection saved.")
@@ -234,8 +246,7 @@ final class PrinterConnections: ObservableObject {
                 throw ConnectionError.invalidAddress
             }
             var updated = printers
-            let usesBareAddress = [DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind].contains(printer.kind)
-            updated[index].remoteAddress = usesBareAddress ? route?.absoluteString : (trimmed.isEmpty ? nil : trimmed)
+            updated[index].remoteAddress = PrinterConnection.savedRemoteAddress(trimmed, validated: route, kind: printer.kind)
             updated[index].useRemote = enabled
             defaults.set(try JSONEncoder().encode(updated), forKey: storageKey)
             printers = updated
@@ -265,7 +276,8 @@ final class PrinterConnections: ObservableObject {
     }
 
     func apiKey(for printer: PrinterConnection) throws -> String {
-        try credentials.read(printer.id)
+        guard PrinterConnection.hasCredential(kind: printer.kind) else { return "" }
+        return try credentials.read(printer.id)
     }
 
     func prusaLinkOptions(for printer: PrinterConnection) throws -> PrusaLinkConnectionOptions {
@@ -565,6 +577,52 @@ struct DuetClient {
     }
 }
 
+// One stream belongs to one operation. Injection lets host fixtures exercise the
+// real acknowledgement parser and upload lifecycle without commanding a printer.
+protocol PrinterTCPChannel: AnyObject {
+    func write(_ data: Data) async throws
+    func read(timeout: TimeInterval) async throws -> Data
+    func close()
+}
+
+final class PrinterTCPStream: PrinterTCPChannel {
+    private let task: URLSessionStreamTask
+
+    init(host: String, port: Int) {
+        task = URLSession.shared.streamTask(withHostName: host, port: port)
+        task.resume()
+    }
+
+    func write(_ data: Data) async throws {
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                task.write(data, timeout: 10) { error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+            }
+        }, onCancel: { self.task.cancel() })
+        try Task.checkCancellation()
+    }
+
+    func read(timeout: TimeInterval) async throws -> Data {
+        try Task.checkCancellation()
+        let data: Data = try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                task.readData(ofMinLength: 1, maxLength: 65_536, timeout: timeout) { data, _, error in
+                    if let error { continuation.resume(throwing: error) }
+                    else { continuation.resume(returning: data ?? Data()) }
+                }
+            }
+        }, onCancel: { self.task.cancel() })
+        try Task.checkCancellation()
+        return data
+    }
+
+    func close() { task.cancel() }
+}
+
 enum PrinterHostHTTP {
     struct UploadBody {
         let url: URL
@@ -591,9 +649,9 @@ enum PrinterHostHTTP {
         return size
     }
 
-    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)]) throws -> UploadBody {
+    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)], filename: String? = nil) throws -> UploadBody {
         let size = try gcodeFileSize(source)
-        let filename = source.lastPathComponent
+        let filename = filename ?? source.lastPathComponent
         guard let input = try? FileHandle(forReadingFrom: source) else { throw PrinterFileTransferError.invalidFile }
         defer { try? input.close() }
 
@@ -1071,6 +1129,193 @@ struct FlashAirClient: Sendable {
         let reply = String(decoding: data, as: UTF8.self)
         guard reply.range(of: #"(?:^|>)\s*SUCCESS\s*(?:<|$)"#, options: [.regularExpression, .caseInsensitive]) != nil else {
             throw FlashAirError.rejected
+        }
+    }
+}
+
+enum SerialPrintHostKind: String {
+    case mks = "MKS"
+    case esp3d = "ESP3D"
+}
+
+enum SerialPrintHostError: LocalizedError {
+    case wrongJob, invalidReply, rejected, consoleUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .wrongJob: return String(localized: "Upload the current G-code to the selected printer before starting it.")
+        case .invalidReply: return String(localized: "The printer did not return a valid acknowledgement.")
+        case .rejected: return String(localized: "The printer rejected the upload or command.")
+        case .consoleUnavailable: return String(localized: "The MKS TCP console did not respond. Check that the printer is reachable on port 8080.")
+        }
+    }
+}
+
+struct SerialPrintHostUploadedJob: Equatable {
+    let id = UUID()
+    let filename: String
+    let source: URL
+    let endpoint: URL
+    fileprivate let kind: SerialPrintHostKind
+
+    func matches(kind: SerialPrintHostKind, endpoint: URL?, source: URL?) -> Bool {
+        self.kind == kind && self.endpoint == endpoint && self.source == source
+    }
+}
+
+// MKS uploads over HTTP and sends G-code over its fixed-port TCP console.
+// ESP3D uses the web server for both operations.
+struct SerialPrintHostClient {
+    let endpoint: URL
+    private let kind: SerialPrintHostKind
+    private let session: URLSession
+    private let makeConsole: () -> PrinterTCPChannel
+    private let waitForStorage: () async throws -> Void
+
+    init(kind: SerialPrintHostKind, address: String, session: URLSession? = nil,
+         makeConsole: (() -> PrinterTCPChannel)? = nil,
+         waitForStorage: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 1_500_000_000) }) throws {
+        guard let endpoint = PrinterConnection.validatedAddress(address, kind: kind.rawValue), let host = endpoint.host else {
+            throw ConnectionError.invalidAddress
+        }
+        self.kind = kind
+        self.endpoint = endpoint
+        self.session = session ?? PrinterHostHTTP.session
+        self.makeConsole = makeConsole ?? { PrinterTCPStream(host: host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), port: 8080) }
+        self.waitForStorage = waitForStorage
+    }
+
+    func connect() async throws {
+        switch kind {
+        case .mks: try await sendMKSCommands(["M105"])
+        case .esp3d: try await sendESP3DCommand("M105")
+        }
+    }
+
+    func upload(source: URL) async throws -> SerialPrintHostUploadedJob {
+        let filename: String
+        switch kind {
+        case .mks:
+            _ = try PrinterHostHTTP.gcodeFileSize(source)
+            filename = source.lastPathComponent
+            guard filename.trimmingCharacters(in: .whitespaces) == filename,
+                  filename.rangeOfCharacter(from: CharacterSet(charactersIn: ";()*:|<>?")) == nil else {
+                throw PrinterFileTransferError.invalidFile
+            }
+            var request = try request("upload", parameter: ("X-Filename", filename), timeout: 120)
+            request.httpMethod = "POST"
+            // Match libcurl's Content-Type for the desktop raw POST body.
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: source)
+            guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw SerialPrintHostError.invalidReply
+            }
+            if let error = reply["err"], String(describing: error) != "0" { throw SerialPrintHostError.rejected }
+        case .esp3d:
+            filename = Self.shortFilename(source)
+            let upload = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: [], filename: filename)
+            defer { try? FileManager.default.removeItem(at: upload.url) }
+            var request = try request("upload_serial", timeout: 120)
+            request.httpMethod = "POST"
+            request.setValue("keep-alive", forHTTPHeaderField: "Connection")
+            request.setValue("multipart/form-data; boundary=\(upload.boundary)", forHTTPHeaderField: "Content-Type")
+            let data = try await PrinterHostHTTP.performTransfer(request, session: session, file: upload.url)
+            try Self.checkESP3DReply(data)
+        }
+        try Task.checkCancellation()
+        return SerialPrintHostUploadedJob(filename: filename, source: source, endpoint: endpoint, kind: kind)
+    }
+
+    func start(_ job: SerialPrintHostUploadedJob, source: URL) async throws {
+        guard job.matches(kind: kind, endpoint: endpoint, source: source) else { throw SerialPrintHostError.wrongJob }
+        // Both desktop adapters give the firmware time to finish the SD transfer.
+        try await waitForStorage()
+        try Task.checkCancellation()
+        let select = "M23 \(job.filename)"
+        switch kind {
+        case .mks: try await sendMKSCommands([select, "M24"])
+        case .esp3d:
+            try await sendESP3DCommand(select)
+            try await sendESP3DCommand("M24")
+        }
+    }
+
+    private static func shortFilename(_ source: URL) -> String {
+        let safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+        let stem = source.deletingPathExtension().lastPathComponent.prefix(8).map { safe.contains($0) ? $0 : "_" }
+        return String(stem) + "." + source.pathExtension.prefix(3)
+    }
+
+    private func request(_ path: String, parameter: (String, String)? = nil, timeout: TimeInterval = 5) throws -> URLRequest {
+        guard var parts = URLComponents(url: endpoint.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
+            throw ConnectionError.invalidAddress
+        }
+        if let (name, value) = parameter {
+            let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+            guard let encoded = value.addingPercentEncoding(withAllowedCharacters: unreserved) else {
+                throw PrinterFileTransferError.invalidFile
+            }
+            parts.percentEncodedQueryItems = [URLQueryItem(name: name, value: encoded)]
+        }
+        guard let url = parts.url else { throw ConnectionError.invalidAddress }
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+    }
+
+    private func sendESP3DCommand(_ command: String) async throws {
+        let request = try request("command", parameter: ("plain", command), timeout: 10)
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session)
+        try Self.checkESP3DReply(data)
+    }
+
+    private static func checkESP3DReply(_ data: Data) throws {
+        guard let reply = String(data: data, encoding: .utf8) else { throw SerialPrintHostError.invalidReply }
+        if reply.split(whereSeparator: \.isNewline).contains(where: { isRejectedLine(String($0)) }) {
+            throw SerialPrintHostError.rejected
+        }
+    }
+
+    private static func isRejectedLine(_ text: String) -> Bool {
+        var line = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if line.hasPrefix("echo:") { line = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+        return line == "error" || ["error:", "error ", "!!", "open failed", "file not found", "no file selected",
+                                   "no sd card", "sd init fail", "unknown command", "upload failed"].contains { line.hasPrefix($0) }
+    }
+
+    private func sendMKSCommands(_ commands: [String]) async throws {
+        try Task.checkCancellation()
+        let channel = makeConsole()
+        defer { channel.close() }
+        var pending = Data()
+        do {
+            for command in commands {
+                try Task.checkCancellation()
+                try await channel.write(Data((command + "\n").utf8))
+                let deadline = ProcessInfo.processInfo.systemUptime + 10
+                var received = pending.count
+                while true {
+                    if let newline = pending.firstIndex(of: 10) {
+                        let line = String(decoding: pending[..<newline], as: UTF8.self)
+                        pending.removeSubrange(...newline)
+                        if line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ok" { break }
+                        if Self.isRejectedLine(line) { throw SerialPrintHostError.rejected }
+                    } else {
+                        try Task.checkCancellation()
+                        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                        guard remaining > 0, received < 65_536 else { throw SerialPrintHostError.invalidReply }
+                        let data = try await channel.read(timeout: remaining)
+                        guard !data.isEmpty else { throw SerialPrintHostError.consoleUnavailable }
+                        received += data.count
+                        guard received <= 65_536 else { throw SerialPrintHostError.invalidReply }
+                        pending.append(data)
+                    }
+                }
+            }
+            try Task.checkCancellation()
+        } catch let error as SerialPrintHostError {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            throw SerialPrintHostError.consoleUnavailable
         }
     }
 }
