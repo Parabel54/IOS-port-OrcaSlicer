@@ -86,7 +86,18 @@ jobs:
           if-no-files-found: warn
       - name: Check Mac host fixtures
         if: success() || failure()
-        run: bash scripts/check_ios_swift.sh macosx
+        id: mac-fixtures
+        shell: bash
+        run: |
+          git rev-parse HEAD > "$RUNNER_TEMP/mac-host.log"
+          bash scripts/check_ios_swift.sh macosx 2>&1 | tee -a "$RUNNER_TEMP/mac-host.log"
+      - name: Preserve host fixture failures before simulator startup
+        if: failure() && steps.mac-fixtures.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-host-diagnostics${{ matrix.suffix }}
+          path: ${{ runner.temp }}/mac-host.log
+          if-no-files-found: warn
       - name: Exercise camera and progressive toolpath rendering
         # This standalone simulator app does not depend on Mac host tests.
         # Keep both results when a fixture fails. Neither failure is waived.
