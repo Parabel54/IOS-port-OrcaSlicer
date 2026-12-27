@@ -20,6 +20,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/ConnectionsPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecoveryView.swift" \
@@ -61,13 +62,21 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/tests/printer_connections_smoke.swift" -o "$TEST_DIR/printer-connections"
 "$TEST_DIR/printer-connections"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/tests/obico_smoke.swift" -o "$TEST_DIR/obico"
 "$TEST_DIR/obico" "$ROOT/ios/tests/obico_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/tests/creality_print_smoke.swift" -o "$TEST_DIR/creality-print"
+"$TEST_DIR/creality-print" "$ROOT/ios/tests/creality_print_server.py"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
@@ -85,6 +94,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/FlashforgeClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/FlashforgeTCPClient.swift" \
   "$ROOT/ios/tests/flashforge_smoke.swift" -o "$TEST_DIR/flashforge"
@@ -92,12 +102,14 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/FlashforgeClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/FlashforgeTCPClient.swift" \
   "$ROOT/ios/tests/flashforge_tcp_smoke.swift" -o "$TEST_DIR/flashforge-tcp"
 "$TEST_DIR/flashforge-tcp" "$ROOT/ios/tests/flashforge_tcp_server.py"
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaCloudAPI.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaCloudAccount.swift" \
   "$ROOT/ios/tests/cloud_account_smoke.swift" -o "$TEST_DIR/cloud-account"

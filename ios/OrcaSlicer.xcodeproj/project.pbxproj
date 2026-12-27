@@ -16,6 +16,7 @@
 		55789C7F893C5327BFF3362B /* FlashforgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* FlashforgeClient.swift */; };
 		F2855D1046575829B1298374 /* FlashforgeTCPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* FlashforgeTCPClient.swift */; };
 		9C71839006745A7BBA71835D /* NativeOptionReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001C /* NativeOptionReader.swift */; };
+		B664649E7CB254458B2D9FCE /* CrealityPrintClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */; };
 		0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; };
 		956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; };
 		4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; };
@@ -56,6 +57,7 @@
 		A10000000000000000000018 /* FlashforgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashforgeClient.swift; sourceTree = "<group>"; };
 		A1000000000000000000001B /* FlashforgeTCPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashforgeTCPClient.swift; sourceTree = "<group>"; };
 		A1000000000000000000001C /* NativeOptionReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOptionReader.swift; sourceTree = "<group>"; };
+		6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrealityPrintClient.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; };
@@ -110,6 +112,7 @@
 				A10000000000000000000018 /* FlashforgeClient.swift */,
 				A1000000000000000000001B /* FlashforgeTCPClient.swift */,
 				A1000000000000000000001C /* NativeOptionReader.swift */,
+				6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -252,6 +255,7 @@ C649BBA53D1B5BA1818AD4FF = {isa = PBXContainerItemProxy; containerPortal = 0BA20
 				55789C7F893C5327BFF3362B /* FlashforgeClient.swift in Sources */,
 				F2855D1046575829B1298374 /* FlashforgeTCPClient.swift in Sources */,
 				9C71839006745A7BBA71835D /* NativeOptionReader.swift in Sources */,
+				B664649E7CB254458B2D9FCE /* CrealityPrintClient.swift in Sources */,
 				0D224B673BC459A887228267 /* CloudAccountPanel.swift in Sources */,
 				956626E18BA154CB8EB418B9 /* OrcaCloudAccount.swift in Sources */,
 				4795CB2431E15812A1FF3E10 /* NativeCloudSignIn.swift in Sources */,

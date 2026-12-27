@@ -118,6 +118,8 @@ struct RemotePrinterRoutePanel: View {
                 Section("Access from other networks") {
                     if printer.kind == "Flashforge TCP" {
                         Text("Enable Tailscale or WireGuard on this device and your home network. Enter the printer’s reachable VPN address, such as tcp://printer.home:8899. An HTTP relay cannot carry this TCP connection.")
+                    } else if printer.kind == CrealityPrintClient.kind {
+                        Text("Use a direct printer address on your VPN for HTTP uploads and WebSocket starts on port 9999. HTTPS relay routes support upload.")
                     } else if printer.kind == SerialPrintHostKind.mks.rawValue {
                         Text("Use an address that reaches both the printer's HTTP server and TCP port 8080, such as its address on your VPN.")
                     } else if printer.kind == ObicoClient.kind {

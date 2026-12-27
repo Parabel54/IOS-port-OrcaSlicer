@@ -49,6 +49,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
 
     private static let bareAddressKinds: Set<String> = [
         DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind,
+        CrealityPrintClient.kind,
         SerialPrintHostKind.mks.rawValue, SerialPrintHostKind.esp3d.rawValue
     ]
 

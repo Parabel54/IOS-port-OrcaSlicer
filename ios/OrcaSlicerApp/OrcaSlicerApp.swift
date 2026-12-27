@@ -517,6 +517,7 @@ struct OrcaRootView: View {
                 obicoPrintRequest = nil
                 confirmHostStart = false
             }
+            if let job = crealityPrintUploadedJob, job.source != source { invalidateCrealityPrintUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { loading in
@@ -649,6 +650,7 @@ struct OrcaRootView: View {
         case obico = "Obico"
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
+        case crealityPrint = "Creality Print"
         case mks = "MKS"
         case esp3d = "ESP3D"
         case flashforge = "Flashforge"
@@ -665,6 +667,7 @@ struct OrcaRootView: View {
             case .obico: return "Obico server"
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
+            case .crealityPrint: return "Creality Print host"
             case .mks: return "MKS host"
             case .esp3d: return "ESP3D host"
             case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
@@ -682,6 +685,7 @@ struct OrcaRootView: View {
             case .obico: return ObicoClient.defaultAddress
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
+            case .crealityPrint: return "creality.local"
             case .mks: return "mks.local"
             case .esp3d: return "esp3d.local"
             case .flashforge: return "http://192.168.1.100:8898"
@@ -695,6 +699,7 @@ struct OrcaRootView: View {
             case .repetier: return "Repetier Server API key"
             case .obico: return "Obico access token"
             case .astrobox: return "AstroBox API key (optional)"
+            case .crealityPrint: return "Creality Print API key (optional)"
             case .flashforge: return "Flashforge LAN access code"
             default: return "API key (optional)"
             }
@@ -718,6 +723,8 @@ struct OrcaRootView: View {
     @State private var duetUploadedJob: DuetUploadedJob?
     @State private var serialHostUploadedJob: SerialPrintHostUploadedJob?
     @State private var serialHostConfirmedJobID: UUID?
+    @State private var crealityPrintUploadedJob: CrealityPrintUploadedJob?
+    @State private var crealityPrintConfirmedJobID: UUID?
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
     @State private var repetierPrintRequest: RepetierPrintRequest?
@@ -992,7 +999,7 @@ struct OrcaRootView: View {
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .obico { obicoConnectionOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
-                if [.astrobox, .flashair, .obico].contains(hostType) { storageHostOptions }
+                if [.astrobox, .flashair, .obico, .crealityPrint].contains(hostType) { storageHostOptions }
                 if hostType == .mks {
                     Text("MKS uploads over HTTP and uses TCP port 8080 to connect and start prints.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -1080,7 +1087,9 @@ struct OrcaRootView: View {
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
                         .confirmationDialog("Start this print?", isPresented: $confirmHostStart, titleVisibility: .visible) {
-                            Button("Start print") { Task { await startConfirmedHostPrint() } }
+                            Button(hostType == .crealityPrint ? "Start from spool holder" : "Start print") {
+                                Task { await startConfirmedHostPrint() }
+                            }
                         } message: {
                             if let request = repetierPrintRequest {
                                 Text("Send \(request.source.lastPathComponent) to \(request.queue.displayLabel) on \(request.endpoint.absoluteString)?")
@@ -1092,6 +1101,8 @@ struct OrcaRootView: View {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             } else if let job = serialHostUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
+                            } else if let job = crealityPrintUploadedJob {
+                                Text("Print \(job.remotePath) on \(job.endpoint.absoluteString) from the spool holder? Check that the printer is ready and the correct filament is loaded.")
                             }
                         }
 
@@ -1193,6 +1204,11 @@ struct OrcaRootView: View {
 
     private var canStartPrint: Bool {
         if hostType == .flashair { return false }
+        if hostType == .crealityPrint {
+            let endpoint = PrinterConnection.validatedAddress(printerHost, kind: CrealityPrintClient.kind)
+            return CrealityPrintClient.webSocketURL(for: endpoint) != nil
+                && crealityPrintUploadedJob?.matches(endpoint: endpoint, source: engine.gcodeURL) == true
+        }
         if let kind = hostType.serialKind {
             let endpoint = PrinterConnection.validatedAddress(printerHost, kind: kind.rawValue)
             return serialHostUploadedJob?.matches(kind: kind, endpoint: endpoint, source: engine.gcodeURL) == true
@@ -1216,7 +1232,7 @@ struct OrcaRootView: View {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
         if hostType == .obico { return selectedObicoPrinter != nil }
-        if hostType == .astrobox || hostType == .flashair || hostType.serialKind != nil {
+        if hostType == .astrobox || hostType == .flashair || hostType == .crealityPrint || hostType.serialKind != nil {
             return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
         }
         return true
@@ -1259,6 +1275,8 @@ struct OrcaRootView: View {
         duetUploadedJob = nil
         serialHostUploadedJob = nil
         serialHostConfirmedJobID = nil
+        crealityPrintUploadedJob = nil
+        crealityPrintConfirmedJobID = nil
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
@@ -1319,6 +1337,7 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
+        case .crealityPrint: await connectCrealityPrint()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
@@ -1336,6 +1355,7 @@ struct OrcaRootView: View {
         case .repetier: await sendRepetierGCode(.store)
         case .obico: await sendObicoGCode()
         case .astrobox, .flashair: await transferStorageHostGCode()
+        case .crealityPrint: await uploadGCodeToCrealityPrint()
         case .mks, .esp3d: await uploadGCodeToSerialHost()
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
@@ -1370,6 +1390,10 @@ struct OrcaRootView: View {
                 confirmHostStart = true
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
+        case .crealityPrint:
+            guard canStartPrint, let job = crealityPrintUploadedJob else { return }
+            crealityPrintConfirmedJobID = job.id
+            confirmHostStart = true
         case .mks, .esp3d:
             guard canStartPrint, let job = serialHostUploadedJob else { return }
             serialHostConfirmedJobID = job.id
@@ -1384,7 +1408,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1398,6 +1422,7 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
+        case .crealityPrint: await connectCrealityPrint()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
@@ -1714,6 +1739,8 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
+        } else if hostType == .crealityPrint {
+            await startCrealityPrint()
         } else if hostType.serialKind != nil {
             await startSerialHostPrint()
         }
@@ -1838,6 +1865,7 @@ struct OrcaRootView: View {
                 uploadFolder = value
                 astroBoxPrintRequest = nil
                 obicoPrintRequest = nil
+                if hostType == .crealityPrint { invalidateCrealityPrintUpload() }
                 confirmHostStart = false
                 lastUploadedFilename = nil
             }))
@@ -1847,6 +1875,9 @@ struct OrcaRootView: View {
                 .disabled(isConnecting || isJobBusy)
             if hostType == .flashair {
                 Text("Start the print from the printer after the G-code is uploaded to the FlashAir card.")
+                    .font(.caption).foregroundStyle(OrcaTheme.muted)
+            } else if hostType == .crealityPrint {
+                Text("Creality Print starts from the spool holder on direct HTTP routes with port 9999 reachable. For CFS jobs, upload to the root folder and select materials at the printer.")
                     .font(.caption).foregroundStyle(OrcaTheme.muted)
             }
         }
@@ -1895,6 +1926,61 @@ struct OrcaRootView: View {
                 lastUploadedFilename = filename
                 printerStatus = String(localized: "Uploaded \(filename)")
             }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func invalidateCrealityPrintUpload() {
+        crealityPrintUploadedJob = nil
+        crealityPrintConfirmedJobID = nil
+        confirmHostStart = false
+        lastUploadedFilename = nil
+    }
+
+    private func connectCrealityPrint() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try CrealityPrintClient(address: printerHost, apiKey: octoApiKey)
+            let info = try await client.connect()
+            printerStatus = String(localized: "Connected to Creality Print (\(info.model))")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func uploadGCodeToCrealityPrint() async {
+        guard let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateCrealityPrintUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try CrealityPrintClient(address: printerHost, apiKey: octoApiKey)
+            let job = try await client.upload(source: source, folder: uploadFolder)
+            guard hostType == .crealityPrint,
+                  job.matches(endpoint: PrinterConnection.validatedAddress(printerHost, kind: CrealityPrintClient.kind),
+                              source: engine.gcodeURL) else {
+                throw CrealityPrintError.wrongJob
+            }
+            crealityPrintUploadedJob = job
+            lastUploadedFilename = job.filename
+            printerStatus = String(localized: "Uploaded \(job.remotePath)")
+            engine.recordHostJob(host: job.endpoint.absoluteString, file: job.remotePath, hostType: CrealityPrintClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func startCrealityPrint() async {
+        guard !isConnecting, !isJobBusy, canStartPrint,
+              let job = crealityPrintUploadedJob, job.id == crealityPrintConfirmedJobID,
+              let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateCrealityPrintUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try CrealityPrintClient(address: printerHost, apiKey: octoApiKey)
+            try await client.startFromSpool(job, source: source) {
+                hostType == .crealityPrint &&
+                    job.matches(endpoint: PrinterConnection.validatedAddress(printerHost, kind: CrealityPrintClient.kind),
+                                source: engine.gcodeURL)
+            }
+            printerStatus = String(localized: "Print start requested for \(job.filename)")
         } catch { printerStatus = error.localizedDescription }
     }
 
@@ -2347,7 +2433,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll
