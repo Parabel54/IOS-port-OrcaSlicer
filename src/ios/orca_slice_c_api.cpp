@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <exception>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -1650,6 +1651,10 @@ static std::unique_ptr<SlicedPlateExport> capture_sliced_plate(
     return sliced;
 }
 
+static void validate_pressure_advance_printer(const DynamicPrintConfig &config, CalibMode mode);
+static void prepare_pa_pattern_layer_gcode(Model &model, const DynamicPrintConfig &config,
+                                         const Calib_Params &params, bool is_bambu);
+
 int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
 {
     return orca_session_slice_with_inset(s, gcode_out_path, nullptr, 0.0, nullptr);
@@ -1692,8 +1697,18 @@ int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path,
         for (const auto &key : job_config.keys())
             if (is_printer_connection_option(key))
                 job_config.erase(key);
-        // Center / place objects if needed — use model as loaded
-        auto status = print.apply(s->model, job_config);
+        // Pattern moves are generated from the current handle positions, but
+        // belong to this print only. Keep snapshots and the editable model clean.
+        std::optional<Model> pattern;
+        const auto mode = s->calib_params.mode;
+        if (mode == CalibMode::Calib_PA_Line || mode == CalibMode::Calib_PA_Tower || mode == CalibMode::Calib_PA_Pattern)
+            validate_pressure_advance_printer(job_config, mode);
+        if (mode == CalibMode::Calib_PA_Pattern) {
+            pattern.emplace(s->model);
+            prepare_pa_pattern_layer_gcode(*pattern, job_config, s->calib_params,
+                                           s->preset_bundle && s->preset_bundle->is_bbl_vendor());
+        }
+        auto status = print.apply(pattern ? *pattern : s->model, job_config);
         (void) status;
         if (print.empty()) {
             s->set_error("Print empty after apply — objects outside bed or invalid");
@@ -7082,6 +7097,359 @@ int orca_session_prepare_motion_calibration(orca_session_t *s, const orca_motion
         return -2;
     } catch (...) {
         s->set_error(_u8L("Could not prepare the motion calibration tower."));
+        return -2;
+    }
+}
+
+static void validate_pressure_advance_printer(const DynamicPrintConfig &config, CalibMode mode)
+{
+    const auto flavor = motion_firmware(config);
+    if (flavor != gcfKlipper && flavor != gcfMarlinFirmware && flavor != gcfMarlinLegacy &&
+        flavor != gcfRepRapFirmware && flavor != gcfRepetier)
+        throw std::invalid_argument(_u8L("The selected G-code flavor does not support this pressure advance test."));
+    if (mode != CalibMode::Calib_PA_Tower && config.opt_bool("belt_printer"))
+        throw std::invalid_argument(_u8L("Use the pressure advance tower on belt printers."));
+    if (mode == CalibMode::Calib_PA_Pattern && config.opt_bool("is_imex"))
+        throw std::invalid_argument(_u8L("The pressure advance pattern requires a single active nozzle."));
+}
+
+static Calib_Params pressure_advance_params(const DynamicPrintConfig &config, const orca_pa_calibration_t &request,
+                                            double &resolved_end)
+{
+    static_assert(int(ORCA_PA_LINE) == int(CalibMode::Calib_PA_Line));
+    static_assert(int(ORCA_PA_PATTERN) == int(CalibMode::Calib_PA_Pattern));
+    static_assert(int(ORCA_PA_TOWER) == int(CalibMode::Calib_PA_Tower));
+    if (request.kind != ORCA_PA_LINE && request.kind != ORCA_PA_PATTERN && request.kind != ORCA_PA_TOWER)
+        throw std::invalid_argument(_u8L("Choose a pressure advance test method."));
+
+    validate_pressure_advance_printer(config, static_cast<CalibMode>(request.kind));
+
+    const double steps = (request.end - request.start) / request.step;
+    if (!std::isfinite(request.start) || request.start < 0.0 || !std::isfinite(float(request.end)) ||
+        !std::isfinite(request.step) || request.step < 10 * EPSILON || !std::isfinite(steps) || steps < 1.0 - 1e-8 ||
+        steps > 255.0 + 1e-8 || float(request.start + request.step) <= float(request.start))
+        throw std::invalid_argument(_u8L("Enter a nonnegative pressure advance range with at least one step and at most 256 samples."));
+
+    const auto read_values = [](const double *values, size_t count, double max) {
+        if (count > 12 || (count > 0 && values == nullptr))
+            throw std::invalid_argument(_u8L("A pressure advance pattern batch can contain up to 12 tests."));
+        std::vector<double> result;
+        for (size_t i = 0; i < count; ++i) {
+            const double value = values[i];
+            if (!std::isfinite(value) || value < 1.0 || value > max)
+                throw std::invalid_argument(_u8L("Enter valid positive pattern speeds and accelerations."));
+            result.push_back(value);
+        }
+        return result;
+    };
+    Calib_Params params;
+    params.mode = static_cast<CalibMode>(request.kind);
+    params.start = request.start;
+    params.step = request.step;
+    resolved_end = request.start + std::floor(steps + 1e-8) * request.step;
+    // The pattern generator uses ceil when counting its rows. Keep it within
+    // the selected range at an exact step boundary despite floating rounding.
+    params.end = request.kind == ORCA_PA_PATTERN ? resolved_end - request.step * 1e-7 : resolved_end;
+    params.print_numbers = request.kind == ORCA_PA_PATTERN || (request.kind == ORCA_PA_LINE && request.print_numbers != 0);
+    if (request.kind == ORCA_PA_PATTERN) {
+        params.speeds = read_values(request.speeds, request.speed_count, 1000.0);
+        params.accelerations = read_values(request.accelerations, request.acceleration_count, 100000.0);
+        if (std::max(size_t(1), params.speeds.size()) * std::max(size_t(1), params.accelerations.size()) > 12)
+            throw std::invalid_argument(_u8L("A pressure advance pattern batch can contain up to 12 tests."));
+        if (!params.speeds.empty() && !params.accelerations.empty() &&
+            *std::min_element(params.accelerations.begin(), params.accelerations.end()) <=
+            *std::max_element(params.speeds.begin(), params.speeds.end()))
+            throw std::invalid_argument(_u8L("Acceleration values must be greater than speed values."));
+    }
+    return params;
+}
+
+static void pressure_advance_defaults(DynamicPrintConfig &config)
+{
+    config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+    config.set_key_value("precise_z_height", new ConfigOptionBool(false));
+    config.set_key_value("wipe_inward", new ConfigOptionBool(false));
+    config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+    config.set_key_value("enable_support", new ConfigOptionBool(false));
+    config.set_key_value("enforce_support_layers", new ConfigOptionInt(0));
+    config.set_key_value("raft_layers", new ConfigOptionInt(0));
+    config.set_key_value("spiral_mode", new ConfigOptionBool(false));
+    config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    config.set_key_value("enable_pressure_advance", new ConfigOptionBools{false});
+    config.set_key_value("adaptive_pressure_advance", new ConfigOptionBools{false});
+}
+
+static Polygon pa_pattern_rectangle(double left, double front, double right, double back)
+{
+    return Polygon{Point::new_scale(left, front), Point::new_scale(right, front),
+                   Point::new_scale(right, back), Point::new_scale(left, back)};
+}
+
+static void configure_pa_pattern(DynamicPrintConfig &config, Model &model, Calib_Params &params, bool is_bambu)
+{
+    const double nozzle = motion_limit(config, "nozzle_diameter");
+    const auto set = [&config](const char *key, double value) {
+        config.set_key_value(key, new ConfigOptionFloatsNullable(1, value));
+    };
+    config.set_key_value("filament_retract_when_changing_layer", new ConfigOptionBoolsNullable(1, false));
+    config.set_key_value("filament_wipe", new ConfigOptionBoolsNullable(1, false));
+    config.set_key_value("wipe", new ConfigOptionBools{false});
+    config.set_key_value("retract_when_changing_layer", new ConfigOptionBools{false});
+    config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+    config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    config.set_key_value("draft_shield", new ConfigOptionEnum<DraftShield>(dsDisabled));
+    config.set_key_value("gcode_label_objects", new ConfigOptionBool(false));
+    config.set_key_value("exclude_object", new ConfigOptionBool(false));
+    for (const auto &[key, values] : SuggestedConfigCalibPAPattern().floats_pairs)
+        set(key.c_str(), values.front());
+    for (const auto &[key, ratio] : SuggestedConfigCalibPAPattern().nozzle_ratio_pairs)
+        config.set_key_value(key, new ConfigOptionFloatOrPercent(nozzle * ratio / 100, false));
+    for (const auto &[key, value] : SuggestedConfigCalibPAPattern().int_pairs)
+        config.set_key_value(key, new ConfigOptionInt(value));
+    const auto &brim = SuggestedConfigCalibPAPattern().brim_pair;
+    config.set_key_value(brim.first, new ConfigOptionEnum<BrimType>(brim.second));
+
+    const auto first_positive = [&config](std::initializer_list<const char *> keys) {
+        for (const char *key : keys) {
+            const double value = config.get_abs_value_at(key, 0);
+            if (std::isfinite(value) && value > 0.0) return value;
+        }
+        return 0.0;
+    };
+    if (params.accelerations.empty()) {
+        double accel = first_positive({"outer_wall_acceleration", "inner_wall_acceleration", "default_acceleration"});
+        if (accel <= 0.0) accel = motion_limit(config, "machine_max_acceleration_extruding");
+        if (!std::isfinite(accel) || accel < 1.0)
+            throw std::invalid_argument(_u8L("Set a positive acceleration in the process profile."));
+        params.accelerations.push_back(accel);
+    }
+    if (cornering_kind(config) == ORCA_CORNERING_JUNCTION_DEVIATION) {
+        set("default_junction_deviation", 0.0);
+    } else if (config.get_abs_value_at("default_jerk", 0) > 0.0) {
+        const double jerk = first_positive({"outer_wall_jerk", "inner_wall_jerk", "default_jerk"});
+        for (const char *key : {"default_jerk", "outer_wall_jerk", "inner_wall_jerk", "top_surface_jerk", "infill_jerk", "travel_jerk"})
+            set(key, jerk);
+    }
+    const double height = config.opt_float("layer_height");
+    const double first_height = config.opt_float("initial_layer_print_height");
+    if (!(nozzle > 0.0 && std::isfinite(nozzle) && height > 0.0 && height <= nozzle &&
+          first_height > 0.0 && first_height <= nozzle))
+        throw std::invalid_argument(_u8L("The nozzle and layer heights cannot produce a pressure advance pattern."));
+    if (params.speeds.empty()) {
+        double speed = CalibPressureAdvance::find_optimal_PA_speed(config, config.get_abs_value("line_width", nozzle), height, 0, 0);
+        if (speed <= 0.0 && motion_limit(config, "filament_max_volumetric_speed") <= 0.0)
+            speed = first_positive({"outer_wall_speed", "inner_wall_speed"});
+        if (!std::isfinite(speed) || speed < 1.0)
+            throw std::invalid_argument(_u8L("Set a positive outer wall speed and a usable filament flow limit."));
+        params.speeds.push_back(speed);
+    }
+    set("outer_wall_speed", params.speeds.front());
+    set("outer_wall_acceleration", *std::max_element(params.accelerations.begin(), params.accelerations.end()));
+
+    const auto make_handle = [&](double width, double height) {
+        auto *object = model.add_object("pa_pattern", "", TriangleMesh(its_make_cube(width, width, height)));
+        object->add_instance();
+        return object;
+    };
+    const double anchor_height = first_height + 3 * height;
+    auto *first = make_handle(5.0, anchor_height);
+    const auto &area = config.option<ConfigOptionPoints>("printable_area")->values;
+    if (area.size() < 3)
+        throw std::invalid_argument(_u8L("The printer profile has no usable build plate."));
+    arrangement::ArrangePolygons items;
+    arrangement::ArrangePolygons excluded;
+    for (const BedExcludeRegion &region : get_bed_excluded_regions(config)) {
+        if (region.polygon.size() < 3 || region.polygon.area() == 0 ||
+            (region.has_z_range && (region.z_min >= anchor_height || region.z_max <= 0)))
+            continue;
+        arrangement::ArrangePolygon obstacle;
+        obstacle.poly.contour = bed_exclusion_arrange_polygon(region.polygon);
+        obstacle.bed_idx = 0;
+        obstacle.is_virt_object = true;
+        excluded.push_back(std::move(obstacle));
+    }
+
+    for (double accel : params.accelerations) {
+        for (double speed : params.speeds) {
+            auto *object = items.empty() ? first : make_handle(5.0, anchor_height);
+            object->name = "pa_pattern_" + std::to_string(items.size() + 1);
+            object->config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable(1, speed));
+            object->config.set_key_value("outer_wall_acceleration", new ConfigOptionFloatsNullable(1, accel));
+            CalibPressureAdvancePattern pattern(params, config, is_bambu, *object, Vec3d::Zero());
+            const double x = pattern.print_size_x() / 2 + 2.0;
+            const double y = pattern.print_size_y() / 2 + 2.0;
+            if (!std::isfinite(x) || !std::isfinite(y) || x <= 0 || y <= 0)
+                throw std::invalid_argument(_u8L("The pressure advance pattern dimensions are invalid."));
+            arrangement::ArrangePolygon item;
+            item.poly.contour = pa_pattern_rectangle(-x, -y, x, y);
+            item.itemid = int(items.size());
+            item.bed_idx = 0;
+            items.push_back(std::move(item));
+        }
+    }
+    arrangement::ArrangeParams arrange;
+    arrange.allow_rotations = false;
+    arrange.printable_height = config.opt_float("printable_height");
+    arrangement::arrange(items, excluded, arrangement::get_shrink_bedpts(&config, arrange), arrange);
+    for (const auto &item : items) {
+        if (item.bed_idx != 0)
+            throw std::invalid_argument(_u8L("The pressure advance patterns do not fit on one plate. Reduce the number of samples or tests."));
+        auto &object = *model.objects.at(size_t(item.itemid));
+        const CalibPressureAdvancePattern pattern(params, config, is_bambu, object, Vec3d::Zero());
+        auto position = pattern.handle_pos_offset();
+        const Vec3d center = object.instance_bounding_box(0).center();
+        position += Vec3d(unscale<double>(item.translation.x()) - center.x(),
+                          unscale<double>(item.translation.y()) - center.y(), -center.z());
+        object.instances.front()->set_offset(position);
+        object.invalidate_bounding_box();
+        object.ensure_on_bed();
+    }
+}
+
+static void prepare_pa_pattern_layer_gcode(Model &model, const DynamicPrintConfig &config,
+                                         const Calib_Params &params, bool is_bambu)
+{
+    const auto &area = config.option<ConfigOptionPoints>("printable_area")->values;
+    if (area.size() < 3 || model.objects.empty() || model.objects.size() > 12 ||
+        config.opt_bool("belt_printer") || config.opt_bool("is_imex"))
+        throw std::invalid_argument(_u8L("This plate cannot print a pressure advance pattern. Prepare the calibration again."));
+    const Polygon bed = Polygon::new_scale(area);
+    const auto excluded = get_bed_excluded_regions(config);
+    Polygons placed;
+    CustomGCode::Info custom;
+    for (const auto *object : model.objects) {
+        if (object->name.rfind("pa_pattern_", 0) != 0 || object->instances.size() != 1 || object->volumes.size() != 1 ||
+            !object->volumes.front()->is_model_part() || !object->instances.front()->printable)
+            throw std::invalid_argument(_u8L("The pressure advance test requires a single printable handle per pattern."));
+        CalibPressureAdvancePattern pattern(params, config, is_bambu, *object, Vec3d::Zero());
+        const auto bb = object->instance_bounding_box(0);
+        const double handle = pattern.handle_xy_size();
+        if (std::abs(bb.size().x() - handle) > 0.01 || std::abs(bb.size().y() - handle) > 0.01 ||
+            std::abs(bb.min.z()) > 0.001 || std::abs(bb.max.z() - pattern.max_layer_z()) > 0.001 ||
+            pattern.max_layer_z() > config.opt_float("printable_height"))
+            throw std::invalid_argument(_u8L("The pressure advance handle or layer height changed. Prepare the calibration again."));
+        const Vec3d start = pattern.get_start_offset();
+        const Polygon footprint = pa_pattern_rectangle(start.x() - 0.5, start.y() - 0.5,
+            start.x() + pattern.print_size_x() + 0.5, start.y() + pattern.print_size_y() + 0.5);
+        if (!diff(footprint, bed).empty() || !intersection(Polygons{footprint}, placed).empty())
+            throw std::invalid_argument(_u8L("The pressure advance patterns overlap or extend beyond the plate."));
+        for (const BedExcludeRegion &region : excluded) {
+            if (region.polygon.size() >= 3 && (!region.has_z_range ||
+                (region.z_min < pattern.max_layer_z() && region.z_max > 0)) &&
+                !intersection(Polygons{footprint}, Polygons{region.polygon}).empty())
+                throw std::invalid_argument(_u8L("A pressure advance pattern overlaps a printer exclusion zone."));
+        }
+        placed.push_back(footprint);
+        auto gcode = pattern.generate_custom_gcodes(config, is_bambu, *object, Vec3d::Zero());
+        if (custom.gcodes.empty())
+            custom = std::move(gcode);
+        else
+            for (size_t i = 0; i < custom.gcodes.size(); ++i)
+                custom.gcodes[i].extra += gcode.gcodes.at(i).extra;
+    }
+    model.plates_custom_gcodes[model.curr_plate_index] = std::move(custom);
+}
+
+int orca_session_prepare_pressure_advance(orca_session_t *s, const orca_pa_calibration_t *request, double *resolved_end)
+{
+    if (!s || !request || !resolved_end) return -1;
+    s->clear_error();
+    try {
+        DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
+        double end;
+        Calib_Params params = pressure_advance_params(config, *request, end);
+        pressure_advance_defaults(config);
+        Model model;
+        if (params.mode == CalibMode::Calib_PA_Pattern) {
+            const bool is_bambu = s->preset_bundle && s->preset_bundle->is_bbl_vendor();
+            configure_pa_pattern(config, model, params, is_bambu);
+            // Preflight the actual native paths before committing the replacement plate.
+            prepare_pa_pattern_layer_gcode(model, config, params, is_bambu);
+            model.plates_custom_gcodes.clear();
+        } else {
+            const bool tower = params.mode == CalibMode::Calib_PA_Tower;
+            const fs::path file = fs::path(s->resources_path) / "calib" / "pressure_advance" /
+                (tower ? "tower_with_seam.drc" : "pressure_advance_test.drc");
+            const std::string name = tower ? _u8L("Pressure advance tower") : _u8L("Pressure advance line");
+            if (s->resources_path.empty() || !load_drc(file.string().c_str(), &model, name.c_str()) || model.objects.size() != 1)
+                throw std::runtime_error(_u8L("Could not load the bundled pressure advance model."));
+
+            model.add_default_instances();
+            ModelObject *object = model.objects.front();
+            object->ensure_on_bed();
+            if (tower) {
+                const double height = std::round((end - params.start) / params.step) + 1;
+                if (height < object->bounding_box_exact().size().z()) {
+                    const Vec3d plane = Vec3d(0, 0, height) - object->instances.front()->get_offset();
+                    Cut cut(object, 0, Geometry::translation_transform(plane), ModelObjectCutAttribute::KeepLower);
+                    const ModelObjectPtrs &pieces = cut.perform_with_plane();
+                    if (pieces.size() != 1 || !pieces.front() || pieces.front()->facets_count() == 0)
+                        throw std::runtime_error(_u8L("Could not trim the pressure advance tower."));
+                    model.delete_object(size_t(0));
+                    object = model.add_object(*pieces.front());
+                }
+
+                const double nozzle = motion_limit(config, "nozzle_diameter");
+                const double layer = config.opt_float("layer_height");
+                if (!(nozzle > 0.0 && std::isfinite(nozzle) && layer > 0.0 && layer <= nozzle))
+                    throw std::invalid_argument(_u8L("The nozzle and layer height cannot produce a pressure advance tower."));
+                double width = config.get_abs_value("line_width", nozzle);
+                if (width <= 0.0) width = Flow::auto_extrusion_width(frPerimeter, nozzle);
+                const double max_flow = motion_limit(config, "filament_max_volumetric_speed");
+                if (max_flow > 0.0) {
+                    const double speed = max_flow / Flow(width, layer, nozzle).mm3_per_mm();
+                    for (const char *key : {"outer_wall_speed", "inner_wall_speed"})
+                        config.set_key_value(key, new ConfigOptionFloatsNullable(1, speed));
+                }
+                config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{1.0});
+                config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0.0));
+                auto &opts = object->config;
+                opts.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+                opts.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+                opts.set_key_value("wall_loops", new ConfigOptionInt(2));
+                opts.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+                opts.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+                opts.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+                opts.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btEar));
+                opts.set_key_value("brim_width", new ConfigOptionFloat(6.0));
+                opts.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+                opts.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.0));
+                opts.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+                object->ensure_on_bed();
+                prepare_tower_belt_support(config, *object);
+            }
+            const auto &area = config.option<ConfigOptionPoints>("printable_area")->values;
+            if (!area.empty()) {
+                const Vec2d delta = BoundingBoxf(area).center() - object->bounding_box_exact().center().head<2>();
+                object->translate_instances(Vec3d(delta.x(), delta.y(), 0));
+            }
+        }
+        *resolved_end = end;
+        commit_calibration_tower(s, std::move(model), std::move(config), std::move(params));
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not prepare the pressure advance calibration."));
+        return -2;
+    }
+}
+
+int orca_session_restore_pressure_advance(orca_session_t *s, const orca_pa_calibration_t *request)
+{
+    if (!s || !request) return -1;
+    s->clear_error();
+    try {
+        double end;
+        s->calib_params = pressure_advance_params(s->config, *request, end);
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not restore the pressure advance calibration."));
         return -2;
     }
 }

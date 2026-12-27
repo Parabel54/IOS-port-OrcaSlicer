@@ -925,6 +925,30 @@ ORCA_API int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kin
                                        double start, double end, double step, int resize,
                                        int auto_adjust, int accept_adjustment, orca_tower_result_t *result);
 
+typedef enum orca_pa_calibration_kind {
+    ORCA_PA_LINE = 1,
+    ORCA_PA_PATTERN = 2,
+    ORCA_PA_TOWER = 3
+} orca_pa_calibration_kind_t;
+
+typedef struct orca_pa_calibration {
+    orca_pa_calibration_kind_t kind;
+    double start, end, step;
+    int print_numbers;
+    const double *speeds;
+    size_t speed_count;
+    const double *accelerations;
+    size_t acceleration_count;
+} orca_pa_calibration_t;
+
+/** Load the native pressure advance calibration on the active plate. Empty
+ * pattern speed or acceleration lists use the profile defaults. A batch must
+ * fit on one plate. Only success changes the model or configuration. */
+ORCA_API int orca_session_prepare_pressure_advance(orca_session_t *s, const orca_pa_calibration_t *request,
+                                                  double *resolved_end);
+/** Restore sweep metadata alongside an already restored model/config snapshot. */
+ORCA_API int orca_session_restore_pressure_advance(orca_session_t *s, const orca_pa_calibration_t *request);
+
 typedef enum orca_motion_calibration_kind {
     ORCA_MOTION_FREQUENCY = 10,
     ORCA_MOTION_DAMPING = 11,

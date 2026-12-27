@@ -184,6 +184,96 @@ static bool test_calibration_towers(const std::string &directory, const char *re
     return true;
 }
 
+static bool test_pressure_advance_calibration(const std::string &directory, const char *resources)
+{
+    using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
+    Session session(orca_session_create(resources), orca_session_destroy);
+    if (!session) return false;
+    auto *s = session.get();
+    const auto require = [s](bool success, const char *message) {
+        if (!success)
+            std::fprintf(stderr, "Pressure advance %s: %s\n", message, orca_session_last_error(s));
+        return success;
+    };
+    const char *options[][2] = {
+        {"gcode_flavor", "klipper"}, {"use_relative_e_distances", "1"}, {"layer_change_gcode", "G92 E0"},
+        {"nozzle_diameter", "0.4"}, {"layer_height", "0.2"}, {"initial_layer_print_height", "0.2"},
+        {"filament_max_volumetric_speed", "20"},
+        {"printable_area", "0x0,220x0,220x220,0x220"}, {"printable_height", "250"}
+    };
+    for (const auto &option : options)
+        if (!require(orca_session_set_option(s, option[0], option[1]) == 0, option[0]))
+            return false;
+    if (!require(orca_session_add_primitive(s, 0, 5, 5, 9) == 0, "create original plate fixture"))
+        return false;
+
+    double resolved = 0;
+    const orca_pa_calibration_t invalid{ORCA_PA_TOWER, 0, 10, 0.0001, 0, nullptr, 0, nullptr, 0};
+    if (!require(orca_session_prepare_pressure_advance(s, &invalid, &resolved) < 0 &&
+                 orca_session_object_count(s) == 1 && orca_session_get_calib_mode(s) == 0,
+                 "rejects oversized sweeps without replacing the plate"))
+        return false;
+
+    const auto slice = [&](const char *filename) {
+        const std::string path = directory + "/" + filename;
+        if (!require(orca_session_slice_to_gcode(s, path.c_str()) == 0, filename))
+            return std::string{};
+        std::ifstream file(path);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto pressure_ramp = [](const std::string &gcode, const char *first, const char *last) {
+        const auto start = gcode.find(first);
+        return start != std::string::npos && gcode.find(last, start) != std::string::npos;
+    };
+    const orca_pa_calibration_t tower{ORCA_PA_TOWER, 0.02, 0.061, 0.01, 0, nullptr, 0, nullptr, 0};
+    float box[6]{};
+    if (!require(orca_session_prepare_pressure_advance(s, &tower, &resolved) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_PA_TOWER && std::abs(resolved - 0.06) < 1e-8 &&
+                 orca_session_model_bounds(s, box, box + 1, box + 2, box + 3, box + 4, box + 5) == 0 &&
+                 std::abs(box[5] - box[2] - 5) < 0.1f, "bundled tower is cropped to the selected increments"))
+        return false;
+    if (!require(pressure_ramp(slice("pa-tower.gcode"), "SET_PRESSURE_ADVANCE ADVANCE=0.02", "SET_PRESSURE_ADVANCE ADVANCE=0.06"),
+                 "tower emits the native pressure advance ramp across layers"))
+        return false;
+
+    const double speeds[] = {95.0, 110.0};
+    const double acceleration = 2700;
+    const orca_pa_calibration_t pattern{ORCA_PA_PATTERN, 0.01, 0.03, 0.01, 1, speeds, 2, &acceleration, 1};
+    if (!require(orca_session_set_option(s, "belt_printer", "1") == 0 &&
+                 orca_session_prepare_pressure_advance(s, &pattern, &resolved) < 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_PA_TOWER &&
+                 orca_session_set_option(s, "belt_printer", "0") == 0,
+                 "preserves the existing tower when a belt profile rejects Pattern"))
+        return false;
+    const std::string snapshot = directory + "/pa-pattern.3mf";
+    if (!require(orca_session_prepare_pressure_advance(s, &pattern, &resolved) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_PA_PATTERN && orca_session_object_count(s) == 2 &&
+                 orca_session_snapshot(s, snapshot.c_str()) == 0 && orca_session_clear_calib(s) == 0 &&
+                 orca_session_restore_snapshot(s, snapshot.c_str()) == 0 &&
+                 orca_session_restore_pressure_advance(s, &pattern) == 0,
+                 "prepares a two-speed pattern and restores its settings from a plate snapshot"))
+        return false;
+    const std::string pattern_gcode = slice("pa-pattern.gcode");
+    const auto pattern_start = pattern_gcode.find("; start pressure advance pattern for layer");
+    if (!require(pattern_start != std::string::npos &&
+                 pattern_gcode.find("; start pressure advance pattern for layer", pattern_start + 1) != std::string::npos &&
+                 pressure_ramp(pattern_gcode, "SET_PRESSURE_ADVANCE ADVANCE=0.01", "SET_PRESSURE_ADVANCE ADVANCE=0.03"),
+                 "pattern custom layers contain real calibrated geometry moves"))
+        return false;
+
+    if (!require(orca_session_translate_object(s, 0, 1000, 0, 0) == 0 &&
+                 orca_session_slice_to_gcode(s, (directory + "/pa-outside.gcode").c_str()) < 0,
+                 "moving a pattern handle outside the plate blocks export"))
+        return false;
+    const orca_pa_calibration_t line{ORCA_PA_LINE, 0.0, 0.02, 0.01, 0, nullptr, 0, nullptr, 0};
+    if (!require(orca_session_prepare_pressure_advance(s, &line, &resolved) == 0 &&
+                 orca_session_get_calib_mode(s) == ORCA_PA_LINE,
+                 "existing line method remains selectable with optional numbering"))
+        return false;
+    std::printf("PASS: pressure advance tower, pattern batch, range validation and snapshot restoration\n");
+    return true;
+}
+
 static bool test_motion_calibration(const std::string &directory, const char *resources)
 {
     using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
@@ -981,7 +1071,8 @@ int main(int argc, char **argv)
         return 2;
     const std::string directory = argv[1];
     if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) ||
-        !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]))
+        !test_calibration_towers(directory, argv[2]) || !test_motion_calibration(directory, argv[2]) ||
+        !test_pressure_advance_calibration(directory, argv[2]))
         return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";

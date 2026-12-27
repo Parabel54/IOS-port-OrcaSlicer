@@ -308,10 +308,12 @@ final class OrcaEngine: ObservableObject {
         let step: Double
         var title: String? = nil
         var motion: MotionCalibrationRequest? = nil
+        var pressureAdvance: PressureAdvanceRequest? = nil
 
         #if ORCA_LINKED
         func apply(to worker: OpaquePointer) -> Bool {
             if let motion { return motion.apply(to: worker, prepare: false) == 0 }
+            if let pressureAdvance { return pressureAdvance.apply(to: worker, prepare: false).code == 0 }
             return orca_session_set_calib(worker, Int32(mode), start, end, step) == 0
         }
         #endif
@@ -3260,14 +3262,82 @@ final class OrcaEngine: ObservableObject {
         return setCalib(mode: 5, start: 0, end: 0, step: 0)
     }
 
-    /// Pressure advance line test (Klipper/Marlin PA).
-    @discardableResult
-    func preparePressureAdvance(start: Double = 0, end: Double = 0.1, step: Double = 0.002) -> Bool {
-        guard loadBundledCalib(relativePath: "pressure_advance/pressure_advance_test.drc") else {
+    enum PressureAdvanceKind: Int, CaseIterable, Sendable {
+        case line = 1, pattern = 2, tower = 3
+
+        var title: String {
+            switch self {
+            case .line: String(localized: "Line")
+            case .pattern: String(localized: "Pattern")
+            case .tower: String(localized: "Tower")
+            }
+        }
+    }
+
+    struct PressureAdvanceRequest: Sendable {
+        let kind: PressureAdvanceKind
+        let start: Double
+        let end: Double
+        let step: Double
+        let printNumbers: Bool
+        let speeds: [Double]
+        let accelerations: [Double]
+
+        #if ORCA_LINKED
+        func apply(to worker: OpaquePointer, prepare: Bool) -> (code: Int32, end: Double) {
+            speeds.withUnsafeBufferPointer { speeds in
+                accelerations.withUnsafeBufferPointer { accelerations in
+                    var request = orca_pa_calibration_t(kind: orca_pa_calibration_kind_t(rawValue: UInt32(kind.rawValue)),
+                        start: start, end: end, step: step, print_numbers: printNumbers ? 1 : 0,
+                        speeds: speeds.baseAddress, speed_count: speeds.count,
+                        accelerations: accelerations.baseAddress, acceleration_count: accelerations.count)
+                    var resolved = end
+                    let code = prepare ? orca_session_prepare_pressure_advance(worker, &request, &resolved)
+                        : orca_session_restore_pressure_advance(worker, &request)
+                    return (code, resolved)
+                }
+            }
+        }
+        #endif
+    }
+
+    @MainActor
+    func preparePressureAdvance(_ request: PressureAdvanceRequest) async -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        guard let session else { return false }
+        let snapshot = undoSnapshotURL(prefix: "calibration")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Preparing pressure advance test…")
+        defer { sessionBusy = false }
+
+        let result = await Task.detached(priority: .userInitiated) {
+            let worker = OpaquePointer(bitPattern: bits)!
+            guard Self.writeUndoSnapshot(session: worker, to: snapshot) else {
+                return (code: Int32(-1), end: request.end,
+                        error: String(localized: "Could not save an Undo step. Check available storage."))
+            }
+            let result = request.apply(to: worker, prepare: true)
+            if result.code != 0 { try? FileManager.default.removeItem(at: snapshot) }
+            let error = orca_session_last_error(worker).map { String(cString: $0) } ?? ""
+            return (code: result.code, end: result.end, error: error)
+        }.value
+        guard result.code == 0 else {
+            lastMessage = result.error.isEmpty ? String(localized: "Could not prepare the pressure advance test.") : result.error
             return false
         }
-        setOption("enable_support", value: "0")
-        return setCalib(mode: 1, start: start, end: end, step: max(0.0001, step))
+        let name = String(localized: "Pressure advance · \(request.kind.title)")
+        let title = String.localizedStringWithFormat(String(localized: "%@ %.3g–%.3g, step %.3g"),
+                                                     name, request.start, result.end, request.step)
+        let sweep = CalibrationSweep(mode: request.kind.rawValue, start: request.start, end: result.end,
+                                     step: request.step, title: title, pressureAdvance: request)
+        finishCalibrationTower(sweep, snapshot: snapshot, name: name)
+        return true
+        #else
+        lastMessage = "Engine not linked"
+        return false
+        #endif
     }
 
     /// Retraction tower (length increases with Z).

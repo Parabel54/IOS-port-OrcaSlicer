@@ -5810,6 +5810,11 @@ struct OrcaRootView: View {
     // Calibration sheet fields
     @State private var calibTempStart = "230"
     @State private var calibTempEnd = "190"
+    @State private var calibPAKind: OrcaEngine.PressureAdvanceKind = .line
+    @State private var calibPABowden = false
+    @State private var calibPANumbered = true
+    @State private var calibPASpeeds = ""
+    @State private var calibPAAccelerations = ""
     @State private var calibPAStart = "0"
     @State private var calibPAEnd = "0.1"
     @State private var calibPAStep = "0.002"
@@ -6047,6 +6052,88 @@ struct OrcaRootView: View {
         }
     }
 
+    private var pressureAdvanceSection: some View {
+        let belt = engine.getOption("belt_printer") == "1"
+        let kind = belt ? OrcaEngine.PressureAdvanceKind.tower : calibPAKind
+        return Section {
+            if belt {
+                Text("Tower is the available pressure advance test for belt printers.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Method", selection: $calibPAKind) {
+                    ForEach(OrcaEngine.PressureAdvanceKind.allCases, id: \.self) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .accessibilityIdentifier("calibration-pa-method")
+                .onChange(of: calibPAKind) { resetPressureAdvanceRange($0) }
+            }
+            Picker("Extruder", selection: $calibPABowden) {
+                Text("Direct drive").tag(false)
+                Text("Bowden").tag(true)
+            }
+            .onChange(of: calibPABowden) { _ in resetPressureAdvanceRange(kind) }
+            numericField(String(localized: "Start pressure advance"), text: $calibPAStart)
+            numericField(String(localized: "End pressure advance"), text: $calibPAEnd)
+            numericField(String(localized: "Step"), text: $calibPAStep)
+            if kind == .line {
+                Toggle("Print value labels", isOn: $calibPANumbered)
+            }
+            if kind == .pattern {
+                TextField("Speeds in mm/s, comma-separated", text: $calibPASpeeds).keyboardType(.numbersAndPunctuation)
+                TextField("Accelerations in mm/s², comma-separated", text: $calibPAAccelerations).keyboardType(.numbersAndPunctuation)
+            }
+            Button("Load pressure advance test") { loadPressureAdvance(kind) }
+                .accessibilityIdentifier("calibration-pa-load")
+            Link("Pressure advance guide", destination: URL(string: "https://www.orcaslicer.com/wiki/pressure_advance_calib")!)
+        } header: {
+            Text("Pressure advance")
+        } footer: {
+            if kind == .pattern {
+                Text("Leave speeds and accelerations blank to use the profile defaults. Each combination needs space on the current plate.")
+            }
+        }
+    }
+
+    private func resetPressureAdvanceRange(_ kind: OrcaEngine.PressureAdvanceKind) {
+        calibPAStart = "0"
+        calibPAEnd = calibPABowden ? "1" : (kind == .pattern ? "0.08" : "0.1")
+        calibPAStep = calibPABowden ? (kind == .pattern ? "0.05" : "0.02") : (kind == .pattern ? "0.005" : "0.002")
+    }
+
+    private func loadPressureAdvance(_ kind: OrcaEngine.PressureAdvanceKind) {
+        let number = { (text: String) in
+            Double(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."))
+        }
+        let list = { (text: String) -> [Double]? in
+            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty { return [] }
+            let items = cleaned.split(separator: ",", omittingEmptySubsequences: false)
+            let parsed = items.compactMap { number(String($0)) }
+            return parsed.count == items.count ? parsed : nil
+        }
+        guard let start = number(calibPAStart), let end = number(calibPAEnd), let step = number(calibPAStep),
+              let speeds = list(kind == .pattern ? calibPASpeeds : ""),
+              let accelerations = list(kind == .pattern ? calibPAAccelerations : "") else {
+            calibrationTowerError = String(localized: "Enter a pressure advance range and valid optional speed and acceleration lists.")
+            return
+        }
+        calibrationTowerError = nil
+        let request = OrcaEngine.PressureAdvanceRequest(kind: kind, start: start, end: end, step: step,
+            printNumbers: calibPANumbered, speeds: speeds, accelerations: accelerations)
+        Task { @MainActor in
+            if await engine.preparePressureAdvance(request) {
+                status = engine.lastMessage
+                showCalibration = false
+                showProcess = false
+                mainTab = .prepare
+                fitCameraRequest = .init()
+            } else {
+                calibrationTowerError = engine.lastMessage
+            }
+        }
+    }
+
     private var calibrationSheet: AnyView {
         AnyView(NavigationStack {
             List {
@@ -6137,54 +6224,7 @@ struct OrcaRootView: View {
                         .font(.system(size: 11))
                 }
 
-                Section {
-                    HStack {
-                        Text("PA start").foregroundStyle(OrcaTheme.muted)
-                        TextField("0", text: $calibPAStart)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(OrcaTheme.text)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                    HStack {
-                        Text("PA end").foregroundStyle(OrcaTheme.muted)
-                        TextField("0.1", text: $calibPAEnd)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(OrcaTheme.text)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                    HStack {
-                        Text("Step").foregroundStyle(OrcaTheme.muted)
-                        TextField("0.002", text: $calibPAStep)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(OrcaTheme.text)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                    Button {
-                        let s = Double(calibPAStart) ?? 0
-                        let e = Double(calibPAEnd) ?? 0.1
-                        let st = Double(calibPAStep) ?? 0.002
-                        if engine.preparePressureAdvance(start: s, end: e, step: st) {
-                            status = engine.lastMessage
-                            showCalibration = false
-                            showProcess = false
-                            mainTab = .prepare
-                        } else {
-                            status = engine.lastMessage
-                        }
-                    } label: {
-                        Text("Load PA line test")
-                            .foregroundStyle(OrcaTheme.accent)
-                    }
-                    .listRowBackground(OrcaTheme.panel)
-                } header: {
-                    Text("Pressure advance")
-                } footer: {
-                    Text("Official pressure_advance_test.drc · Calib_PA_Line emits K-factor lines in G-code.")
-                        .font(.system(size: 11))
-                }
+                pressureAdvanceSection
 
                 Section {
                     HStack {
