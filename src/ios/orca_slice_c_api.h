@@ -42,6 +42,8 @@ ORCA_API int orca_session_open_project(orca_session_t *s, const char *path, cons
 /** JSON with zero-based active index and ordered {name, occupied} plate records,
  * or NULL after an ordinary import. Session-owned until the next successful load. */
 ORCA_API const char *orca_session_opened_plates_json(orca_session_t *s);
+// Borrowed optional message about the last successful project import.
+ORCA_API const char *orca_session_import_notice(orca_session_t *s);
 
 /** Same as load_model with append=1 (keep existing objects). */
 ORCA_API int orca_session_add_model(orca_session_t *s, const char *path);

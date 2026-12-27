@@ -75,6 +75,7 @@
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Format/Published3MF.hpp"
 #include "libslic3r/miniz_extension.hpp"
 // Generated into build dir as libslic3r_version.h (include path via libslic3r target)
 #include "libslic3r_version.h"
@@ -181,6 +182,7 @@ struct orca_session {
     std::string selected_process_cache;
     std::string publication_json;
     std::string opened_plates_json;
+    std::string import_notice;
     std::string selected_filament_cache;
 
     // Settings browser caches (keys / enum lists valid until next refresh)
@@ -1056,6 +1058,88 @@ static int open_multiple_project_plates(orca_session_t *s, Model &incoming, cons
     return 0;
 }
 
+// A published 3MF carries only an overlay. The author must never replace the
+// receiver's local/cloud presets or install a post-processor via this path.
+static bool allow_published_value(const std::string &key)
+{
+    return !is_printer_connection_option(key) && key != "post_process" &&
+           key.find("gcode") == std::string::npos && key != "printable_area" &&
+           key != "printer_technology" && key != "enable_filament_dynamic_map";
+}
+
+static std::string apply_published_project(orca_session_t &session, Model &model,
+                                           DynamicPrintConfig &current, Semver version)
+{
+    PublishedConfig selection;
+    DynamicPrintConfig payload;
+    ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    read_published_3mf_metadata(model, selection, payload, substitutions);
+    for (const char *key : {ORCA_PUBLISHED_TAG, ORCA_PUBLISHED_KEYS_TAG, ORCA_PUBLISHED_MATERIAL_TAG,
+                            ORCA_PUBLISHED_CONFIG_TAG, ORCA_PUBLISHED_LAYOUT_TAG})
+        model.model_info->metadata_items.erase(key);
+    if (payload.empty())
+        return "Published model opened without settings. The settings payload is missing or unreadable.";
+
+    // Honor scalar process overrides even during recovery with no vendor
+    // bundle. Ignore geometry/identity fields present only for validation.
+    const auto &process = Preset::print_options();
+    DynamicPrintConfig overlay;
+    for (const auto &key : selection.published_keys) {
+        const auto *value = payload.option(key);
+        if (value && !value->is_vector() && !publish_structural_keys().count(key) &&
+            allow_published_value(key) && std::find(process.begin(), process.end(), key) != process.end())
+            overlay.set_key_value(key, value->clone());
+    }
+    if (!session.preset_bundle || !session.presets_loaded) {
+        current.apply(overlay);
+        return "Published model opened with compatible process values only. Printer presets are unavailable.";
+    }
+
+    // Use the desktop matching, variant collapse and virtual filament
+    // relocation rules in an isolated bundle. Only copy the resulting changes
+    // onto this session, retaining any unrelated manual overrides.
+    const auto *colors = payload.option<ConfigOptionStrings>("filament_colour");
+    if (!colors || colors->values.empty() || colors->size() > 255 ||
+        std::any_of(selection.material_keys.begin(), selection.material_keys.end(),
+                    [colors](const PublishedMaterialEntry &e) { return e.slot < 0 || size_t(e.slot) >= colors->size(); })) {
+        current.apply(overlay);
+        return "Published process values opened. The filament layout is unavailable or invalid.";
+    }
+    DynamicPrintConfig config;
+    config.apply(static_cast<const ConfigBase &>(FullPrintConfig::defaults()));
+    config.apply(payload);
+    Preset::normalize(config);
+    PresetBundle receiver(*session.preset_bundle);
+    const DynamicPrintConfig before = receiver.full_config(true);
+    receiver.load_config_model("Published.3mf", std::move(config), version, &selection);
+    const DynamicPrintConfig after = receiver.full_config(true);
+    for (const auto &key : before.diff(after)) {
+        if (!allow_published_value(key))
+            continue;
+        const auto *value = after.option(key);
+        if (!value) continue;
+        const auto *next = dynamic_cast<const ConfigOptionVectorBase *>(value);
+        const auto *prior = dynamic_cast<const ConfigOptionVectorBase *>(before.option(key));
+        const auto *local = dynamic_cast<const ConfigOptionVectorBase *>(current.option(key));
+        if (next && prior && local && next->size() == prior->size() && next->size() == local->size()) {
+            auto previous = prior->vserialize();
+            auto incoming = next->vserialize();
+            if (previous.size() == next->size() && incoming.size() == next->size()) {
+                auto *merged = dynamic_cast<ConfigOptionVectorBase *>(local->clone());
+                overlay.set_key_value(key, merged);
+                for (size_t i = 0; i < next->size(); ++i)
+                    if (previous[i] != incoming[i]) merged->set_at(next, i, i);
+                continue;
+            }
+        }
+        overlay.set_key_value(key, value->clone());
+    }
+    if (!selection.mixed_slot_relocations.empty())
+        remap_model_filament_slots(model, selection.mixed_slot_relocations);
+    current.apply(overlay);
+    return "Published project opened with compatible settings. Review materials before slicing. Custom G-code and scripts were excluded.";
+}
+
 static int load_model_impl(orca_session_t *s, const char *path, bool append, bool include_settings = true,
                            bool restore_placement = false, bool open_project = false, const char *staging_dir = nullptr)
 {
@@ -1084,6 +1168,7 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
             [](unsigned char c) { return char(std::tolower(c)); });
         bool slic3r_archive = false;
         bool legacy_plate_origins = false;
+        Semver file_version;
         if (extension == ".3mf") {
             mz_zip_archive archive{};
             if (open_zip_reader(&archive, path)) {
@@ -1117,7 +1202,6 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
             // The Orca reader requires explicit geometry/config flags and valid
             // output storage. Its auxiliary outputs are owned by the caller.
             bool is_bambu = false;
-            Semver file_version;
             incoming = Model::read_from_file(std::string(path), &file_config,
                 &substitutions, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel | (include_settings ? LoadStrategy::LoadConfig : LoadStrategy::AddDefaultInstances),
                 &outputs.plates, &outputs.presets, &is_bambu, &file_version);
@@ -1131,7 +1215,14 @@ static int load_model_impl(orca_session_t *s, const char *path, bool append, boo
             return -2;
         }
         DynamicPrintConfig next_config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
-        if (include_settings) next_config.apply(file_config);
+        s->import_notice.clear();
+        if (include_settings && extension == ".3mf" && !slic3r_archive && incoming.model_info &&
+            incoming.model_info->metadata_items.count(ORCA_PUBLISHED_TAG) &&
+            is_published_3mf_flag(incoming.model_info->metadata_items.at(ORCA_PUBLISHED_TAG))) {
+            s->import_notice = apply_published_project(*s, incoming, next_config, file_version);
+        } else if (include_settings) {
+            next_config.apply(file_config);
+        }
         if (open_project && outputs.plates.size() > 1)
             return open_multiple_project_plates(s, incoming, outputs.plates, next_config, file_config,
                                                 staging_dir, legacy_plate_origins);
@@ -1195,6 +1286,11 @@ int orca_session_load_model(orca_session_t *s, const char *path)
 int orca_session_open_project(orca_session_t *s, const char *path, const char *staging_dir)
 {
     return load_model_impl(s, path, false, true, false, true, staging_dir);
+}
+
+const char *orca_session_import_notice(orca_session_t *s)
+{
+    return s && !s->import_notice.empty() ? s->import_notice.c_str() : nullptr;
 }
 
 const char *orca_session_opened_plates_json(orca_session_t *s)

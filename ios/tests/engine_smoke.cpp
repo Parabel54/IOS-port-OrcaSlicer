@@ -572,6 +572,22 @@ static bool test_model_exports(const std::string &directory, const char *resourc
                  orca_session_object_volume_count(source.get(), 0) == 3,
                  "match desktop publish envelope, filter payload and keep live volumes"))
         return false;
+    char height[64]{}, walls[64]{};
+    if (!require(orca_session_set_option(reloaded.get(), "layer_height", "0.19") == 0 &&
+                 orca_session_set_option(reloaded.get(), "wall_loops", "7") == 0 &&
+                 orca_session_open_project(reloaded.get(), published.c_str(), nullptr) == 0 &&
+                 orca_session_import_notice(reloaded.get()) != nullptr &&
+                 orca_session_get_option(reloaded.get(), "layer_height", height, sizeof(height)) == 0 &&
+                 std::abs(std::atof(height) - 0.27) < 0.0001 &&
+                 orca_session_get_option(reloaded.get(), "wall_loops", walls, sizeof(walls)) == 0 &&
+                 std::atoi(walls) == 7, "apply published layer height without overwriting the receiving wall count"))
+        return false;
+    if (!require(orca_session_set_option(reloaded.get(), "layer_height", "0.19") == 0 &&
+                 orca_session_add_model_geometry(reloaded.get(), published.c_str()) == 0 &&
+                 orca_session_import_notice(reloaded.get()) == nullptr &&
+                 orca_session_get_option(reloaded.get(), "layer_height", height, sizeof(height)) == 0 &&
+                 std::abs(std::atof(height) - 0.19) < 0.0001, "geometry-only import must ignore published metadata"))
+        return false;
     std::printf("PASS: selective published 3MF, excluded settings and credentials, protected destination\n");
 
     const fs::path project = outputs / "editable.3mf";
