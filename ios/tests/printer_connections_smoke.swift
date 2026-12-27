@@ -538,11 +538,15 @@ struct PrinterConnectionsSmoke {
         }
         precondition(uploads.count == failures.count && starts.isEmpty)
         let remotePath = "selected folder/Server + #.gcode"
-        reply = (201, #"{"result":{"item":{"path":"selected folder/Server + #.gcode","root":"gcodes"}}}"#)
+        // Moonraker's native upload response is a top-level object.
+        reply = (201, #"{"item":{"path":"selected folder/Server + #.gcode","root":"gcodes"},"print_started":false,"print_queued":false}"#)
         let uploaded = try await moonraker.send(source: source, start: false)
         precondition(uploaded == remotePath && starts.isEmpty)
         let started = try await moonraker.send(source: source, start: true)
         precondition(started == remotePath && starts == [remotePath])
+        reply = (201, #"{"item":{"path":"selected folder/Server + #.gcode"},"print_queued":true}"#)
+        let alreadyQueued = try await moonraker.send(source: source, start: true)
+        precondition(alreadyQueued == remotePath && starts == [remotePath])
 
         reply = (403, "")
         do { _ = try await octoPrint.send(source: source, start: true); preconditionFailure("Failed OctoPrint transfer was accepted") }
@@ -599,7 +603,7 @@ struct PrinterConnectionsSmoke {
                 precondition(request.url?.host == "batch-fixture.test" && request.url?.path == path)
                 precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField: "X-Api-Key") == "batch-key")
                 requests += 1
-                if requests == 2 { return (503, "") }
+                if requests == 2 { return (409, "") }
                 let remote = "received_\(requests).gcode"
                 return api == .moonraker
                     ? (201, #"{"result":{"item":{"path":"\#(remote)","root":"gcodes"}}}"#)
@@ -610,7 +614,7 @@ struct PrinterConnectionsSmoke {
             var attempted: [Int] = []
             let upload: (Batch.Item, Batch.Validation) async throws -> Batch.Receipt = { item, validate in
                 attempted.append(item.id)
-                return .init(filename: try await client.send(source: item.source, start: false, beforeUpload: validate))
+                return try await client.uploadOnly(source: item.source, beforeUpload: validate)
             }
             func report(_ item: Batch.Item, _ outcome: Batch.Outcome) {
                 outcomes[item.id] = outcome
@@ -636,9 +640,48 @@ struct PrinterConnectionsSmoke {
             current = true
             let blocked = await Batch.run(first, isCurrent: { current }, upload: { item, validate in
                 current = false
-                return .init(filename: try await client.send(source: item.source, start: false, beforeUpload: validate))
+                return try await client.uploadOnly(source: item.source, beforeUpload: validate)
             }, report: { _, _ in preconditionFailure("A changed route must prevent the staged request") })
             precondition(!blocked && requests == 5)
+
+            outcomes = [:]
+            let submitted: [Int] = selection.sorted()
+            var remaining = submitted
+            PrinterFixtureProtocol.handler = { request in
+                precondition(request.url?.path == path)
+                let id = remaining.removeFirst()
+                switch id {
+                case 0: return (503, "Unavailable after upload")
+                case 4: throw URLError(.networkConnectionLost)
+                default:
+                    return api == .moonraker
+                        ? (201, #"{"item":{"path":"stored.gcode","root":"gcodes"}}"#)
+                        : (201, #"{"files":{"local":{"path":"stored.gcode"}}}"#)
+                }
+            }
+            let ended = await Batch.run(first, isCurrent: { true }, upload: upload, report: report)
+            precondition(ended && remaining.isEmpty)
+            guard case .unconfirmed? = outcomes[0], case .unconfirmed? = outcomes[4] else {
+                preconditionFailure("An ambiguous response was marked safe to retry")
+            }
+            precondition(outcomes[5] == .uploaded(.init(filename: "stored.gcode")))
+            precondition(Batch.pending(items, selected: selection, outcomes: outcomes).isEmpty)
+
+            if api == .moonraker {
+                outcomes = [:]
+                var remoteAttempts = 0
+                PrinterFixtureProtocol.handler = { request in
+                    precondition(request.url?.path == path)
+                    remoteAttempts += 1
+                    return (201, #"{"item":{"path":"started.gcode","root":"gcodes"},"print_started":true}"#)
+                }
+                let stopped = await Batch.run(first, isCurrent: { true }, upload: upload, report: report)
+                precondition(stopped && remoteAttempts == 1 && outcomes.count == 1)
+                guard case .uploaded(let receipt)? = outcomes[0] else { preconditionFailure("Missing remote warning") }
+                precondition(receipt.stopsBatch && receipt.warning != nil && receipt.filename == "started.gcode")
+                precondition(Batch.pending(items, selected: selection, outcomes: outcomes).isEmpty)
+            }
+
         }
 
         try Data("; File modified after review\nG90\n".utf8).write(to: items[0].source, options: .atomic)
@@ -646,7 +689,7 @@ struct PrinterConnectionsSmoke {
             preconditionFailure("The reviewed file was replaced")
         }, report: { _, _ in preconditionFailure("No request was sent") })
         precondition(!stale)
-        print("PASS: sliced-plate selection, upload-only multipart, ordered results, retry, route changes and replaced files")
+        print("PASS: upload-only multipart, selected plates, refused versus unconfirmed retries, and stopping on unexpected remote starts")
     }
 
     static func testPrusaLink(address: String, options: PrusaLinkConnectionOptions) async throws {

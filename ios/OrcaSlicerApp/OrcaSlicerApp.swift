@@ -2140,16 +2140,14 @@ struct OrcaRootView: View {
         switch route {
         case let .http(host, endpoint, key):
             let api: PrinterFileTransfer.API = host == .moonraker ? .moonraker : .octoPrint
-            let filename = try await PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: key)
-                .send(source: item.source, start: false, beforeUpload: validate)
-            receipt = .init(filename: filename)
+            receipt = try await PrinterFileTransfer(api: api, endpoint: endpoint, apiKey: key)
+                .uploadOnly(source: item.source, beforeUpload: validate)
         case let .flashforge(endpoint, serial, code, leveling, useStation, toolSlots):
             guard FlashforgeClient.profileMatches(printerModel: item.printerModel) else {
                 throw SlicedPlateUploadError.flashforgeProfile
             }
             let client = try FlashforgeClient(address: endpoint.absoluteString, serial: serial, code: code)
             let current = try await client.detail()
-            try validate()
             guard FlashforgeClient.profileMatches(printerModel: item.printerModel, modelID: current.modelID) else {
                 throw SlicedPlateUploadError.flashforgeProfile
             }
@@ -7422,7 +7420,7 @@ private struct SlicedPlateUploadSheet: View {
                         })) {
                             itemLabel(item)
                         }
-                        .disabled(sending != nil || outcomes[item.id]?.succeeded == true)
+                        .disabled(sending != nil || !(outcomes[item.id]?.permitsRetry ?? true))
                     }
                 } header: {
                     Text("Plates")
@@ -7441,8 +7439,11 @@ private struct SlicedPlateUploadSheet: View {
                     }
                     Text("\(selection.count) selected · \(uploaded) uploaded")
                         .font(.footnote.monospacedDigit())
-                    if outcomes.values.contains(where: { !$0.succeeded }) && sending == nil {
-                        Text("Check the printer’s files before retrying an upload that failed.")
+                    if outcomes.values.contains(where: { outcome in
+                        if case .unconfirmed = outcome { return true }
+                        return false
+                    }) && sending == nil {
+                        Text("Check the destination for files whose upload was unconfirmed before sending them again.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -7472,6 +7473,8 @@ private struct SlicedPlateUploadSheet: View {
                 }
             case .failed(let message):
                 Text("Upload failed. \(message)").foregroundStyle(.red)
+            case .unconfirmed(let message):
+                Text("Upload unconfirmed. \(message)").foregroundStyle(.orange)
             case nil:
                 Text(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
                     .foregroundStyle(.secondary)

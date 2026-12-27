@@ -1259,14 +1259,26 @@ enum SlicedPlateUploadBatch {
     struct Receipt: Equatable {
         let filename: String
         var warning: String? = nil
+        var stopsBatch = false
     }
 
     enum Outcome: Equatable {
         case uploaded(Receipt)
         case failed(String)
+        case unconfirmed(String)
 
         var succeeded: Bool {
             if case .uploaded = self { return true }
+            return false
+        }
+
+        var permitsRetry: Bool {
+            if case .failed = self { return true }
+            return false
+        }
+
+        var stopsBatch: Bool {
+            if case .uploaded(let receipt) = self { return receipt.stopsBatch }
             return false
         }
     }
@@ -1275,7 +1287,23 @@ enum SlicedPlateUploadBatch {
     private struct StaleReview: Error {}
 
     static func pending(_ items: [Item], selected: Set<Int>, outcomes: [Int: Outcome]) -> [Item] {
-        items.filter { selected.contains($0.id) && outcomes[$0.id]?.succeeded != true }
+        guard !outcomes.values.contains(where: \.stopsBatch) else { return [] }
+        return items.filter { selected.contains($0.id) && (outcomes[$0.id]?.permitsRetry ?? true) }
+    }
+
+    // A refusal can be retried. A transport failure, 5xx, timeout, or bad
+    // success response can arrive after the server has already stored a file.
+    private static func explicitlyRejected(_ error: Error) -> Bool {
+        switch error {
+        case PrinterFileTransferError.http(let status), PrusaConnectError.http(let status),
+             PrusaLinkError.http(let status), DuetError.http(let status), RepetierError.http(let status):
+            return [400, 401, 403, 404, 405, 409, 411, 413, 414, 415, 422].contains(status)
+        case PrusaConnectError.credentials, PrusaLinkError.credentials, RepetierError.apiKey,
+             ObicoError.token, AstroBoxError.apiKey:
+            return true
+        default:
+            return false
+        }
     }
 
     /// Returns false when the reviewed source or destination changed and a new review is required.
@@ -1285,20 +1313,27 @@ enum SlicedPlateUploadBatch {
                     report: (Item, Outcome) -> Void) async -> Bool {
         guard items.allSatisfy(\.isUnchanged) else { return false }
         for item in items {
-            let validate: Validation = {
+            var submitted = false
+            let beforeUpload: Validation = {
                 try Task.checkCancellation()
                 guard isCurrent(), item.isUnchanged else { throw StaleReview() }
+                submitted = true
             }
             do {
-                try validate()
-                let receipt = try await upload(item, validate)
+                try Task.checkCancellation()
+                guard isCurrent(), item.isUnchanged else { return false }
+                let receipt = try await upload(item, beforeUpload)
                 report(item, .uploaded(receipt))
+                if receipt.stopsBatch { return isCurrent() }
             } catch is StaleReview {
                 return false
             } catch {
-                guard isCurrent(), item.isUnchanged else { return false }
-                report(item, .failed(error.localizedDescription))
-                if Task.isCancelled { return false }
+                if submitted && !explicitlyRejected(error) {
+                    report(item, .unconfirmed(error.localizedDescription))
+                } else {
+                    report(item, .failed(error.localizedDescription))
+                }
+                if Task.isCancelled || !isCurrent() || !item.isUnchanged { return false }
             }
         }
         return isCurrent()
@@ -1396,7 +1431,34 @@ struct PrinterFileTransfer {
         return try PrinterHostHTTP.prepareUpload(source: source, fileField: "file", fields: fields)
     }
 
+    func uploadOnly(source: URL, beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws
+        -> SlicedPlateUploadBatch.Receipt {
+        let receipt = try await upload(source: source, start: false, beforeUpload: beforeUpload)
+        if receipt.remoteStarted {
+            return .init(filename: receipt.path ?? source.lastPathComponent,
+                warning: String(localized: "Moonraker reported that it started or queued this file. Remaining uploads were stopped."),
+                stopsBatch: true)
+        }
+        guard let path = receipt.path else { throw PrinterFileTransferError.invalidResponse }
+        return .init(filename: path)
+    }
+
     func send(source: URL, start: Bool, beforeUpload: SlicedPlateUploadBatch.Validation = {}) async throws -> String {
+        if !start { return try await uploadOnly(source: source, beforeUpload: beforeUpload).filename }
+        let receipt = try await upload(source: source, start: start, beforeUpload: beforeUpload)
+        if receipt.remoteStarted { return receipt.path ?? source.lastPathComponent }
+        guard let path = receipt.path else { throw PrinterFileTransferError.invalidResponse }
+        if api == .moonraker {
+            var startRequest = post("printer/print/start", timeout: 15)
+            startRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            startRequest.httpBody = try JSONEncoder().encode(["filename": path])
+            _ = try await PrinterHostHTTP.performTransfer(startRequest, session: session)
+        }
+        return path
+    }
+
+    private func upload(source: URL, start: Bool, beforeUpload: SlicedPlateUploadBatch.Validation) async throws
+        -> (path: String?, remoteStarted: Bool) {
         let upload = try prepareUpload(source: source, start: start)
         defer { try? FileManager.default.removeItem(at: upload.url) }
         let uploadPath = api == .moonraker ? "server/files/upload" : "api/files/local"
@@ -1407,25 +1469,24 @@ struct PrinterFileTransfer {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 
         if api == .octoPrint {
-            // OctoPrint and PrusaLink can start the exact file in the upload request.
-            // The global /api/job start endpoint may refer to someone else's selection.
+            // The global /api/job start endpoint may target someone else's selection.
             let files = json?["files"] as? [String: Any]
             let local = files?["local"] as? [String: Any]
-            return (local?["path"] as? String) ?? (local?["name"] as? String) ?? upload.filename
+            return ((local?["path"] as? String) ?? (local?["name"] as? String) ?? upload.filename, false)
         }
 
-        guard let result = json?["result"] as? [String: Any], let item = result["item"] as? [String: Any],
-              let path = item["path"] as? String, Self.validRemotePath(path),
+        // Moonraker's upload handler returns a bare object. Also accept the
+        // result envelope supplied by some gateways.
+        let envelope = json?["result"] as? [String: Any]
+        let remoteStarted = [json, envelope].contains { reply in
+            reply?["print_started"] as? Bool == true || reply?["print_queued"] as? Bool == true
+        }
+        let item = (json?["item"] as? [String: Any]) ?? (envelope?["item"] as? [String: Any])
+        guard let item, let path = item["path"] as? String, Self.validRemotePath(path),
               item["root"].map({ $0 as? String == "gcodes" }) ?? true else {
-            throw PrinterFileTransferError.invalidResponse
+            return (nil, remoteStarted)
         }
-        if start {
-            var startRequest = post("printer/print/start", timeout: 15)
-            startRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            startRequest.httpBody = try JSONEncoder().encode(["filename": path])
-            _ = try await PrinterHostHTTP.performTransfer(startRequest, session: session)
-        }
-        return path
+        return (path, remoteStarted)
     }
 
     private static func validRemotePath(_ path: String) -> Bool {
