@@ -6106,6 +6106,16 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
             const std::string id = record.at("id").get<std::string>();
             if (!content.is_object() || id.empty())
                 throw std::runtime_error("Invalid cloud preset");
+            // Older sync records can carry the owner in their content.
+            // Confirm explicit ownership before registering or writing the preset.
+            for (const auto *source : {&record, &content}) {
+                const auto owner = source->find("user_id");
+                if (owner == source->end() || owner->is_null())
+                    continue;
+                const auto value = owner->get<std::string>();
+                if (!value.empty() && value != "null" && value != user_id)
+                    throw std::runtime_error("Cloud preset belongs to another account");
+            }
             const std::string name = content.value("name", record.value("name", std::string()));
             const std::string type = content.value("type", std::string());
             PresetCollection *collection = nullptr;
@@ -6118,8 +6128,16 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
             if (!inherits.empty() && !collection->find_preset2(inherits, true))
                 return false;
             const Preset *existing = collection->find_preset(name, false, true);
-            const bool adopting = existing && record.value("adopt_local", false) &&
-                existing->is_user() && existing->user_id.empty();
+            const bool adopts_local = record.value("adopt_local", false);
+            const bool adopting = existing && adopts_local && existing->is_user() && existing->user_id.empty();
+            // A legacy mobile preset is selected ahead of the native catalog by
+            // name. Do not silently make an unrelated local file shadow a new
+            // cloud record or let it inherit that record's sync identity.
+            const bool shadows_legacy = !existing && !adopts_local &&
+                ((collection == &bundle.prints && fs::is_regular_file(s->user_process_dir() / (name + ".json"))) ||
+                 (collection == &bundle.filaments && fs::is_regular_file(s->user_filament_dir() / (name + ".json"))));
+            if (shadows_legacy)
+                throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
             if (existing && (!existing->is_user() || existing->name != name ||
                              (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
                 throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);

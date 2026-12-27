@@ -1148,6 +1148,7 @@ final class OrcaEngine: ObservableObject {
         do {
             let records = try profiles.map { profile -> [String: Any] in
                 var record = try profile.record()
+                if !profile.ownerID.isEmpty { record["user_id"] = profile.ownerID }
                 record["adopt_local"] = adoptedIDs.contains(profile.id)
                 return record
             }

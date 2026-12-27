@@ -211,6 +211,8 @@ def create_preset_fixtures(directory):
         recovery_record(13, process, 'iOS invalid-version process', version='not-a-version'),
         recovery_record(14, process, 'iOS recovered child process', inherits='iOS recovered base process',
                         print_settings_id='iOS recovered child process', layer_height='0.16'),
+        recovery_record(17, process, 'Existing Legacy Process', layer_height='0.32'),
+        recovery_record(16, process, 'iOS foreign owner process', user_id='other-owner'),
         recovery_record(15, process, 'iOS recovered base process', print_settings_id='iOS recovered base process'),
     ]
     (directory / 'cloud-presets-recovery.json').write_text(json.dumps(recovery))

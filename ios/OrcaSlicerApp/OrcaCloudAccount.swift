@@ -230,10 +230,10 @@ final class OrcaCloudAccount: ObservableObject {
         } catch {
             errors.append(String(localized: "Could not download linked printers. \(error.localizedDescription)"))
         }
-        guard generation == current, !Task.isCancelled else { return }
+        guard generation == current, !Task.isCancelled, let ownerID else { return }
         do {
             let downloaded = try await withCloudAccess(generation: current) { token in
-                try await api.profiles(accessToken: token)
+                try await api.profiles(accessToken: token, ownerID: ownerID)
             }
             guard generation == current, !Task.isCancelled else { return }
             installProfiles(downloaded, forcePresetImport: forcePresetImport)
@@ -307,15 +307,18 @@ final class OrcaCloudAccount: ObservableObject {
                 identities[nameKey] = id
                 UserDefaults.standard.set(identities, forKey: key)
                 let original = remote == nil ? nil : (profile.updatedTime > 0 ? profile.updatedTime : remote?.updatedTime)
-                do { _ = try await api.pushProfile(profile, id: id, originalTime: original, accessToken: session.access_token) }
-                catch OrcaCloudError.http(401) {
+                do {
+                    _ = try await api.pushProfile(profile, id: id, originalTime: original, accessToken: session.access_token,
+                                                  ownerID: session.user.id)
+                } catch OrcaCloudError.http(401) {
                     session = try await refreshSession(session, generation: current)
-                    _ = try await api.pushProfile(profile, id: id, originalTime: original, accessToken: session.access_token)
+                    _ = try await api.pushProfile(profile, id: id, originalTime: original, accessToken: session.access_token,
+                                                  ownerID: session.user.id)
                 }
                 uploaded += 1
             }
             guard generation == current else { return }
-            let downloadedProfiles = try await api.profiles(accessToken: session.access_token)
+            let downloadedProfiles = try await api.profiles(accessToken: session.access_token, ownerID: session.user.id)
             guard generation == current else { return }
             installProfiles(downloadedProfiles)
             message = String(localized: "Uploaded \(uploaded) local presets to Orca Cloud.")

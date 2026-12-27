@@ -3463,11 +3463,22 @@ int main(int argc, char **argv)
         !require(std::string(orca_session_selected_printer(session.get())) == "iOS cloud printer",
                  "reading wizard variants preserves the selected cloud printer"))
         return 16;
+    if (!require(orca_session_set_option(session.get(), "layer_height", "0.16") == 0 &&
+                 orca_session_save_user_process(session.get(), "Existing Legacy Process") == 0,
+                 "create a local process with a future cloud name collision")) return 16;
     const int recovered = orca_session_import_cloud_presets(session.get(),
         (directory + "/cloud-presets-recovery.json").c_str(), "fixture-owner");
     const std::string recovery_diagnostic = orca_session_last_error(session.get());
-    if (!require(recovered == 2 && recovery_diagnostic.find("Could not import 3 of the cloud presets.") != std::string::npos,
+    if (!require(recovered == 2 && recovery_diagnostic.find("Could not import 5 of the cloud presets.") != std::string::npos,
                  "only valid cloud presets are imported and partial failures are diagnosed") ||
+        !require(orca_session_preset_origin(session.get(), 0, "iOS foreign owner process") == 0 &&
+                 !std::filesystem::exists(data_dir + "/user/default/process/base/iOS foreign owner process.json") &&
+                 !std::filesystem::exists(data_dir + "/user/default/process/iOS foreign owner process.json"),
+                 "cloud owner mismatch cannot register a profile") ||
+        !require(orca_session_preset_origin(session.get(), 0, "Existing Legacy Process") == 1 &&
+                 !std::filesystem::exists(data_dir + "/user/default/process/base/Existing Legacy Process.json") &&
+                 !std::filesystem::exists(data_dir + "/user/default/process/Existing Legacy Process.json"),
+                 "a pull cannot give an unrelated legacy file a cloud identity") ||
         !require(orca_session_preset_origin(session.get(), 2, "iOS imported printer") == 1,
                  "the cloud conflict preserves the original local printer") ||
         !require(orca_session_preset_origin(session.get(), 0, "iOS recovered child process") == 2 &&
@@ -3553,11 +3564,15 @@ int main(int argc, char **argv)
         std::ofstream output(uploaded_printer);
         output << R"([{"id":"00000000-0000-4000-8000-000000000004","updated_time":43,"adopt_local":true,
                         "content":{"name":"Saved Mobile Printer","type":"printer","version":"2.5.1",
-                                   "printable_height":"217","printer_settings_id":"Saved Mobile Printer"}}])";
+                                   "printable_height":"217","printer_settings_id":"Saved Mobile Printer"}},
+                       {"id":"00000000-0000-4000-8000-000000000005","updated_time":43,"adopt_local":true,
+                        "content":{"name":"Existing Legacy Process","type":"print","version":"2.5.1",
+                                   "layer_height":"0.16","print_settings_id":"Existing Legacy Process"}}])";
     }
-    if (!require(orca_session_import_cloud_presets(session.get(), uploaded_printer.c_str(), "fixture-owner") == 1 &&
-                 orca_session_preset_origin(session.get(), 2, "Saved Mobile Printer") == 2,
-                 "confirmed upload adopts the selected local printer into the cloud catalog")) return 17;
+    if (!require(orca_session_import_cloud_presets(session.get(), uploaded_printer.c_str(), "fixture-owner") == 2 &&
+                 orca_session_preset_origin(session.get(), 2, "Saved Mobile Printer") == 2 &&
+                 orca_session_preset_origin(session.get(), 0, "Existing Legacy Process") == 2,
+                 "confirmed uploads adopt the native printer and legacy process into the cloud catalog")) return 17;
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
             variants(orca_session_create(argv[2]), orca_session_destroy);

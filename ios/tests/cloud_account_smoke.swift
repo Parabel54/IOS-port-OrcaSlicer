@@ -94,6 +94,17 @@ struct CloudAccountSmoke {
         precondition(split.printers.count == 1 && split.lastPrinterSync != nil)
         precondition(split.profiles.count == 3 && split.profileRevision == profileRevision)
         AccountFixtureProtocol.profileStatus = 200
+        let lastGoodPresetSync = split.lastPresetSync
+        AccountFixtureProtocol.profileResponse = Data(#"""
+        {"upserts":[
+            {"id":"00000000-0000-4000-8000-000000000025","user_id":"user-two",
+             "content":{"name":"Different account process","type":"print"}}
+        ]}
+        """#.utf8)
+        await split.sync()
+        precondition(split.profiles.count == 3 && split.profileRevision == profileRevision &&
+                     split.lastPresetSync == lastGoodPresetSync)
+        precondition(split.message.contains("Could not download presets"))
         AccountFixtureProtocol.profileResponse = initialProfiles
 
         stored = expiredToken

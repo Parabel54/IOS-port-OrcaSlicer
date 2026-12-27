@@ -83,7 +83,7 @@ struct CloudAPISmoke {
             precondition(request.url!.query == nil && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access")
             return (200, Data(#"{"upserts":[{"id":"00000000-0000-4000-8000-000000000011","name":"PLA","updated_time":42,"content":{"name":"PLA","type":"filament","version":"2.5.1","filament_settings_id":["PLA"],"printhost_apikey":"fixture-secret","print_host":"192.0.2.1"}}],"deletes":[],"next_cursor":42}"#.utf8))
         }
-        let profiles = try await api.profiles(accessToken: "fixture-access")
+        let profiles = try await api.profiles(accessToken: "fixture-access", ownerID: account.user.id)
         precondition(profiles.count == 1 && profiles[0].kind == "filament" && profiles[0].updatedTime == 42)
         CloudFixtureProtocol.handler = { request in
             precondition(request.url!.path == "/api/v1/sync/push" && request.httpMethod == "POST")
@@ -94,11 +94,43 @@ struct CloudAPISmoke {
             precondition((body["content"] as? [String: Any])?["filament_settings_id"] as? [String] == ["PLA"])
             return (200, Data(#"{"updated_time":43}"#.utf8))
         }
-        let acknowledged = try await api.pushProfile(profiles[0], id: profiles[0].id, originalTime: 42, accessToken: "fixture-access")
+        let acknowledged = try await api.pushProfile(profiles[0], id: profiles[0].id, originalTime: 42, accessToken: "fixture-access", ownerID: account.user.id)
         precondition(acknowledged == 43)
         CloudFixtureProtocol.handler = { _ in (409, Data()) }
-        do { _ = try await api.pushProfile(profiles[0], id: profiles[0].id, originalTime: 42, accessToken: "fixture-access"); preconditionFailure("Conflict ignored") }
+        do { _ = try await api.pushProfile(profiles[0], id: profiles[0].id, originalTime: 42, accessToken: "fixture-access", ownerID: account.user.id); preconditionFailure("Conflict ignored") }
         catch OrcaCloudError.http(409) {}
+        // Both ownership fields are used by existing records. A mixed or
+        // malformed snapshot must fail before any foreign profile is exposed.
+        let content: [String: Any] = ["name": "Owner-scoped profile", "type": "print"]
+        for (owner, legacyOwner): (Any?, Any?) in [
+            ("account-2", nil), (nil, "account-2"),
+            ("account-1", "account-2"), (false, nil)
+        ] {
+            var settings = content
+            settings["user_id"] = legacyOwner
+            var record: [String: Any] = ["id": "00000000-0000-4000-8000-000000000012", "content": settings]
+            record["user_id"] = owner
+            let payload = try JSONSerialization.data(withJSONObject: ["upserts": [record]])
+            CloudFixtureProtocol.handler = { _ in (200, payload) }
+            do {
+                _ = try await api.profiles(accessToken: account.access_token, ownerID: account.user.id)
+                preconditionFailure("A foreign or malformed owner was accepted")
+            } catch OrcaCloudError.invalidResponse {}
+        }
+        let ownContent = try JSONSerialization.data(withJSONObject: ["upserts": [
+            ["id": "00000000-0000-4000-8000-000000000013", "content": [
+                "name": "Authorized profile", "type": "filament", "user_id": "account-1"
+            ]]
+        ]])
+        CloudFixtureProtocol.handler = { _ in (200, ownContent) }
+        let owned = try await api.profiles(accessToken: account.access_token, ownerID: account.user.id)
+        precondition(owned.map(\.ownerID) == [account.user.id])
+        CloudFixtureProtocol.handler = { _ in preconditionFailure("Foreign upload reached the network") }
+        do {
+            _ = try await api.pushProfile(owned[0], id: owned[0].id, originalTime: nil,
+                                          accessToken: "different-account", ownerID: "account-2")
+            preconditionFailure("A foreign profile was allowed to upload")
+        } catch OrcaCloudError.invalidResponse {}
         print("PASS: full cloud preset snapshot, typed filament content, conflict-checked push and no force overwrite")
         CloudFixtureProtocol.handler = { request in
             let body = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: String]
