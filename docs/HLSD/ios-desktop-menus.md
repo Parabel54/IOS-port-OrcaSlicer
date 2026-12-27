@@ -1,0 +1,132 @@
+# Desktop application menus on iOS
+
+The baseline is OrcaSlicer desktop `v2.5.4` at `74449c731fb5ebcbb13dd950aa2016feef83a76c` and iOS at `de9576f3288eb99e1062c94ad4d6fc03648d0ae7`. **Available** means the corresponding operation is reachable in the iOS source. **Partial** identifies a reachable subset or a different document or selection scope. **Missing** means the desktop operation has no app action. These findings describe registered paths, including actions gated by selection, preview, platform or account state. They do not establish runtime or hardware acceptance. [Desktop MainFrame at v2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L2910) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+Run `python3 scripts/tests/test_ios_desktop_menus.py` to check the comparison against the working tree and the pinned revisions when available. Add `--inventory` to print the pinned desktop commands for each platform. The check ignores comments and inactive preprocessor branches, verifies the desktop menu attachment paths, and checks representative iOS entry points. [Inventory check](../../scripts/tests/test_ios_desktop_menus.py)
+
+## Menu placement
+
+macOS uses the native **OrcaSlicer**, **File**, **Edit**, **View**, **Calibration**, and **Help** menus. The app supplies About and Preferences to the system application menu. The standard Quit item uses `wxID_EXIT` and is handled there. On Windows and Linux, `BBLTopbar` opens **File** and **Calibration** as separate popups. Its unlabeled dropdown contains **Edit**, **View** and **Help** submenus and the five application actions listed below. Four of those actions move to **File** on macOS. Each platform registers 76 command paths, counting the dynamic Recent files entry once. [Desktop menu registration](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3596) · [Topbar popups](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/BBLTopbar.cpp#L648)
+
+iOS places the corresponding actions in **Files**, the header overflow, the plate selector, **Objects and tools**, and **Preview**. Desktop's illustrated 3D Models publish menu and standalone G-code Viewer menu are disabled in the source. The editor's **Export toolpaths as OBJ** remains active. On iOS, **Open model** also opens G-code in Preview. The canvas View controls, Slice and Print dropdowns, and gizmos are covered in the toolbar inventory. [Disabled Viewer menu](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3922) · [Toolbar inventory](ios-desktop-coverage.md)
+
+## File
+
+Desktop `init_menubar_as_editor` builds the Recent files, Import and Export submenus. Its Open Project and Save Project commands work with the whole editing project. The iOS document pipeline stages Files provider URLs and then opens or appends to the current native session. [Desktop File menu](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3030) · [iOS file staging](../../ios/OrcaSlicerApp/DocumentImport.swift) · [iOS native session and plate snapshots](../../ios/OrcaSlicerApp/OrcaEngine.swift)
+
+| Desktop command | Desktop builds | iOS action and gap |
+| --- | --- | --- |
+| `File → New Window` | macOS | Missing. No app command starts a second independent slicer workspace or exposes the single-instance preference. |
+| `File → New Project` | All | Missing. **Clear** is an undoable active-plate edit. There is no blank workspace command for the complete plate set with a save or discard prompt. |
+| `File → Open Project` | All | Partial. **Files → Open model** opens 3MF objects and settings in the active session. It does not rebuild desktop plate slots from the project or offer a save or discard prompt before replacement. |
+| `File → Recent files` | All | Missing. Imports update `recentModelPaths`. There is no app list for reopening them, thumbnail history or removal controls. |
+| `File → Save Project` | All | Partial. **Files → Save project** writes the active plate as one temporary 3MF. **Share project** hands that output to Files or another app. There is no persistent document target or save across all editable plate slots. |
+| `File → Save Project as` | All | Partial. **Share project** can save the exported active plate to a chosen Files location. The app does not adopt the chosen location or filename as a document identity. |
+| `File → Publish 3MF` | All | Missing. No chooser for publishing selected process and material settings, or writer for the desktop published-profile metadata. |
+| `File → Import → Import 3MF/STL/STEP/SVG/OBJ/AMF` | All | Partial. **Files → Add model** reads all six formats and arranges geometry on the active plate. The Files picker handles one document at a time. Imported 3MF project plate metadata does not create separate editable slots. |
+| `File → Import → Import ZIP Archive` | All | Missing. ZIP input takes the preset import route. There is no browser or extraction path for model entries in a general ZIP archive. |
+| `File → Import → Import Configs` | All | Partial. **Files → Import configuration**, **Import process preset** and **Import filament preset** handle a single JSON or preset archive at a time. Desktop lets the user choose multiple files and confirm conflicts across them. |
+| `File → Export → Export all objects as one STL` | All | Available. **Files → Export models** merges the transformed objects and copies across saved plates into one STL. The native mesh path applies the desktop Boolean fallback and surfaces its warning. |
+| `File → Export → Export all objects as STLs` | All | Available. **Files → Export models** provides one STL per object, including its copies, using the iOS share sheet for the group. |
+| `File → Export → Export all objects as one DRC` | All | Partial. **Files → Export models** writes one transformed Draco mesh. It uses the default compression setting and has no desktop DRC quantization preference. |
+| `File → Export → Export all objects as DRCs` | All | Partial. **Files → Export models** shares one Draco mesh per object, including copies. Compression uses the same fixed default. |
+| `File → Export → Export Generic 3MF` | All | Available. **Files → Export models** uses the desktop single-model-document writer and retains object and plate membership. It uses the active printer settings and omits printer connection values and auxiliary files. |
+| `File → Export → Export plate sliced file` | All | Partial. Files or Preview exports a native `.gcode.3mf` from the locally sliced plate. It omits desktop render thumbnails and first-layer bounding-box JSON. |
+| `File → Export → Export all plate sliced file` | All | Partial. After Slice all, Files or Preview packages finalized G-code with original plate numbers. Different printer layouts require separate exports. Desktop render thumbnails and first-layer bounding-box JSON are absent. |
+| `File → Export → Export G-code` | All | Available. **Preview → Export G-code** shares the current finalized file. Other sliced plates have individual and group share actions in **Preview controls**. |
+| `File → Export → Export toolpaths as OBJ` | All | Available. Files or Preview shares an OBJ and MTL pair from visible extrusion, using mobile Preview's layer, move, role, tool, filament and color settings. |
+| `File → Export → Export Preset Bundle` | All | Partial. **Export user presets** writes a ZIP of the user catalog and **Export configuration** writes current settings as JSON. Desktop has printer and filament bundle formats, per-type and per-preset selection, and optional bed assets. |
+| `File → Open Speed Dial` | macOS | Missing. No cross-app action search, favorites, native or plugin dispatch, or command palette. Process settings search covers configuration keys only. |
+| `File → Preset Bundle` | macOS | Partial. Files handles preset bundle import and user-catalog export. There is no dedicated local and subscribed bundle manager with bundle-level removal. |
+| `File → Sync Presets` | macOS | Available. **Device → Orca Cloud → Sync printers and presets** uses account sync and imports profiles into the native catalog. |
+| `File → Plugins` | macOS | Partial. Orca Cloud shows account plugin inventory and opens Plugin Hub. Bundled builds expose **Dock Panel Demo** and **G-code Stamp**. There is no desktop installer, downloaded Python plugin runtime or plugin terminal. |
+| `File → Quit` | Windows, Linux | Missing. There is no in-app desktop Quit command. |
+| `OrcaSlicer → Quit` | macOS | Missing. The iOS app uses system lifecycle controls. |
+
+The desktop bundle UI and Publish 3MF have separate handlers. Publishing embeds the author's selected metadata and material settings. Export Generic 3MF and sharing a project use other writers. [Publish command](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L2011) · [Bundle export modes](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/CreatePresetsDialog.cpp#L3606)
+
+## Edit
+
+Desktop commands work with the desktop model selection, which can span objects, copies and parts. The iOS workspace uses the active plate, a single selected object or **All**, and dedicated copy or part selectors for some operations. [Desktop Edit menu](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3195) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+
+| Desktop command | Desktop builds | iOS action and gap |
+| --- | --- | --- |
+| `Edit → Undo` | All | Available. Header Undo restores the active plate's editing snapshot, including its calibration state. iOS has no Design workspace history. |
+| `Edit → Redo` | All | Available. Header Redo restores the next active-plate snapshot. |
+| `Edit → Cut` | All | Missing. There is no model clipboard. The mesh Cut tool splits geometry with a plane. |
+| `Edit → Copy` | All | Missing. There is no clipboard command for model selection. Duplicate and Copies modify the current plate. |
+| `Edit → Paste` | All | Missing. No app action pastes model objects, selected parts or copies from a clipboard into a plate. |
+| `Edit → Delete Selected` | Windows, Linux | Partial. **Objects and tools → Delete** removes the selected object, or clears the active plate when **All** is selected. The desktop selection can delete a selected set of objects, copies or parts. |
+| `Edit → Delete All` | All | Partial. **Objects and tools → Clear** removes objects from the active plate and can be undone. It does not delete objects from inactive plates. |
+| `Edit → Clone Selected` | All | Partial. **Duplicate** creates an independent object and **Copies** adjusts linked instances. No desktop `CloneDialog` for a grid of the current selection. |
+| `Edit → Duplicate Current Plate` | All | Available. The plate selector appends a plate copy including transforms, settings and calibration. Editing histories remain separate. |
+| `Edit → Select All` | All | Partial. The **All** object chip targets active-plate objects for applicable commands. There is no desktop-style multiselection or select-all across visible plates. |
+| `Edit → Deselect All` | All | Partial. Tapping empty space or using **All** clears the individual object index. There is no distinct deselected state for commands that interpret that index as the entire active plate. |
+
+## View
+
+The desktop uses `add_common_view_menu_items` for camera presets and adds display toggles in the editor. The iOS header and viewport share the same View menu body. [Desktop camera presets](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3006) · [Desktop View menu](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L3440) · [iOS camera](../../ios/OrcaSlicerApp/PlateSceneView.swift)
+
+| Desktop command | Desktop builds | iOS action and gap |
+| --- | --- | --- |
+| `View → Default View` | All | Available. **View → Fit plate** uses the plate camera angle and fits the active bed. |
+| `View → Top` | All | Available. **Camera angle → Top view**. |
+| `View → Bottom` | All | Available. **Camera angle → Bottom view**. |
+| `View → Front` | All | Available. **Camera angle → Front view**. |
+| `View → Rear` | All | Available. **Camera angle → Back view**. |
+| `View → Left` | All | Available. **Camera angle → Left view**. |
+| `View → Right` | All | Available. **Camera angle → Right view**. |
+| `View → Use Perspective View` | All | Available. **Projection → Perspective**. |
+| `View → Use Orthogonal View` | All | Available. **Projection → Orthographic**. |
+| `View → Auto Perspective` | All | Available. **View → Auto Perspective** changes projection with the camera preset. |
+| `View → Show G-code Window` | All | Partial. **Preview controls → G-code source** displays command lines tied to the toolhead or selected layer. The desktop on-canvas window and its shortcut are absent. |
+| `View → Show 3D Navigator` | All | Available. **View → 3D Navigator** toggles the interactive camera cube. |
+| `View → Show Gridlines` | All | Available. **View → Gridlines** toggles the plate grid independently of the axes. |
+| `View → Show IDEX/IQEX Toolhead` | All | Missing. The generic Preview tool marker has no per-carriage footprint or IDEX/IQEX display toggle. |
+| `View → Reset Window Layout` | All | Missing. No command resets the sidebar or workspace layout to defaults. |
+| `View → Show 3Dconnexion Settings` | All | Missing. No 3Dconnexion device controller or settings dialog. |
+| `View → Show Labels` | All | Partial. **View → Labels** shows object and copy names in Prepare. Labels hide while a gizmo is active and omit desktop sequential print order. |
+| `View → Show all collision volumes` | All | Missing. There is no full-height rendering of configured exclusion volumes on an empty or populated bed. Configuring a volume in printer settings does not display it. |
+| `View → Show Overhang` | All | Available. **Prepare → View → Overhangs** toggles overhang highlighting. |
+| `View → Show Selected Outline (beta)` | All | Available. **Prepare → View → Outline** toggles the selected object's contour. |
+
+## Calibration
+
+Both desktop layouts use `MainFrame::run_calibration`. iOS **Files → Calibration** opens a sheet of native test-model preparation actions. [Desktop calibration dispatch](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L4715) · [Desktop calibration dialogs](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/calib_dlg.cpp) · [iOS calibration engine](../../ios/OrcaSlicerApp/OrcaEngine.swift)
+
+| Desktop command | Desktop builds | iOS action and gap |
+| --- | --- | --- |
+| `Calibration → Temperature` | All | Partial. The temperature tower accepts start and end temperatures and uses 5 °C steps. Desktop also offers a step field and material defaults. |
+| `Calibration → Max flowrate` | All | Missing. No maximum volumetric speed test preparation with start, end and step. |
+| `Calibration → Pressure advance` | All | Partial. **Load PA line test** accepts start, end and step. The desktop Tower and Pattern methods and the extruder-type choice are absent. |
+| `Calibration → Flow ratio` | All | Partial. **Flow rate** loads linear or original pass 1 and pass 2 tests. No desktop flow-rate wizard or surface-pattern selector. |
+| `Calibration → Retraction` | All | Available. **Retraction helper** prepares a tower with start, end and step. |
+| `Calibration → Cornering` | All | Missing. No cornering test dialog or model preparation. |
+| `Calibration → Input Shaping → Input Shaping Frequency` | All | Missing. Frequency configuration keys do not generate or prepare the desktop frequency test. |
+| `Calibration → Input Shaping → Input Shaping Damping/zeta factor` | All | Missing. No damping sweep test setup or model preparation. |
+| `Calibration → VFA` | All | Missing. No visual fine artifact speed-sweep test setup. |
+| `Calibration → Calibration Guide` | All | Missing. The calibration sheet has local instructions and no link to the desktop calibration guide. |
+
+## Help and application commands
+
+On macOS, About and Preferences live in the application menu. Other platforms place About in Help and Preferences and the four service actions in the topbar dropdown. iOS exposes its app help and settings in the header overflow and the account-dependent actions under **Device → Orca Cloud**. [Desktop Help menu](https://github.com/OrcaSlicer/OrcaSlicer/blob/74449c731fb5ebcbb13dd950aa2016feef83a76c/src/slic3r/GUI/MainFrame.cpp#L2910) · [iOS account and plugins](../../ios/OrcaSlicerApp/CloudAccountPanel.swift)
+
+| Desktop command | Desktop builds | iOS action and gap |
+| --- | --- | --- |
+| `Help → Keyboard Shortcuts` | All | Partial. Header **Keyboard shortcuts** lists touch controls and locations. No desktop keybinding registry, shortcut editor or conflict handling. |
+| `Help → Setup Wizard` | All | Partial. Header **Setup wizard** stores language, region and preferred vendors. No desktop vendor and printer-variant installation flow. |
+| `Help → Show Configuration Folder` | All | Partial. **Preferences → Paths** lists the sandbox data path. Files can browse exposed documents. The app does not open the configuration directory from a command. |
+| `Help → Migrate Filament Presets` | All | Missing. No tool restores legacy filament compatibility after printer profile updates. |
+| `Help → Troubleshoot Center` | All | Missing. There is no central troubleshooting workflow or desktop support bundle action. |
+| `Help → Open Network Test` | All | Missing. Individual Device host connections report errors. There is no desktop network diagnostic dialog or test suite. |
+| `Help → Benchmark 3D Scene` | All | Missing. No user command benchmarks the Prepare and Preview render paths. |
+| `Help → Show Tip of the Day` | All | Missing. No tip carousel or command. |
+| `Help → Check for Updates` | All | Missing. No in-app check for new builds or profiles from this menu. |
+| `Help → About OrcaSlicer` | Windows, Linux | Available. Header **About OrcaSlicer** shows engine version, build revision and license. |
+| `OrcaSlicer → About OrcaSlicer` | macOS | Available. Header **About OrcaSlicer** opens the same sheet. |
+| `OrcaSlicer → Preferences` | macOS | Partial. Header **Preferences** covers selected view, setup and slicing controls. Desktop-wide preferences, associations, shortcuts and per-format settings are absent. |
+| `Topbar dropdown → Preferences` | Windows, Linux | Partial. The iOS Preferences sheet has the same scope as above. |
+| `Topbar dropdown → Open Speed Dial` | Windows, Linux | Missing. No command palette, favorites or action dispatch. |
+| `Topbar dropdown → Preset Bundle` | Windows, Linux | Partial. File import and user-catalog export substitute for the individual bundle manager. |
+| `Topbar dropdown → Sync Presets` | Windows, Linux | Available. **Device → Orca Cloud → Sync printers and presets**. |
+| `Topbar dropdown → Plugins` | Windows, Linux | Partial. Account plugin inventory, Plugin Hub browsing and bundled hooks are reachable. There is no downloadable plugin runtime or plugin manager parity. |
