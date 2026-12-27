@@ -8,7 +8,7 @@ from pathlib import Path
 EXPECTED_FRAMES = {'outline-right.png', 'prepare-xray.png', 'outline-left.png', 'cursor-full.png', 'outline-clear.png', 'painted-filaments.png', 'cursor-half.png'}
 EXPECTED_TESTS = {
     "bundled_plugin", "bundled_dock_panel", "camera", "painted_filaments_gpu",
-    "realistic_view", "realistic_toolpaths",
+    "realistic_view", "realistic_toolpaths", "toolpath_obj_selection",
     "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry",
 }
 

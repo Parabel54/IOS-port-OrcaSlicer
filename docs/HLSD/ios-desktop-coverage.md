@@ -61,6 +61,12 @@ On the current mobile branch, **Information → Object information** measures an
 
 **Preview controls** include normal-mode estimates, per-role timing, usage, movement and event counts and a command window tied to the layer or move cursor. A native slice keeps a mapping of the pre-processing source to preserve the original movement line IDs. A separately imported file uses its own commands. For the reference cube, desktop standalone reports no total length despite the header recording 1215.32 mm. Mobile reports the processor's calculated length. Unknown material density must not be replaced with an assumed PLA weight. Simulator verification and additional time modes remain outstanding.
 
+## File exports
+
+The Files menu's **Export models** submenu merges or separates objects into STL and Draco files. It includes transformed copies across plate snapshots, matching the desktop plate grid. The FFF mesh builder is shared with desktop, including its positive-parts warning on boolean failure. Generic 3MF keeps object/plate membership and uses the active plate's project settings. Printer connection settings are excluded. Exporting the active plate as an editable project remains a separate command.
+
+In Preview, **Export toolpaths as OBJ** writes a Wavefront mesh and MTL file together. The export uses the displayed belt coordinates, layer bounds, color mode, visible extrusion roles, tools, filaments and partial move. It excludes travel and annotations. Keep the two files together for material colors.
+
 ## Slice and print actions
 
 Desktop `MainFrame` offers Slice all and Slice plate. In Prepare, Slice plate processes the active plate. Slice all processes each nonempty plate in sequence, retaining the active plate and its Undo history. Preview controls list the results with layer counts, durations, total estimated time, cost, filament length and weight, and individual and group G-code sharing. Switching output files leaves the editing plate in place. The desktop print dropdown uses the stable keys below. Its legacy `eUploadGcode` value has no selectable entry. [Desktop action registry](../../src/slic3r/GUI/MainFrame.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)

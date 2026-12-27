@@ -15,6 +15,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/OrcaSlicerApp.swift" \
   "$ROOT/ios/OrcaSlicerApp/OrcaEngine.swift" \
   "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" \
+  "$ROOT/ios/OrcaSlicerApp/ToolpathOBJExport.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" \
   "$ROOT/ios/OrcaSlicerApp/NativeOptionReader.swift" \
   "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" \
@@ -131,3 +132,8 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" \
   "$ROOT/ios/tests/measurement_smoke.swift" -o "$TEST_DIR/measurement"
 "$TEST_DIR/measurement"
+
+xcrun --sdk macosx swiftc -O -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/ToolpathOBJExport.swift" \
+  "$ROOT/ios/tests/toolpath_obj_smoke.swift" -o "$TEST_DIR/toolpath-obj"
+"$TEST_DIR/toolpath-obj"

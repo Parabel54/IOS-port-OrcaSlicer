@@ -48,7 +48,11 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             ("progressive_ranges", GCodePathGeometry.progressiveCursorSmokeTest),
             ("progressive_gpu", GCodePathGeometry.progressiveGPUSmokeTest),
             ("layered_beads_gpu", { GCodePathGeometry.layeredBeadGPUSmokeTest(snapshotURL: layeredSnapshot) }),
-            ("preview_geometry", { GCodePathGeometry.previewSmokeTest(includeProgressive: false) })
+            ("preview_geometry", { GCodePathGeometry.previewSmokeTest(includeProgressive: false) }),
+            ("toolpath_obj_selection", {
+                do { return try ToolpathOBJSelectionSmoke.run() }
+                catch { diagnostics["toolpath_obj_selection"] = error.localizedDescription; return false }
+            })
         ]
         var results: [String: Bool] = [:]
         for (name, check) in checks {

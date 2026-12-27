@@ -100,6 +100,7 @@ struct OrcaRootView: View {
     @State private var moveZ = "0"
     @State private var rotateAmount = "45"
     @State private var showPreviewControls = false
+    @State private var exportingPreviewToolpaths = false
     @State private var sidebarVisible = true
     @State private var showCalibration = false
     @State private var exportShareURL: URL?
@@ -2784,6 +2785,12 @@ struct OrcaRootView: View {
                     exportSlicedProject(from: button)
                 })
             }
+            if mainTab == .preview {
+                project.append(UIAction(title: String(localized: "Export toolpaths as OBJ…"),
+                    attributes: engine.canExportPreviewToolpaths && !exportingPreviewToolpaths ? [] : .disabled) { [weak button] _ in
+                    exportPreviewToolpaths(from: button)
+                })
+            }
             if !engine.slicedPlates.isEmpty {
                 project.append(UIAction(title: String(localized: "Export all sliced plates (.gcode.3mf)…")) { [weak button] _ in
                     exportSlicedProject(allPlates: true, from: button)
@@ -4315,6 +4322,17 @@ struct OrcaRootView: View {
                     Label("Export sliced file (.gcode.3mf)", systemImage: "shippingbox")
                 }.accessibilityIdentifier("export-sliced-project")
             }
+            if engine.gcodeGeometry != nil {
+                Button { exportPreviewToolpaths() } label: {
+                    if exportingPreviewToolpaths {
+                        Label("Exporting toolpaths…", systemImage: "hourglass")
+                    } else {
+                        Label("Export toolpaths as OBJ", systemImage: "square.and.arrow.up")
+                    }
+                }
+                .disabled(!engine.canExportPreviewToolpaths || exportingPreviewToolpaths)
+                .accessibilityIdentifier("export-toolpaths-obj")
+            }
             if engine.gcodeGeometry == nil { Text("Slice the plate to preview toolpaths.") }
             else {
                 if engine.previewFromFile, engine.previewArchive == nil, engine.slicedPlates.isEmpty, let url = engine.gcodeURL { Text(url.lastPathComponent).font(.headline) }
@@ -4834,6 +4852,26 @@ struct OrcaRootView: View {
                 NativeProjectMenu.share(file, from: source)
             } else {
                 operationError = engine.lastMessage
+            }
+        }
+    }
+
+    private func exportPreviewToolpaths(from source: UIView? = nil) {
+        guard !exportingPreviewToolpaths else { return }
+        exportingPreviewToolpaths = true
+        Task { @MainActor in
+            defer { exportingPreviewToolpaths = false }
+            do {
+                let files = try await engine.exportPreviewToolpaths()
+                NativeProjectMenu.share(files, from: source?.window == nil ? nil : source) {
+                    if let directory = files.first?.deletingLastPathComponent() {
+                        try? FileManager.default.removeItem(at: directory)
+                    }
+                }
+            } catch ToolpathOBJExport.ExportError.noExtrusions {
+                operationError = String(localized: "No visible extrusion toolpaths to export.")
+            } catch {
+                operationError = String(localized: "Unable to export toolpaths. \(error.localizedDescription)")
             }
         }
     }

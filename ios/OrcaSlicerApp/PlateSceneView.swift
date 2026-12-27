@@ -2812,6 +2812,27 @@ struct GCodePathGeometry {
     func filtered(minZ: Float = -.greatestFiniteMagnitude, maxZ: Float, enabledGroups: Set<FeatureGroup>? = nil, hiddenFeatures: Set<String> = [],
                   enabledMoves: Set<MoveKind>? = nil, hiddenTools: Set<Int> = [], hiddenFilaments: Set<Int> = [], throughMove: Int = .max, throughPosition: Double? = nil, cancelled: () -> Bool = { false }) -> GCodePathGeometry {
         var out: [Segment] = []
+        visitFilteredSegments(minZ: minZ, maxZ: maxZ, enabledGroups: enabledGroups, hiddenFeatures: hiddenFeatures,
+            enabledMoves: enabledMoves, hiddenTools: hiddenTools, hiddenFilaments: hiddenFilaments,
+            throughMove: throughMove, throughPosition: throughPosition, cancelled: cancelled) {
+            out.append($0)
+            return true
+        }
+        return GCodePathGeometry(
+            segments: out, zMin: zMin, zMax: zMax,
+            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity,
+            plateMass: plateMass, printedCenter: plateMass?.partial(through: maxZ).map { SCNVector3($0.x, $0.y, $0.z) },
+            boundsMin: boundsMin, boundsMax: boundsMax, beltFrame: beltFrame, showRawBelt: showRawBelt,
+            designedBoundsMin: designedBoundsMin, designedBoundsMax: designedBoundsMax, designedHeightRange: designedHeightRange
+        )
+    }
+
+    func visitFilteredSegments(minZ: Float, maxZ: Float, enabledGroups: Set<FeatureGroup>? = nil,
+                               hiddenFeatures: Set<String> = [], enabledMoves: Set<MoveKind>? = nil,
+                               hiddenTools: Set<Int> = [], hiddenFilaments: Set<Int> = [],
+                               throughMove: Int = .max, throughPosition: Double? = nil,
+                               cancelled: () -> Bool = { false },
+                               _ visit: (Segment) throws -> Bool) rethrows {
         let limit = throughPosition.map { $0.isFinite ? min($0, Double(throughMove)) : Double(throughMove) } ?? Double(throughMove)
         for source in segments {
             if cancelled() { break }
@@ -2837,14 +2858,19 @@ struct GCodePathGeometry {
                 if !enabled.contains(g) { continue }
             }
             if seg.beltLayer != nil {
-                if includes(seg, minZ: minZ, maxZ: maxZ) { out.append(seg) }
+                if includes(seg, minZ: minZ, maxZ: maxZ), try !visit(seg) { return }
+                continue
+            }
+            // Whole runs need no copied points. Most planar paths take this branch.
+            if seg.points.count > 1, seg.points.allSatisfy({ $0.z >= minZ && $0.z <= maxZ }) {
+                if try !visit(seg) { return }
                 continue
             }
             // Keep separate runs when a path exits/re-enters the Z range;
             // filtering vertices alone would draw a false connecting extrusion.
             var run: [SCNVector3] = []
             var runStart = 0.0, runEnd = 0.0
-            func flush() {
+            func flush() throws -> Bool {
                 if run.count > 1 {
                     var clipped = seg
                     clipped.points = run
@@ -2852,39 +2878,42 @@ struct GCodePathGeometry {
                     clipped.lastMove = Int(ceil(runEnd))
                     clipped.startPosition = runStart
                     clipped.endPosition = runEnd
-                    out.append(clipped)
+                    run.removeAll(keepingCapacity: true)
+                    return try visit(clipped)
                 }
                 run.removeAll(keepingCapacity: true)
+                return true
             }
             for (edge, pair) in zip(seg.points, seg.points.dropFirst()).enumerated() {
+                if edge.isMultiple(of: 4096), cancelled() { return }
                 let (a, b) = pair
                 let dz = b.z - a.z
                 var lo: Float = 0, hi: Float = 1
                 if abs(dz) < 0.000001 {
-                    if a.z < minZ - 0.001 || a.z > maxZ + 0.001 { flush(); continue }
+                    if a.z < minZ - 0.001 || a.z > maxZ + 0.001 {
+                        if try !flush() { return }
+                        continue
+                    }
                 } else {
                     let t0 = (minZ - a.z) / dz, t1 = (maxZ - a.z) / dz
                     lo = max(0, min(t0, t1)); hi = min(1, max(t0, t1))
-                    if lo > hi { flush(); continue }
+                    if lo > hi {
+                        if try !flush() { return }
+                        continue
+                    }
                 }
                 let start = SCNVector3(a.x + (b.x - a.x) * lo, a.y + (b.y - a.y) * lo, a.z + dz * lo)
                 let end = SCNVector3(a.x + (b.x - a.x) * hi, a.y + (b.y - a.y) * hi, a.z + dz * hi)
-                if let last = run.last, abs(last.x - start.x) + abs(last.y - start.y) + abs(last.z - start.z) > 0.001 { flush() }
+                if let last = run.last, abs(last.x - start.x) + abs(last.y - start.y) + abs(last.z - start.z) > 0.001,
+                   try !flush() { return }
                 let edgeStart = seg.cursor(at: edge), span = seg.cursor(at: edge + 1) - edgeStart
                 if run.isEmpty { run.append(start); runStart = edgeStart + span * Double(lo) }
                 run.append(end)
                 runEnd = edgeStart + span * Double(hi)
-                if hi < 1 { flush() }
+                if hi < 1, try !flush() { return }
             }
-            flush()
+            if try !flush() { return }
         }
-        return GCodePathGeometry(
-            segments: out, zMin: zMin, zMax: zMax,
-            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity,
-            plateMass: plateMass, printedCenter: plateMass?.partial(through: maxZ).map { SCNVector3($0.x, $0.y, $0.z) },
-            boundsMin: boundsMin, boundsMax: boundsMax, beltFrame: beltFrame, showRawBelt: showRawBelt,
-            designedBoundsMin: designedBoundsMin, designedBoundsMax: designedBoundsMax, designedHeightRange: designedHeightRange
-        )
     }
 
     /// Check actual GPU color conversion: raw byte attributes previously rendered

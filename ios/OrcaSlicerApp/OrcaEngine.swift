@@ -1485,6 +1485,40 @@ final class OrcaEngine: ObservableObject {
         scrubToolhead(to: max(-1, direction > 0 ? floor(cursor) + 1 : ceil(cursor) - 1))
     }
 
+    private var previewFirstExtrusionPosition: Double?
+
+    var canExportPreviewToolpaths: Bool {
+        guard let first = previewFirstExtrusionPosition else { return false }
+        return gcodeURL != nil && !previewBuilding && previewEnabledMoves.contains(.extrude) &&
+            (previewToolheadMove ?? .infinity) > first
+    }
+
+    @MainActor
+    func exportPreviewToolpaths() async throws -> [URL] {
+        guard canExportPreviewToolpaths, let geometry = displayedGCodeGeometry, let url = gcodeURL else {
+            throw ToolpathOBJExport.ExportError.noExtrusions
+        }
+        let plate = slicedPlates.first { $0.url == url }
+        let name: String
+        if let archive = previewArchive {
+            let title = archive.url.deletingPathExtension().deletingPathExtension().lastPathComponent
+            name = "\(title)_plate_\(archive.selectedID)_toolpaths"
+        } else if !previewFromFile || plate != nil {
+            name = "plate_\((plate?.id ?? currentPlateIndex) + 1)_toolpaths"
+        } else {
+            name = "\(url.deletingPathExtension().lastPathComponent)_toolpaths"
+        }
+        let lower = min(previewMinZ, previewMaxZ), upper = max(previewMinZ, previewMaxZ)
+        let hidden = previewHiddenFeatures, tools = previewHiddenTools, filaments = previewHiddenFilaments
+        let cursor = previewToolheadMove, through = cursor == nil ? previewThroughMove : Int.max
+        let mode = previewColorMode
+        return try await Task.detached(priority: .userInitiated) {
+            try geometry.exportToolpaths(named: name, minZ: lower, maxZ: upper,
+                hiddenFeatures: hidden, hiddenTools: tools, hiddenFilaments: filaments,
+                throughMove: through, cursor: cursor, colorMode: mode)
+        }.value
+    }
+
     private var previewRefreshTask: Task<Void, Never>?
 
     func requestPreviewLayer() {
@@ -1496,7 +1530,7 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
-    private var previewBuildTask: Task<(SCNNode, ClosedRange<Double>?), Never>?
+    private var previewBuildTask: Task<(SCNNode, ClosedRange<Double>?, Double?), Never>?
     private var previewGeneration = UUID()
 
     /// Build CPU geometry away from UIKit's event/termination thread. A cancelled
@@ -1506,6 +1540,7 @@ final class OrcaEngine: ObservableObject {
         let generation = UUID()
         previewGeneration = generation
         guard let geo = displayedGCodeGeometry else {
+            previewFirstExtrusionPosition = nil
             gcodePathNode = nil
             previewBuilding = false
             return
@@ -1528,13 +1563,14 @@ final class OrcaEngine: ObservableObject {
             let node = filtered.makeNode(color: .white, colorMode: mode, showToolMarker: toolMarker,
                 showCenterOfGravity: cog, lightweight: lightweight, glossy: glossy, trackCursor: true,
                 cursorSource: geo, cancelled: { Task.isCancelled })
-            return (node, range)
+            return (node, range, filtered.firstSolidExtrusionPosition(cancelled: { Task.isCancelled }))
         }
         previewBuildTask = work
         Task { @MainActor [weak self] in
-            let (node, range) = await work.value
+            let (node, range, firstExtrusion) = await work.value
             guard let self, self.previewGeneration == generation, !work.isCancelled else { return }
             self.previewMoveRange = range
+            self.previewFirstExtrusionPosition = firstExtrusion
             self.gcodePathNode = node
             self.previewBuilding = false
         }
