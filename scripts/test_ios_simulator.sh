@@ -107,8 +107,8 @@ while not stamp.is_file() or not import_result.is_file():
 time.sleep(1)
 PYREADY
 ios_test_run 20 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/app-launch.png"
-printf 'OrcaSlicer on iPhone 16 after profile startup and fixture import.\nCapture source: xcrun simctl io, before the native engine smoke test.\nRuntime: %s\nSDK: %s\n' \
-  "$RUNTIME" "$SDK_VERSION" > "$TEST_DIR/app-launch.txt"
+printf 'OrcaSlicer on %s after profile startup and fixture import.\nCapture source: xcrun simctl io, before the native engine smoke test.\nRuntime: %s\nSDK: %s\n' \
+  "$PHONE" "$RUNTIME" "$SDK_VERSION" > "$TEST_DIR/app-launch.txt"
 python3 - "$APP_DATA" "$APP_BUNDLE" <<'PYTEST'
 from pathlib import Path
 import sys
@@ -231,11 +231,8 @@ run_workspace_tests() {
 ios_test_run 20 xcrun simctl shutdown "$DEVICE"
 ios_test_run 20 xcrun simctl delete "$DEVICE"
 for variant in compact tablet; do
-  if [[ "$variant" == compact ]]; then
-    device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation
-  else
-    device_type=com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB
-  fi
+  device_type="$(ios_test_device_type "$RUNTIME" "$variant")"
+  printf '%s %s\n' "$variant" "$device_type" | tee -a "$TEST_DIR/simulator-target.txt"
   DEVICE="$(ios_test_run 120 xcrun simctl create "OrcaWorkspace-$variant" "$device_type" "$RUNTIME")"
   ios_test_run 120 xcrun simctl boot "$DEVICE"
   ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot-$DEVICE.log"

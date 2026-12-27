@@ -72,6 +72,24 @@ class SimulatorRuntimeTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), prefix + expected)
 
+    def test_narrow_and_tablet_checks_use_supported_device_types(self):
+        prefix = "com.apple.CoreSimulator.SimDeviceType."
+        runtime = self.runtime("27.3")
+        available = ["iPhone-15", "iPhone-16e", "iPad-mini", "iPad-Pro-13-inch-M5-12GB"]
+        for family, expected in [("compact", "iPhone-16e"), ("tablet", "iPad-Pro-13-inch-M5-12GB"),
+                                 ("tablet", None), ("compact", None)]:
+            with self.subTest(family=family, expected=expected):
+                types = available if expected else ["iPad-mini", "iPhone-18-Pro-Max"]
+                runtime["supportedDeviceTypes"] = [{"identifier": prefix + d} for d in types]
+                result = subprocess.run(["bash", "-c", 'source "$1"; xcrun() { cat; }; ios_test_device_type "$2" "$3"',
+                                         "target-test", str(HELPER), runtime["identifier"], family],
+                                        input=json.dumps({"runtimes": [runtime]}), capture_output=True, text=True)
+                if expected:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), prefix + expected)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+
     def test_rejects_other_family_and_unavailable_runtime(self):
         result = self.select('18.5', [self.runtime('26.2'), self.runtime('18.5', False)])
         self.assertNotEqual(result.returncode, 0)
