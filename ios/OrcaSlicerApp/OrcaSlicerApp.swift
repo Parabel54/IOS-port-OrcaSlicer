@@ -6566,7 +6566,11 @@ struct OrcaRootView: View {
     }
 
     private var testDocumentFixture: URL {
-        let name = ProcessInfo.processInfo.arguments.contains("--test-gcode-import") ? "ios-gcode-smoke.gcode" : "ios-import-smoke.3mf"
+        let arguments = ProcessInfo.processInfo.arguments
+        let name: String
+        if arguments.contains("--test-desktop-support") { name = "ios-support-smoke.gcode" }
+        else if arguments.contains("--test-gcode-import") { name = "ios-gcode-smoke.gcode" }
+        else { name = "ios-import-smoke.3mf" }
         return StartupRecovery().dataDirectory.deletingLastPathComponent().appendingPathComponent(name)
     }
 

@@ -150,6 +150,12 @@ xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
   -framework Security -framework SystemConfiguration -framework UIKit \
   -framework SceneKit -framework Network -o "$TEST_DIR/engine_smoke"
 codesign --force --sign - "$TEST_DIR/engine_smoke"
+# Compare the production reader to a desktop AD5X slice independently of the
+# mobile slicer's output. This fixture is never sent to a print host.
+gzip -dc "$ROOT/ios/tests/fixtures/desktop-ad5x-support.gcode.gz" > "$TEST_DIR/desktop-support.gcode"
+echo "1e7195e6ac7fce7ece77eafedd49f7ea241dfa125eb625b05e5abb5ab3d9c23b  $TEST_DIR/desktop-support.gcode" | shasum -a 256 -c -
+ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --desktop-support \
+  2>&1 | tee "$TEST_DIR/desktop-support.log"
 # Preserve the app sandbox while forcing a new process and C++ session.
 ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
 ios_test_run 120 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-restore-presets --test-sliced-project
@@ -240,6 +246,7 @@ for variant in compact tablet; do
   APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
   mkdir -p "$APP_DATA/Documents"
   cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
+  cp "$TEST_DIR/desktop-support.gcode" "$APP_DATA/Documents/ios-support-smoke.gcode"
   cp "$TEST_DIR/cube.gcode" "$APP_DATA/Documents/ios-gcode-smoke.gcode"
   ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import
   python3 - "$APP_DATA" "$variant" <<'PYLAYOUT'
@@ -276,6 +283,7 @@ PYLAYOUT
   if [[ "$variant" == compact ]]; then
     run_workspace_tests compact-preview.xcresult compact-ui-attachments compact-ui-test.log \
       -only-testing:OrcaSlicerUITests/WorkspaceUITests/testPreviewNavigation \
+      -only-testing:OrcaSlicerUITests/WorkspaceUITests/testDesktopSupportPreview \
       -only-testing:OrcaSlicerUITests/WorkspaceUITests/testGCodePreview
   fi
   if [[ "$variant" == tablet ]]; then

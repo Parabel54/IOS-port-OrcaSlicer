@@ -293,6 +293,41 @@ final class WorkspaceUITests: XCTestCase {
     }
 
     @MainActor
+    func testDesktopSupportPreview() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication(bundleIdentifier: "com.orcaslicer.ios")
+        app.launchArguments = ["--test-document-import", "--test-desktop-support"]
+        app.launch()
+        let jump = app.buttons["preview-jump-to-layer"]
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            jump.exists && jump.label.contains("130 / 130") && app.buttons["Preview controls"].isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 180), .completed)
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [jump])
+        attachScreenshot("desktop-ad5x-support-full")
+        app.buttons["Preview controls"].tap()
+        let controls = app.scrollViews["preview-controls-content"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 10))
+        let types = app.buttons["preview-line-types"]
+        for _ in 0..<4 where !types.isHittable { controls.swipeUp() }
+        XCTAssertTrue(types.isHittable)
+        types.tap()
+        let support = app.buttons["Hide Support"]
+        let interface = app.buttons["Hide Support interface"]
+        for _ in 0..<6 where !support.isHittable { controls.swipeUp(velocity: .slow) }
+        XCTAssertTrue(support.isHittable)
+        XCTAssertTrue(interface.exists)
+        attachScreenshot("desktop-ad5x-support-filters")
+        support.tap()
+        XCTAssertTrue(app.buttons["Show Support"].waitForExistence(timeout: 10))
+        XCTAssertTrue(interface.exists, "Hiding the support body must leave the interface visible")
+        app.buttons["Hide preview controls"].tap()
+        waitForStableLayout(app, elements: workspaceNavigation(app) + [jump])
+        attachScreenshot("desktop-ad5x-support-hidden")
+    }
+
+    @MainActor
     func testGCodePreview() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

@@ -23,6 +23,47 @@
 #include <utility>
 #include <vector>
 
+static bool test_desktop_support_preview(const std::string &directory, const char *resources)
+{
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)> session(
+        orca_session_create(resources), orca_session_destroy);
+    if (!session || orca_session_load_gcode(session.get(), (directory + "/desktop-support.gcode").c_str()) != 0)
+        return false;
+    const orca_preview_segment_t *moves = nullptr;
+    size_t count = 0, total = 0;
+    std::unique_ptr<orca_preview_buffer_t, decltype(&orca_preview_buffer_destroy)> preview(
+        orca_session_take_preview(session.get(), &moves, &count, &total), orca_preview_buffer_destroy);
+    if (!preview || !moves || !count || count != total)
+        return false;
+    std::set<int> support, interface, walls;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &move = moves[i];
+        if (move.travel || move.move_type != 10)
+            continue;
+        const std::string_view role = orca_preview_role_name(move.role);
+        auto *heights = role == "Support" ? &support : role == "Support interface" ? &interface :
+                        role == "Outer wall" ? &walls : nullptr;
+        if (!heights)
+            continue;
+        if (!std::isfinite(move.end_z) || !(move.width > 0 && move.height > 0))
+            return false;
+        heights->insert(int(std::lround(move.end_z * 100)));
+    }
+    std::printf("DESKTOP_AD5X moves=%zu walls=%zu support=%zu interface=%zu\n",
+                count, walls.size(), support.size(), interface.size());
+    // Desktop's 0.25 mm first layer, followed by 0.20 mm layers. Compare
+    // physical Z, independent of mobile preview's internal layer numbering.
+    for (int layer = 0; layer < 130; ++layer) {
+        const int z = 25 + 20 * layer;
+        if (!walls.count(z) || bool(support.count(z)) != (layer < 97) ||
+            bool(interface.count(z)) != (layer == 97 || layer == 98)) {
+            std::fprintf(stderr, "AD5X desktop toolpath mismatch at layer %d, Z %.2f\n", layer + 1, z * 0.01);
+            return false;
+        }
+    }
+    return walls.size() == 130 && support.size() == 97 && interface.size() == 2;
+}
+
 static bool test_support_reference(const std::string &directory, const char *resources)
 {
     std::puts("RUN: native T-overhang support reference, enabled and disabled");
@@ -1173,6 +1214,8 @@ int main(int argc, char **argv)
         return test_dense_mesh_import(argv[1], argv[2]);
     if (argc == 4 && std::string(argv[3]) == "--filament-migration")
         return test_filament_migration(argv[1], argv[2]);
+    if (argc == 4 && std::string_view(argv[3]) == "--desktop-support")
+        return test_desktop_support_preview(argv[1], argv[2]) ? 0 : 4;
     if (argc == 4 && std::string(argv[3]) == "--support-reference")
         return test_support_reference(argv[1], argv[2]) ? 0 : 4;
     std::printf("RUN: native mobile ABI integration fixtures\n");
