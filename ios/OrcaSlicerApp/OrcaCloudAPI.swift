@@ -7,7 +7,19 @@ import Security
 enum OrcaCloudEndpoints {
     static let auth = URL(string: "https://auth.orcaslicer.com")!
     static let api = URL(string: "https://api.orcaslicer.com")!
+    private static let cloud = URL(string: "https://cloud.orcaslicer.com")!
+    static let pluginHub = cloud.appendingPathComponent("app/plugins/plugin-hub")
     static let publicKey = "sb_publishable_lvVe_whOi80SU9BPSxM1kA_tbt9AbR_"
+
+    static func pluginDetails(sharingToken: String) -> URL? {
+        // The service supplies a public path token, never a browser URL.
+        guard !sharingToken.isEmpty, sharingToken != ".", sharingToken != "..",
+              sharingToken.utf8.allSatisfy({ byte in
+                  (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) ||
+                  [45, 46, 95, 126].contains(byte)
+              }) else { return nil }
+        return cloud.appendingPathComponent("p").appendingPathComponent(sharingToken)
+    }
 }
 
 enum OrcaCloudError: LocalizedError, Equatable {
@@ -185,6 +197,61 @@ struct OrcaCloudPrinter: Decodable, Identifiable, Equatable {
     var jobState: String? { status_snapshot?.status?.job?.state }
 }
 
+struct OrcaCloudPluginRelease: Decodable, Equatable {
+    let version: String?
+    let changelog: String?
+    let created_time: Int64?
+    fileprivate let plugin_id: String?
+
+    fileprivate static func sorted(_ releases: [Self], for pluginID: String) throws -> [Self] {
+        guard releases.allSatisfy({ $0.plugin_id == nil || $0.plugin_id == "" || $0.plugin_id?.lowercased() == pluginID }) else {
+            throw OrcaCloudError.invalidResponse
+        }
+        return releases.sorted {
+            let left = $0.created_time ?? 0
+            let right = $1.created_time ?? 0
+            return left == right ? ($0.version ?? "") > ($1.version ?? "") : left > right
+        }
+    }
+}
+
+struct OrcaCloudPlugin: Decodable, Identifiable, Equatable {
+    enum Availability: Equatable { case available, notFound, unauthorized }
+
+    let id: String
+    fileprivate(set) var name: String?
+    fileprivate(set) var version: String?
+    fileprivate(set) var detailsURL: URL?
+    var releases: [OrcaCloudPluginRelease]?
+    fileprivate(set) var isSubscribed = false
+    fileprivate(set) var isOwned = false
+    fileprivate(set) var availability = Availability.available
+
+    private enum CodingKeys: String, CodingKey { case id, uuid, name, version, sharing_token, changelog }
+
+    fileprivate init(id: String) { self.id = id }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let uuid = try fields.decodeIfPresent(String.self, forKey: .uuid)
+        if let uuid, !uuid.isEmpty { id = try Self.validID(uuid) }
+        else { id = try Self.validID(fields.decode(String.self, forKey: .id)) }
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        version = try fields.decodeIfPresent(String.self, forKey: .version)
+        if let token = try fields.decodeIfPresent(String.self, forKey: .sharing_token) {
+            detailsURL = OrcaCloudEndpoints.pluginDetails(sharingToken: token)
+        }
+        if let entries = try fields.decodeIfPresent([OrcaCloudPluginRelease].self, forKey: .changelog) {
+            releases = try OrcaCloudPluginRelease.sorted(entries, for: id)
+        }
+    }
+
+    fileprivate static func validID(_ id: String) throws -> String {
+        guard let uuid = UUID(uuidString: id) else { throw OrcaCloudError.invalidResponse }
+        return uuid.uuidString.lowercased()
+    }
+}
+
 struct OrcaLoginProvider: Identifiable, Equatable {
     let id: String
     var name: String {
@@ -312,6 +379,81 @@ struct OrcaCloudAPI {
         }
         return printers
     }
+
+    func pluginInventory(accessToken: String) async throws -> [OrcaCloudPlugin] {
+        struct Page: Decodable {
+            let data: [OrcaCloudPlugin]
+            let not_found: [String]?
+            let unauthorised: [String]?
+            let next_offset: Int?
+        }
+
+        let includeChangelog = URLQueryItem(name: "include", value: "changelog")
+        let subscribed: Page = try await pluginRequest("subscriptions", query: [includeChangelog], accessToken: accessToken)
+        var inventory: [String: OrcaCloudPlugin] = [:]
+        for var plugin in subscribed.data {
+            guard inventory[plugin.id] == nil else { throw OrcaCloudError.invalidResponse }
+            plugin.isSubscribed = true
+            inventory[plugin.id] = plugin
+        }
+        for (ids, status) in [(subscribed.not_found, OrcaCloudPlugin.Availability.notFound), (subscribed.unauthorised, .unauthorized)] {
+            for rawID in ids ?? [] {
+                let id = try OrcaCloudPlugin.validID(rawID)
+                var plugin = inventory[id] ?? OrcaCloudPlugin(id: id)
+                plugin.isSubscribed = true
+                plugin.availability = status
+                inventory[id] = plugin
+            }
+        }
+
+        let limit = 100
+        var offset = 0
+        for _ in 0..<1000 {
+            let query = [URLQueryItem(name: "limit", value: String(limit)),
+                         URLQueryItem(name: "offset", value: String(offset)), includeChangelog]
+            let owned: Page = try await pluginRequest("mine", query: query, accessToken: accessToken)
+            for var plugin in owned.data {
+                let previous = inventory[plugin.id]
+                guard previous?.isOwned != true else { throw OrcaCloudError.invalidResponse }
+                plugin.isOwned = true
+                plugin.isSubscribed = previous?.isSubscribed == true
+                plugin.name = plugin.name ?? previous?.name
+                plugin.version = plugin.version ?? previous?.version
+                plugin.detailsURL = plugin.detailsURL ?? previous?.detailsURL
+                plugin.releases = plugin.releases ?? previous?.releases
+                inventory[plugin.id] = plugin
+            }
+            if owned.data.count < limit || owned.next_offset == nil {
+                return inventory.values.sorted {
+                    let names = ($0.name ?? $0.id).localizedCaseInsensitiveCompare($1.name ?? $1.id)
+                    return names == .orderedSame ? $0.id < $1.id : names == .orderedAscending
+                }
+            }
+            guard let next = owned.next_offset, next > offset else { throw OrcaCloudError.invalidResponse }
+            offset = next
+        }
+        throw OrcaCloudError.invalidResponse
+    }
+
+    func pluginChangelog(id: String, accessToken: String) async throws -> [OrcaCloudPluginRelease] {
+        struct Envelope: Decodable { let data: [OrcaCloudPluginRelease] }
+        let id = try OrcaCloudPlugin.validID(id)
+        let result: Envelope = try await pluginRequest("\(id)/changelog", query: [URLQueryItem(name: "limit", value: "100")], accessToken: accessToken)
+        return try OrcaCloudPluginRelease.sorted(result.data, for: id)
+    }
+
+    private func pluginRequest<Response: Decodable>(_ path: String, query: [URLQueryItem], accessToken: String) async throws -> Response {
+        let endpoint = OrcaCloudEndpoints.api.appendingPathComponent("api/v1/plugins").appendingPathComponent(path)
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { throw OrcaCloudError.invalidResponse }
+        components.queryItems = query
+        guard let url = components.url else { throw OrcaCloudError.invalidResponse }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + accessToken, forHTTPHeaderField: "Authorization")
+        let body = try await perform(request)
+        guard let result = try? JSONDecoder().decode(Response.self, from: body) else { throw OrcaCloudError.invalidResponse }
+        return result
+    }
+
     func profiles(accessToken: String) async throws -> [OrcaCloudProfile] {
         // An absent cursor requests a complete snapshot, matching desktop startup.
         // Never advance a cursor before the native catalog accepts its contents.

@@ -162,6 +162,72 @@ struct CloudAccountSmoke {
         await mfa.signOut()
         precondition(mfa.profiles.isEmpty)
         AccountFixtureProtocol.profileResponse = Data(#"{"upserts":[],"deletes":[],"next_cursor":0}"#.utf8)
+
+        stored = String(decoding: token, as: UTF8.self)
+        let pluginID = "00000000-0000-4000-8000-000000000013"
+        let pluginList = Data(#"{"data":[{"uuid":"\#(pluginID)","name":"Fixture plugin","version":"2.0"}]}"#.utf8)
+        let releaseList = Data(#"{"data":[{"version":"2.0","changelog":"Fixture release"}]}"#.utf8)
+        let plugins = OrcaCloudAccount(api: api, credentials: credentials, authentication: FixtureAuthentication())
+        precondition(plugins.signedIn && plugins.pluginInventory == nil)
+        refreshCount = 0
+        var subscriptionRequests = 0
+        var ownedRequests = 0
+        var changelogRequests = 0
+        AccountFixtureProtocol.handler = { request in
+            let authorization = request.value(forHTTPHeaderField: "Authorization")
+            switch request.url!.path {
+            case "/auth/v1/token":
+                refreshCount += 1
+                return (200, rotated, 0)
+            case "/api/v1/plugins/subscriptions":
+                subscriptionRequests += 1
+                if subscriptionRequests == 1 {
+                    precondition(authorization == "Bearer access-one")
+                    return (401, Data(), 0)
+                }
+                precondition(authorization == "Bearer access-two")
+                return (200, pluginList, 0)
+            case "/api/v1/plugins/mine":
+                ownedRequests += 1
+                precondition(authorization == "Bearer access-two")
+                return (200, pluginList, 0)
+            case "/api/v1/plugins/\(pluginID)/changelog":
+                changelogRequests += 1
+                precondition(authorization == "Bearer access-two")
+                return (200, releaseList, 0)
+            default: preconditionFailure("Unexpected plugin inventory request")
+            }
+        }
+        await plugins.loadPlugins()
+        precondition(plugins.pluginInventory?.count == 1 && plugins.pluginInventory?.first?.isOwned == true)
+        precondition(plugins.pluginInventory?.first?.isSubscribed == true && plugins.lastSynced == nil)
+        precondition(refreshCount == 1 && subscriptionRequests == 2 && ownedRequests == 1)
+        await plugins.loadPluginChangelog(pluginID)
+        await plugins.loadPluginChangelog(pluginID)
+        precondition(changelogRequests == 1 && plugins.pluginInventory?.first?.releases?.first?.version == "2.0")
+        let previousInventory = plugins.pluginInventory
+        AccountFixtureProtocol.handler = { request in
+            precondition(request.url!.path == "/api/v1/plugins/subscriptions")
+            return (503, Data("private cloud error".utf8), 0)
+        }
+        await plugins.loadPlugins()
+        precondition(plugins.pluginInventory == previousInventory && plugins.signedIn && !plugins.busy)
+        precondition(!plugins.pluginMessage.isEmpty && !plugins.pluginMessage.contains("private cloud error"))
+
+        var pendingPluginRequest = false
+        AccountFixtureProtocol.handler = { request in
+            if request.url!.path == "/auth/v1/logout" { return (204, Data(), 0) }
+            precondition(request.url!.path == "/api/v1/plugins/subscriptions")
+            pendingPluginRequest = true
+            return (401, Data(), 0.2)
+        }
+        let stalePluginRequest = Task { await plugins.loadPlugins() }
+        for _ in 0..<2000 where !pendingPluginRequest { try await Task.sleep(nanoseconds: 1_000_000) }
+        precondition(pendingPluginRequest)
+        await plugins.signOut()
+        await stalePluginRequest.value
+        precondition(!plugins.signedIn && !plugins.busy && plugins.pluginInventory == nil && plugins.pluginMessage.isEmpty && stored == nil)
+        print("PASS: plugin inventory and changelog reuse the native session, retry 401 once and clear on sign-out")
         print("PASS: account sync downloads printer and filament presets and clears them on sign-out")
         print("PASS: native login capabilities, email/SMS flows and no session persistence before MFA verification")
         print("PASS: account restore/sync, token rotation, 401 retry, transient failure, expired-session cleanup, cancel and logout races")

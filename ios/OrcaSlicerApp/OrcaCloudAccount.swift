@@ -26,6 +26,8 @@ final class OrcaCloudAccount: ObservableObject {
         return Set(entries.values)
     }
     @Published private(set) var printers: [OrcaCloudPrinter] = []
+    @Published private(set) var pluginInventory: [OrcaCloudPlugin]?
+    @Published private(set) var pluginMessage = ""
     @Published private(set) var busy = false
     @Published private(set) var signingIn = false
     @Published private(set) var lastSynced: Date?
@@ -208,24 +210,15 @@ final class OrcaCloudAccount: ObservableObject {
     }
 
     func sync() async {
-        guard !busy, var session = cloudSession else { return }
+        guard !busy, cloudSession != nil else { return }
         busy = true
         let current = generation
         defer { if generation == current { busy = false } }
         do {
-            if session.expiry.timeIntervalSinceNow < 60 {
-                session = try await refreshSession(session, generation: current)
-            }
-            var result: [OrcaCloudPrinter] = []
-            var downloadedProfiles: [OrcaCloudProfile] = []
-            do {
-                result = try await api.printers(accessToken: session.access_token)
-                downloadedProfiles = try await api.profiles(accessToken: session.access_token)
-            }
-            catch OrcaCloudError.http(401) {
-                session = try await refreshSession(session, generation: current)
-                result = try await api.printers(accessToken: session.access_token)
-                downloadedProfiles = try await api.profiles(accessToken: session.access_token)
+            let (result, downloadedProfiles) = try await withCloudAccess(generation: current) { token in
+                let printers = try await api.printers(accessToken: token)
+                guard generation == current else { throw CancellationError() }
+                return (printers, try await api.profiles(accessToken: token))
             }
             guard generation == current else { return }
             printers = result
@@ -237,6 +230,41 @@ final class OrcaCloudAccount: ObservableObject {
             guard generation == current else { return }
             // Preserve the local session on transient failures; never erase LAN keys.
             message = error.localizedDescription
+        }
+    }
+
+    func loadPlugins() async {
+        guard !busy, cloudSession != nil else { return }
+        busy = true
+        pluginMessage = ""
+        let current = generation
+        defer { if generation == current { busy = false } }
+        do {
+            let inventory = try await withCloudAccess(generation: current) { token in
+                try await api.pluginInventory(accessToken: token)
+            }
+            guard generation == current else { return }
+            pluginInventory = inventory
+        } catch {
+            if generation == current { pluginMessage = error.localizedDescription }
+        }
+    }
+
+    func loadPluginChangelog(_ id: String) async {
+        guard !busy, cloudSession != nil,
+              let index = pluginInventory?.firstIndex(where: { $0.id == id && $0.availability == .available && $0.releases == nil }) else { return }
+        busy = true
+        pluginMessage = ""
+        let current = generation
+        defer { if generation == current { busy = false } }
+        do {
+            let releases = try await withCloudAccess(generation: current) { token in
+                try await api.pluginChangelog(id: id, accessToken: token)
+            }
+            guard generation == current else { return }
+            pluginInventory?[index].releases = releases
+        } catch {
+            if generation == current { pluginMessage = error.localizedDescription }
         }
     }
 
@@ -298,10 +326,28 @@ final class OrcaCloudAccount: ObservableObject {
         displayName = ""
         printers = []
         profiles = []
+        pluginInventory = nil
+        pluginMessage = ""
         profileImportMessage = ""
         lastSynced = nil
         message = ""
         if let token { try? await api.logout(accessToken: token) }
+    }
+
+    private func withCloudAccess<Result>(generation current: UUID, operation: (String) async throws -> Result) async throws -> Result {
+        guard generation == current, var session = cloudSession else { throw CancellationError() }
+        if session.expiry.timeIntervalSinceNow < 60 {
+            session = try await refreshSession(session, generation: current)
+        }
+        let result: Result
+        do { result = try await operation(session.access_token) }
+        catch OrcaCloudError.http(401) {
+            guard generation == current else { throw CancellationError() }
+            session = try await refreshSession(session, generation: current)
+            result = try await operation(session.access_token)
+        }
+        guard generation == current else { throw CancellationError() }
+        return result
     }
 
     private func refreshSession(_ session: OrcaCloudSession, generation current: UUID) async throws -> OrcaCloudSession {
@@ -318,6 +364,8 @@ final class OrcaCloudAccount: ObservableObject {
             displayName = ""
             printers = []
             profiles = []
+            pluginInventory = nil
+            pluginMessage = ""
             profileImportMessage = ""
             lastSynced = nil
             message = String(localized: "Your cloud session has expired. Sign in again.")

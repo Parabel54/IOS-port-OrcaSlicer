@@ -24,6 +24,8 @@ Uploading local presets is an explicit action. The engine exports user presets, 
 
 Cloud registration of physical printers remains on the hosted service. Orca Cloud preset synchronization is separate from vendor cloud authentication and printer transports. Cloud tombstones do not automatically remove local profiles in this implementation.
 
+The Cloud plugins inventory uses the existing native Orca Cloud session. It combines subscriptions and owned plugins by service UUID and shows the cloud version, access status and release notes. Inventory and changelog reads are user initiated and reuse the native session refresh policy. Signing out clears the inventory. The Plugin Hub and public details open on `https://cloud.orcaslicer.com` in Safari. Plugin links are built from validated sharing tokens and the browser uses its own web session. Native G-code post-processing is configured separately in Process. Cloud plugin execution requires desktop OrcaSlicer.
+
 ## Touch interaction
 
 The viewport has explicit Orbit, Pan, Move, Rotate and Select modes, plus Fit. One pan recognizer owns one-finger input; SceneKit's competing default recognizers are disabled. Orbit preserves the current framing target, including after panning. Fit explicitly centers the model. Rotation scales with the available viewport width and height, with pitch clamped to avoid flipping. Changing modes cancels the prior gesture before transferring ownership. Pan unprojects screen displacement at the target depth using the actual SceneKit projection, then translates the camera and its target together. A two-finger pinch changes camera distance in every mode, keeps its centroid anchored at the target depth, and cancels an in-progress object drag.

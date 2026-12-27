@@ -77,6 +77,7 @@ struct CloudAPISmoke {
         let printers = try await api.printers(accessToken: account.access_token)
         precondition(printers.count == 2 && printers[0].online && printers[0].jobState == "printing")
         precondition(!printers[1].online && printers[1].access_role == "viewer")
+        try await checkPluginContracts(api)
         CloudFixtureProtocol.handler = { request in
             precondition(request.url!.path == "/api/v1/sync/pull" && request.httpMethod == "GET")
             precondition(request.url!.query == nil && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access")
@@ -177,5 +178,76 @@ struct CloudAPISmoke {
         precondition(mfa.user.id == account.user.id && mfa.refresh_token == "mfa-refresh")
         print("PASS: enabled-provider discovery, email/password, SMS, organization SSO and MFA protocol requests")
         print("PASS: native PKCE, callback validation, token exchange/rotation, absolute expiry, printer sync and HTTP failures")
+    }
+
+    private static func checkPluginContracts(_ api: OrcaCloudAPI) async throws {
+        let shared = "00000000-0000-4000-8000-00000000000a"
+        let missing = "00000000-0000-4000-8000-00000000000b"
+        let restricted = "00000000-0000-4000-8000-00000000000c"
+        let additionalOwner = "00000000-0000-4000-8000-00000000000d"
+        var offsets: [String] = []
+        CloudFixtureProtocol.handler = { request in
+            let url = request.url!
+            precondition(url.scheme == "https" && url.host == "api.orcaslicer.com" && request.httpMethod == "GET")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access")
+            precondition(request.value(forHTTPHeaderField: "apikey") == OrcaCloudEndpoints.publicKey)
+            let query = Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value ?? "") })
+            if url.path == "/api/v1/plugins/subscriptions" {
+                precondition(query == ["include": "changelog"])
+                return (200, Data("""
+                {"data":[{"uuid":"\(shared.uppercased())","name":"Sample plugin","version":"1.0","sharing_token":"public-plugin_42",
+                          "changelog":[{"version":"0.9","changelog":"Old release","created_time":10},{"version":"1.0","changelog":"New release","created_time":20}]}],
+                 "not_found":["\(missing)"],"unauthorised":["\(restricted)"]}
+                """.utf8))
+            }
+            precondition(url.path == "/api/v1/plugins/mine" && query["include"] == "changelog" && query["limit"] == "100")
+            let offset = query["offset"]!
+            offsets.append(offset)
+            if offset == "0" {
+                var owned = [["id": shared, "version": "1.1"]]
+                for number in 1..<100 {
+                    owned.append(["id": String(format: "00100000-0000-4000-8000-%012d", number)])
+                }
+                return (200, try JSONSerialization.data(withJSONObject: ["data": owned, "next_offset": 100]))
+            }
+            precondition(offset == "100")
+            return (200, Data("""
+            {"data":[{"id":"\(additionalOwner)","name":"Another plugin","sharing_token":"https://other.example/"}],"next_offset":null}
+            """.utf8))
+        }
+        let plugins = try await api.pluginInventory(accessToken: "fixture-access")
+        precondition(offsets == ["0", "100"] && plugins.count == 103)
+        let ownedSubscription = plugins.first { $0.id == shared }!
+        precondition(ownedSubscription.isOwned && ownedSubscription.isSubscribed && ownedSubscription.availability == .available)
+        precondition(ownedSubscription.version == "1.1" && ownedSubscription.releases?.map(\.version) == ["1.0", "0.9"])
+        precondition(ownedSubscription.detailsURL?.absoluteString == "https://cloud.orcaslicer.com/p/public-plugin_42")
+        precondition(plugins.first { $0.id == missing }?.availability == .notFound)
+        precondition(plugins.first { $0.id == restricted }?.availability == .unauthorized)
+        precondition(plugins.first { $0.id == additionalOwner }?.detailsURL == nil)
+        precondition(OrcaCloudEndpoints.pluginHub.absoluteString == "https://cloud.orcaslicer.com/app/plugins/plugin-hub")
+        for token in ["", ".", "..", "path/escape", "%2fpath", "token?x=y", "token#fragment", "x\\y", "//another.example", "á", "name@host", "https://another.example"] {
+            precondition(OrcaCloudEndpoints.pluginDetails(sharingToken: token) == nil)
+        }
+        CloudFixtureProtocol.handler = { request in
+            precondition(request.url!.path == "/api/v1/plugins/\(shared)/changelog" && request.url!.query == "limit=100")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access")
+            return (200, Data("""
+            {"data":[{"plugin_id":"\(shared)","version":"1.1","changelog":"Current release","created_time":30}]}
+            """.utf8))
+        }
+        let releases = try await api.pluginChangelog(id: shared, accessToken: "fixture-access")
+        precondition(releases.count == 1 && releases[0].version == "1.1" && releases[0].changelog == "Current release")
+        do { _ = try await api.pluginChangelog(id: "../subscriptions", accessToken: "fixture-access"); preconditionFailure("Invalid ID accepted") }
+        catch OrcaCloudError.invalidResponse {}
+        CloudFixtureProtocol.handler = { _ in (200, Data(#"{"data":[{"uuid":"malformed"}]}"#.utf8)) }
+        do { _ = try await api.pluginInventory(accessToken: "fixture-access"); preconditionFailure("Malformed plugin inventory accepted") }
+        catch OrcaCloudError.invalidResponse {}
+        CloudFixtureProtocol.handler = { _ in (200, Data(#"{"data":[{"uuid":"\#(shared)"},{"id":"\#(shared.uppercased())"}]}"#.utf8)) }
+        do { _ = try await api.pluginInventory(accessToken: "fixture-access"); preconditionFailure("Duplicate subscription rows accepted") }
+        catch OrcaCloudError.invalidResponse {}
+        CloudFixtureProtocol.handler = { _ in (403, Data("private cloud error".utf8)) }
+        do { _ = try await api.pluginInventory(accessToken: "fixture-access"); preconditionFailure("Denied inventory accepted") }
+        catch OrcaCloudError.http(403) {}
+        print("PASS: cloud plugin endpoints, owned pagination, merged subscriptions, access status, changelog and fixed HTTPS links")
     }
 }
