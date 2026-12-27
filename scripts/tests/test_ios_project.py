@@ -407,17 +407,23 @@ class AppResourceAuditTests(unittest.TestCase):
                 ('iphoneos', 'arm64', 'arm64', 'IOSSIMULATOR', False),
             ):
                 with self.subTest(sdk=sdk, arch=arch, actual_arch=actual_arch, platform=platform):
+                    dependency = '/usr/lib/libc++.1.dylib'
                     def output(command, **kwargs):
                         if command[:3] == ['xcrun', 'lipo', '-archs']:
                             return actual_arch + '\n'
                         if command[:3] == ['xcrun', 'vtool', '-show-build']:
                             return ' platform ' + platform + '\n'
                         self.assertEqual(command[:2], ['otool', '-L'])
-                        return 'OrcaSlicer:\n /usr/lib/libc++.1.dylib (compatibility version 1.0)\n'
+                        return f'OrcaSlicer:\n {dependency} (compatibility version 1.0)\n'
                     argv = ['audit', str(app), sdk, '--arch', arch]
                     with mock.patch.object(sys, 'argv', argv), mock.patch.object(audit.subprocess, 'check_output', side_effect=output):
                         if passes:
                             audit.main()
+                            if sdk == 'iphonesimulator':
+                                # Native 158 aborted in dyld before UIApplicationMain.
+                                dependency = '/usr/lib/swift/libswiftWebKit.dylib'
+                                with self.assertRaisesRegex(SystemExit, 'Unsupported Swift WebKit overlay'):
+                                    audit.main()
                         else:
                             with self.assertRaises(SystemExit):
                                 audit.main()

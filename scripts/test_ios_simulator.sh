@@ -12,6 +12,15 @@ source "$ROOT/scripts/ios_simulator_helpers.sh"
 SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 TEST_DIR="$ROOT/build_logs/simulator-smoke"
 mkdir -p "$TEST_DIR"
+# Check the exact linked binary first, before generating large fixtures or
+# booting CoreSimulator. Keep the result even when dyld prevents a launch.
+APP_BUNDLE="$ROOT/build-ios-app/Build/Products/Release-iphonesimulator/OrcaSlicer.app"
+{
+  git -C "$ROOT" rev-parse HEAD
+  shasum -a 256 "$APP_BUNDLE/OrcaSlicer"
+  otool -L "$APP_BUNDLE/OrcaSlicer"
+  python3 "$ROOT/scripts/audit_ios_app.py" "$APP_BUNDLE" iphonesimulator --arch "$ARCH" --require-plugins
+} 2>&1 | tee "$TEST_DIR/preflight.log"
 python3 "$ROOT/scripts/make_ios_3mf_fixture.py" "$TEST_DIR/orca-project.3mf" --padding-mib 100 --mesh-subdivisions 600
 python3 - "$TEST_DIR/dense-mesh.3mf" <<'PYMESH'
 import sys
@@ -40,7 +49,6 @@ PHONE="$(ios_test_phone "$RUNTIME")"
   uname -m
 } | tee "$TEST_DIR/simulator-target.txt"
 DEVICE="$(ios_test_run 120 xcrun simctl create OrcaEngineSmoke "$PHONE" "$RUNTIME")"
-APP_BUNDLE="$ROOT/build-ios-app/Build/Products/Release-iphonesimulator/OrcaSlicer.app"
 cleanup() {
   smoke_exit=$?
   if [[ "$smoke_exit" != 0 ]]; then
@@ -82,7 +90,6 @@ trap cleanup EXIT
 ios_test_run 120 xcrun simctl boot "$DEVICE"
 ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot-$DEVICE.log"
 # Capture the built app before the independent native CLI smoke test can fail.
-python3 "$ROOT/scripts/audit_ios_app.py" "$APP_BUNDLE" iphonesimulator --arch "$ARCH"
 codesign --force --deep --sign - "$APP_BUNDLE"
 ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
 APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
