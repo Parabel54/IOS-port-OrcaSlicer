@@ -208,7 +208,8 @@ class DesktopMenusTests(unittest.TestCase):
                 'top = "Top"', 'bottom = "Bottom"', 'plate = "Plate"',
             )),
             (read(CLOUD), 'var body: some View', ('await account.sync()', 'pluginSection')),
-            (read(CLOUD), 'private var pluginSection:', ('Browse Plugin Hub', 'await account.loadPlugins()')),
+            (read(CLOUD), 'private var pluginSection:',
+             ('CloudPluginInventory(account: account',) if read is read_tree else ('Browse Plugin Hub', 'await account.loadPlugins()')),
         ):
             with self.subTest(entry=declaration):
                 entry = code_body(source, declaration)
@@ -221,6 +222,15 @@ class DesktopMenusTests(unittest.TestCase):
         self.assertTrue({'3mf', 'stl', 'step', 'svg', 'obj', 'amf'} <= extensions)
         self.assertNotIn('zip', extensions, 'Generic Open must preserve preset ZIP routing')
         if read is read_tree:
+            cloud = read(CLOUD)
+            inventory = code_body(cloud, 'struct CloudPluginInventory:')
+            for anchor in ('Browse Plugin Hub', 'await account.loadPlugins()', 'account.loadPluginChangelog('):
+                self.assertIn(anchor, inventory)
+            manager = code_body(cloud, 'struct PluginManagerView:')
+            for anchor in ('BundledPlugin.allCases.filter', 'CloudPluginInventory(', 'PluginManagerRow('):
+                self.assertIn(anchor, manager)
+            self.assertIn('showPlugins = true', code_body(app, 'private var fileProjectMenu:'))
+            self.assertIn('PluginManagerView(engine: engine, account: cloudAccount)', app)
             self.assertIn('engine.recentModelPaths', app)
             calibration = code_body(app, 'private var calibrationSheet:')
             pressure = code_body(app, 'private var pressureAdvanceSection:')

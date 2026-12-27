@@ -140,6 +140,12 @@ enum NativePostProcessing {
     }
 
     static func bundledPluginSmokeTest() -> Bool {
+        let plugins = BundledPlugin.allCases
+        guard let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil),
+              plugins.allSatisfy({ $0.isInstalled(in: library) }),
+              plugins.filter({ $0.matches(" fUzZy  ") }) == [.fuzzy],
+              Set(plugins.compactMap(\.activationKey)).count == 3,
+              BundledPlugin.dock.activationKey == nil else { return false }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gcode")
         defer { try? FileManager.default.removeItem(at: file) }
         do {
@@ -330,3 +336,55 @@ enum NativePostProcessing {
         return keep.sorted().map { points[$0] }
     }
 }
+
+#if ORCA_BUNDLED_PLUGINS
+/// Only audited modules shipped with the app have executable entries here.
+/// A subscription with an identical display name must never resolve to a local module.
+enum BundledPlugin: String, CaseIterable, Identifiable {
+    case dock = "Dock Panel Demo"
+    case fuzzy = "Fuzzy Slices"
+    case stamp = "G-code Stamp"
+    case inset = "Inset Every Slice"
+
+    var id: String { rawValue }
+
+    var module: String {
+        switch self {
+        case .dock: return "orca_dock_panel_plugin_any.py"
+        case .fuzzy: return "orca_fuzzy_slices_plugin_any.py"
+        case .stamp: return "orca_gcode_stamp_plugin_any.py"
+        case .inset: return "orca_inset_plugin_any.py"
+        }
+    }
+
+    var version: String {
+        switch self {
+        case .dock: return "0.0.1"
+        case .fuzzy, .stamp: return "0.01"
+        case .inset: return "0.02"
+        }
+    }
+
+    var activationKey: String? {
+        switch self {
+        case .dock: return nil
+        case .fuzzy: return NativePostProcessing.fuzzyEnabledKey
+        case .stamp: return NativePostProcessing.stampEnabledKey
+        case .inset: return NativePostProcessing.insetEnabledKey
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || rawValue.localizedStandardContains(trimmed)
+            || version.localizedStandardContains(trimmed) || module.localizedStandardContains(trimmed)
+    }
+
+    func isInstalled(in library: URL?) -> Bool {
+        guard let library else { return false }
+        return [module, "orca.py"].allSatisfy {
+            FileManager.default.isReadableFile(atPath: library.appendingPathComponent($0).path)
+        }
+    }
+}
+#endif

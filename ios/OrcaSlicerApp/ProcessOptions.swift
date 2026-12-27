@@ -2157,17 +2157,6 @@ enum DesktopSettings {
 
 /// Native hook configuration writes the same post_process field desktop Orca uses.
 struct NativeProcessingPanel: View {
-    #if ORCA_BUNDLED_PLUGINS
-    @AppStorage(NativePostProcessing.insetEnabledKey) private var insetEnabled = false
-    @AppStorage(NativePostProcessing.insetDistanceKey) private var insetMM = 1.0
-    @AppStorage(NativePostProcessing.fuzzyEnabledKey) private var fuzzyEnabled = false
-    @AppStorage(NativePostProcessing.fuzzyThicknessKey) private var fuzzyThickness = 0.3
-    @AppStorage(NativePostProcessing.fuzzyDistanceKey) private var fuzzyDistance = 0.8
-    @AppStorage(NativePostProcessing.fuzzyHolesKey) private var fuzzyHoles = true
-    @AppStorage(NativePostProcessing.fuzzySkipFirstKey) private var fuzzySkipFirst = true
-    @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
-    @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
-    #endif
     @ObservedObject var engine: OrcaEngine
     @State private var commands = ""
     @State private var message = ""
@@ -2200,7 +2189,36 @@ struct NativeProcessingPanel: View {
                 Link("Zmod source and documentation", destination: URL(string: "https://github.com/ghzserg/zmod_preprocess")!)
             }
             #if ORCA_BUNDLED_PLUGINS
-            Section("Layer geometry plugin") {
+            BundledPluginControls(engine: engine, selection: nil)
+                .disabled(engine.sessionBusy || engine.presetsLoading || engine.sliceRunning)
+            #endif
+            Section("Desktop plugin compatibility") {
+                Text("Cloud packages, arbitrary scripts and desktop libraries cannot run here. Unsupported script commands stop export with an error.")
+            }
+            if !message.isEmpty { Text(message).font(.caption) }
+        }.navigationTitle("Post-processing plugins")
+            .onAppear { commands = engine.postProcessingScripts().joined(separator: "\n") }
+    }
+}
+
+#if ORCA_BUNDLED_PLUGINS
+/// Process and the plugin manager share settings, defaults and slice invalidation.
+struct BundledPluginControls: View {
+    @ObservedObject var engine: OrcaEngine
+    let selection: BundledPlugin?
+    @AppStorage(NativePostProcessing.insetEnabledKey) private var insetEnabled = false
+    @AppStorage(NativePostProcessing.insetDistanceKey) private var insetMM = 1.0
+    @AppStorage(NativePostProcessing.fuzzyEnabledKey) private var fuzzyEnabled = false
+    @AppStorage(NativePostProcessing.fuzzyThicknessKey) private var fuzzyThickness = 0.3
+    @AppStorage(NativePostProcessing.fuzzyDistanceKey) private var fuzzyDistance = 0.8
+    @AppStorage(NativePostProcessing.fuzzyHolesKey) private var fuzzyHoles = true
+    @AppStorage(NativePostProcessing.fuzzySkipFirstKey) private var fuzzySkipFirst = true
+    @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
+    @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
+
+    var body: some View {
+        if selection == nil || selection == .inset {
+            Section("Inset Every Slice") {
                 Toggle("Inset Every Slice", isOn: $insetEnabled)
                     .accessibilityIdentifier("plugin-inset")
                     .onChange(of: insetEnabled) { _ in engine.layerPluginChanged() }
@@ -2212,6 +2230,8 @@ struct NativeProcessingPanel: View {
                 }
                 Text("Shrinks the sliced contours of every part before walls and infill. Thin features can disappear. This applies to all plates and presets on this device. Check Preview before printing.")
             }
+        }
+        if selection == nil || selection == .fuzzy {
             Section("Fuzzy Slices") {
                 Toggle("Fuzzy Slices", isOn: $fuzzyEnabled)
                     .accessibilityIdentifier("plugin-fuzzy-slices")
@@ -2232,21 +2252,20 @@ struct NativeProcessingPanel: View {
                 }
                 Text("Jitters the slice contours before walls and infill on all plates. Review Preview before printing.")
             }
-            Section("Bundled plugins") {
+        }
+        if selection == nil || selection == .stamp {
+            Section("G-code Stamp") {
                 Toggle("G-code Stamp", isOn: $stampEnabled)
                     .accessibilityIdentifier("plugin-gcode-stamp")
+                    .onChange(of: stampEnabled) { _ in engine.layerPluginChanged() }
                 if stampEnabled {
                     TextField("Comment (optional)", text: $stampText)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .onChange(of: stampText) { _ in engine.layerPluginChanged() }
                 }
-                Text("Orca’s Python example adds a comment after the first line. It runs after the scripts above on each new slice. This setting applies across presets on this device.")
+                Text("Orca’s Python example adds a comment after the first line. It runs after process scripts on each new slice. This setting applies across presets on this device.")
             }
-            #endif
-            Section("Desktop plugin compatibility") {
-                Text("Cloud packages, arbitrary scripts and desktop libraries cannot run here. Unsupported script commands stop export with an error.")
-            }
-            if !message.isEmpty { Text(message).font(.caption) }
-        }.navigationTitle("Post-processing plugins")
-            .onAppear { commands = engine.postProcessingScripts().joined(separator: "\n") }
+        }
     }
 }
+#endif

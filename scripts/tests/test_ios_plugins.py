@@ -1,6 +1,7 @@
 """Package integrity and behavior of the actual bundled desktop plugins."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,19 @@ spec.loader.exec_module(packager)
 
 
 class PluginTests(unittest.TestCase):
+    def test_manager_describes_exactly_the_packaged_desktop_scripts(self):
+        native = (ROOT / "ios/OrcaSlicerApp/NativePostProcessing.swift").read_text()
+        catalog = native.split("enum BundledPlugin: String", 1)[1]
+        scripts = dict(re.findall(r'case \.(\w+): return "([\w]+_plugin_any.py)"', catalog))
+        self.assertCountEqual(scripts.values(), packager.PLUGINS)
+        for identifier, filename in scripts.items():
+            with self.subTest(plugin=identifier):
+                metadata = dict(re.findall(r'^# (name|version|author) = "([^"]+)"$',
+                                           (ROOT / "sandboxes" / filename).read_text(), re.M))
+                self.assertIn(f'case {identifier} = "{metadata["name"]}"', catalog)
+                self.assertEqual(metadata["author"], "OrcaSlicer")
+                self.assertRegex(catalog, rf'case [^:]*\.{identifier}[^:]*: return "{re.escape(metadata["version"])}"')
+
     def test_incorrect_archive_is_rejected_before_extraction(self):
         with tempfile.TemporaryDirectory() as root:
             archive = Path(root) / 'support.tar.gz'

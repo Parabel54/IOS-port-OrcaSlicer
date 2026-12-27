@@ -96,6 +96,7 @@ struct OrcaRootView: View {
     @State private var confirmPlateDeletion = false
     @State private var showMeasurements = false
     @State private var showMeshTools = false
+    @State private var showPlugins = false
     @State private var showDockPanel = false
     @State private var showModelLibrary = false
     @State private var primitiveKind = 0
@@ -439,6 +440,9 @@ struct OrcaRootView: View {
             .task { await finishPrinterOSLogin(login) }
         }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+        .sheet(isPresented: $showPlugins) {
+            PluginManagerView(engine: engine, account: cloudAccount)
+        }
         .sheet(isPresented: $showDockPanel) {
             BundledDockPanel(plate: { engine.pluginPlate() }, dismiss: { showDockPanel = false })
                 .presentationDetents([.medium, .large])
@@ -1005,6 +1009,7 @@ struct OrcaRootView: View {
         add("configuration", String(localized: "Show Configuration Folder"), String(localized: "Help"), "Files paths data") { desktopHelp = .configuration }
         add("about", String(localized: "About OrcaSlicer"), String(localized: "Help")) { showAbout = true }
         #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+        add("plugins", String(localized: "Plugins"), String(localized: "Files"), "manage configure cloud") { showPlugins = true }
         add("plugin.dock", String(localized: "Dock Panel Demo"), String(localized: "Plugins")) { showDockPanel = true }
         #endif
         return actions
@@ -4076,11 +4081,14 @@ struct OrcaRootView: View {
             ])
             var sections = [models]
             #if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+            let manage = UIAction(title: String(localized: "Plugins…"), image: UIImage(systemName: "puzzlepiece.extension")) { _ in
+                showPlugins = true
+            }
             let panel = UIAction(title: String(localized: "Dock Panel Demo"), image: UIImage(systemName: "list.bullet.rectangle"),
                                  attributes: engine.sessionBusy || engine.presetsLoading || isSlicing ? .disabled : []) { _ in
                 showDockPanel = true
             }
-            sections.append(UIMenu(title: String(localized: "Plugins"), options: .displayInline, children: [panel]))
+            sections.append(UIMenu(title: String(localized: "Plugins"), options: .displayInline, children: [manage, panel]))
             #endif
             var presets: [UIMenuElement] = [
                 UIAction(title: "Import process preset…") { _ in requestDocumentPicker(.settings(preset: 0)) },
@@ -6752,7 +6760,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
+        slicedPlateUploadReview != nil || documentPicker != nil || reviewingReplacement || showSpeedDial || showDialArrange || modelZIPArchive != nil || layerEditor != nil || showRecent || confirmNewProject || showProjectName || showPublish3MF || showSceneBenchmark || showPlugins || showDockPanel || showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || wizardRequestedFromPreferences || showAbout || showShortcuts || networkHelp != nil || desktopHelp != nil
     }
 
     private func importCloudPresetsIfReady() {

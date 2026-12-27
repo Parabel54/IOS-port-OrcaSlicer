@@ -39,7 +39,7 @@ Desktop `init_menubar_as_editor` builds the Recent files, Import and Export subm
 | `File → Open Speed Dial` | macOS | Partial. Tap search in the title bar or press ⌘K to find workspace actions, pin favorites and repeat recent actions. The bundled Dock Panel Demo asks for confirmation. Plugin discovery, wiki results, parameters and deep settings search remain open. Process settings search covers configuration keys only. |
 | `File → Preset Bundle` | macOS | Partial. Files handles preset bundle import and user-catalog export. There is no dedicated local and subscribed bundle manager with bundle-level removal. |
 | `File → Sync Presets` | macOS | Available. **Device → Orca Cloud → Sync printers and presets** uses account sync and imports profiles into the native catalog. |
-| `File → Plugins` | macOS | Partial. Orca Cloud shows account plugin inventory and opens Plugin Hub. Bundled builds expose **Dock Panel Demo** and **G-code Stamp**. There is no desktop installer, downloaded Python plugin runtime or plugin terminal. |
+| `File → Plugins` | macOS | Partial. **Files → Plugins** and Speed Dial open a searchable manager. Configure and run bundled plugins or view Cloud subscriptions and release notes. Installation of downloaded code, its dependencies and desktop terminal access remain unavailable. |
 | `File → Quit` | Windows, Linux | Missing. There is no in-app desktop Quit command. |
 | `OrcaSlicer → Quit` | macOS | Missing. The iOS app uses system lifecycle controls. |
 
@@ -129,4 +129,4 @@ On macOS, About and Preferences live in the application menu. Other platforms pl
 | `Topbar dropdown → Open Speed Dial` | Windows, Linux | Partial. Tap search in the title bar or press ⌘K to find workspace actions, pin favorites and repeat recent actions. The bundled Dock Panel Demo asks for confirmation. Plugin discovery, wiki results, parameters and deep settings search remain open. |
 | `Topbar dropdown → Preset Bundle` | Windows, Linux | Partial. File import and user-catalog export substitute for the individual bundle manager. |
 | `Topbar dropdown → Sync Presets` | Windows, Linux | Available. **Device → Orca Cloud → Sync printers and presets**. |
-| `Topbar dropdown → Plugins` | Windows, Linux | Partial. Account plugin inventory, Plugin Hub browsing and bundled hooks are reachable. There is no downloadable plugin runtime or plugin manager parity. |
+| `Topbar dropdown → Plugins` | Windows, Linux | Partial. **Files → Plugins** and Speed Dial open a searchable manager. Configure and run bundled plugins or view Cloud subscriptions and release notes. Installation of downloaded code, its dependencies and desktop terminal access remain unavailable. |

@@ -1,5 +1,9 @@
 # Bundled iOS plugin host
 
+Open **Files → Plugins** or search for Plugins in Speed Dial. The Installed tab searches the app's four scripts by name, filename or version. The switches and per-plugin configuration share the same device preferences as Process. Changing a slice setting clears stale output. Open a row to review its version, access and script availability. Dock Panel Demo runs on demand. Diagnostics check for readable resources. Execution is tested separately.
+
+The Orca Cloud tab shares the account inventory, release notes and Hub links with Device. A matching display name cannot activate a subscription. Cloud scripts need a separate compatibility review and packaging before they can use this host.
+
 OrcaSlicer includes the bundled [G-code Stamp](../../sandboxes/orca_gcode_stamp_plugin_any.py). Its original Python source registers with the host and supplies the stamp settings. A build with bundled plugins exposes its toggle and optional comment in Process → Post-processing plugins. The toggle defaults to off. Settings persist on this device independently of the process preset. The cloud inventory continues to display account ownership and subscriptions independently.
 
 ## Dock Panel Demo
@@ -40,7 +44,7 @@ python3 ios/generate_xcodeproj.py --require-engine iphoneos --with-bundled-plugi
 
 The staging tool verifies SHA-256 against the pinned [BeeWare Python 3.13 iOS support package](https://github.com/beeware/Python-Apple-support/releases/tag/3.13-b20). It copies one iOS framework slice, selected pure Python modules and their license. No native Python extension modules or desktop executables are included. The app audit checks the interpreter's identity, platform, architecture, dependencies and bundled source bytes. The standard source-only project can be generated without the plugin flag.
 
-`bash scripts/test_ios_plugin_host.sh` runs a host embedding test with a local CPython development installation and exercises all three desktop samples and the streaming adapter. The renderer test opens the actual WebKit page and checks Unicode, HTML escaping, part counts, refresh and close. The linked app UI test opens the plugin on imported geometry, hides and reopens it, then closes it. The simulator workflow separately links the iOS framework and checks the Swift entry point, the streaming adapter and a final Zmod checksum. Confirm a passing source-matched receipt and package audit before relying on an iOS build.
+`bash scripts/test_ios_plugin_host.sh` runs a host embedding test with a local CPython development installation and exercises all four desktop samples and the streaming adapter. The renderer test opens the actual WebKit page and checks Unicode, HTML escaping, part counts, refresh and close. The linked app UI test opens the plugin on imported geometry, hides and reopens it, then closes it. The simulator workflow separately links the iOS framework and checks the Swift entry point, the streaming adapter and a final Zmod checksum. Confirm a passing source-matched receipt and package audit before relying on an iOS build.
 
 ## Remaining compatibility
 

@@ -10,13 +10,6 @@ struct CloudAccountPanel: View {
     @State private var phone = ""
     @State private var verificationCode = ""
     @State private var organizationDomain = ""
-    @State private var pluginBrowser: PluginBrowser?
-
-    private struct PluginBrowser: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
-
     var body: some View {
         AnyView(VStack(alignment: .leading, spacing: 10) {
             Text("Orca Cloud").font(.headline)
@@ -81,7 +74,6 @@ struct CloudAccountPanel: View {
             if account.signingIn || account.needsMFACode || account.pendingPhone != nil { Button("Cancel sign-in") { account.cancelSignIn() } }
             if !account.message.isEmpty { Text(account.message).font(.caption) }
         })
-        .sheet(item: $pluginBrowser) { ConnectionBrowser(url: $0.url) }
         .task(id: account.signedIn) {
             if !account.signedIn { await account.loadLoginMethods() }
         }
@@ -89,89 +81,8 @@ struct CloudAccountPanel: View {
 
     private var pluginSection: some View {
         DisclosureGroup("Cloud plugins") {
-            VStack(alignment: .leading, spacing: 10) {
-                Group {
-                    #if ORCA_BUNDLED_PLUGINS
-                    Text("Run Dock Panel Demo from the Files menu. Configure Inset Every Slice and G-code Stamp in Process. Downloaded cloud plugins still require desktop OrcaSlicer.")
-                    #else
-                    Text("Configure native G-code post-processing in Process. Cloud plugins still require desktop OrcaSlicer.")
-                    #endif
-                }
-                .font(.caption).foregroundStyle(.secondary)
-                Button {
-                    pluginBrowser = PluginBrowser(url: OrcaCloudEndpoints.pluginHub)
-                } label: {
-                    Label("Browse Plugin Hub", systemImage: "safari")
-                }
-                Button {
-                    Task { await account.loadPlugins() }
-                } label: {
-                    if account.pluginInventory == nil { Text("Load plugin inventory") }
-                    else { Text("Refresh plugin inventory") }
-                }
-                .disabled(account.busy)
-                if !account.pluginMessage.isEmpty { Text(account.pluginMessage).font(.caption) }
-                if let inventory = account.pluginInventory {
-                    if inventory.isEmpty {
-                        Text("This account has no owned or subscribed cloud plugins.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(inventory) { plugin in
-                        pluginRow(plugin)
-                    }
-                }
-            }
-            .padding(.vertical, 6)
+            CloudPluginInventory(account: account, query: "")
         }
-    }
-
-    private func pluginRow(_ plugin: OrcaCloudPlugin) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let name = plugin.name, !name.isEmpty {
-                Text(verbatim: name).font(.subheadline.bold())
-            } else {
-                Text(verbatim: plugin.id).font(.subheadline.bold())
-            }
-            HStack(spacing: 8) {
-                if plugin.isOwned { Text("Owned") }
-                if plugin.isSubscribed { Text("Subscribed") }
-                if let version = plugin.version, !version.isEmpty { Text("Cloud version \(version)") }
-            }
-            .font(.caption).foregroundStyle(.secondary)
-            switch plugin.availability {
-            case .available: Text("Available on Orca Cloud").font(.caption)
-            case .notFound: Text("Unavailable on Orca Cloud").font(.caption)
-            case .unauthorized: Text("Cloud access denied").font(.caption)
-            }
-            if let url = plugin.detailsURL {
-                Button {
-                    pluginBrowser = PluginBrowser(url: url)
-                } label: {
-                    Label("View on Orca Cloud", systemImage: "safari")
-                }
-            }
-            if let releases = plugin.releases {
-                if !releases.isEmpty {
-                    DisclosureGroup("Changelog") {
-                        ForEach(Array(releases.enumerated()), id: \.offset) { _, release in
-                            VStack(alignment: .leading, spacing: 4) {
-                                if let version = release.version { Text(verbatim: version).bold() }
-                                if let notes = release.changelog { Text(verbatim: notes) }
-                            }
-                            .font(.caption)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                        }
-                    }
-                } else {
-                    Text("No releases in the changelog.").font(.caption).foregroundStyle(.secondary)
-                }
-            } else if plugin.availability == .available {
-                Button("Load changelog") { Task { await account.loadPluginChangelog(plugin.id) } }
-                    .disabled(account.busy)
-            }
-        }
-        .padding(.vertical, 6)
     }
 
     private var loginMethods: AnyView {
@@ -223,3 +134,251 @@ struct CloudAccountPanel: View {
         }.disabled(account.busy))
     }
 }
+
+/// Shared by the account panel and Files. A cloud subscription is independent
+/// of the Python capabilities reviewed and packaged with this app.
+struct CloudPluginInventory: View {
+    @ObservedObject var account: OrcaCloudAccount
+    let query: String
+    @State private var pluginBrowser: PluginBrowser?
+
+    private struct PluginBrowser: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Cloud subscriptions and release notes are available here. Run downloaded plugins on desktop OrcaSlicer.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button {
+                pluginBrowser = PluginBrowser(url: OrcaCloudEndpoints.pluginHub)
+            } label: {
+                Label("Browse Plugin Hub", systemImage: "safari")
+            }
+            if !account.signedIn {
+                Text("Sign in under Device → Orca Cloud to see your subscriptions.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                inventorySection
+            }
+        }
+        .padding(.vertical, 6)
+        .buttonStyle(.borderless)
+        .sheet(item: $pluginBrowser) { ConnectionBrowser(url: $0.url) }
+    }
+
+    @ViewBuilder private var inventorySection: some View {
+        Button {
+            Task { await account.loadPlugins() }
+        } label: {
+            if account.pluginInventory == nil { Text("Load plugin inventory") }
+            else { Text("Refresh plugin inventory") }
+        }
+        .disabled(account.busy)
+        if !account.pluginMessage.isEmpty { Text(account.pluginMessage).font(.caption) }
+        if let inventory = account.pluginInventory {
+            if inventory.isEmpty {
+                Text("This account has no owned or subscribed cloud plugins.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            let matches = inventory.filter {
+                query.isEmpty || [$0.name, $0.version, $0.id].compactMap { $0 }.joined(separator: " ").localizedStandardContains(query)
+            }
+            if !inventory.isEmpty && matches.isEmpty {
+                Text("No matching cloud plugins").font(.caption)
+            }
+            ForEach(matches) { plugin in
+                pluginRow(plugin)
+            }
+        }
+    }
+
+    private func pluginRow(_ plugin: OrcaCloudPlugin) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let name = plugin.name, !name.isEmpty {
+                Text(verbatim: name).font(.subheadline.bold())
+            } else {
+                Text(verbatim: plugin.id).font(.subheadline.bold())
+            }
+            HStack(spacing: 8) {
+                if plugin.isOwned { Text("Owned") }
+                if plugin.isSubscribed { Text("Subscribed") }
+                if let version = plugin.version, !version.isEmpty { Text("Cloud version \(version)") }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            switch plugin.availability {
+            case .available: Text("Available on Orca Cloud").font(.caption)
+            case .notFound: Text("Unavailable on Orca Cloud").font(.caption)
+            case .unauthorized: Text("Cloud access denied").font(.caption)
+            }
+            if let url = plugin.detailsURL {
+                Button {
+                    pluginBrowser = PluginBrowser(url: url)
+                } label: {
+                    Label("View on Orca Cloud", systemImage: "safari")
+                }
+            }
+            if let releases = plugin.releases {
+                if !releases.isEmpty {
+                    DisclosureGroup("Changelog") {
+                        ForEach(Array(releases.enumerated()), id: \.offset) { _, release in
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let version = release.version { Text(verbatim: version).bold() }
+                                if let notes = release.changelog { Text(verbatim: notes) }
+                            }
+                            .font(.caption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } else {
+                    Text("No releases in the changelog.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if plugin.availability == .available {
+                Button("Load changelog") { Task { await account.loadPluginChangelog(plugin.id) } }
+                    .disabled(account.busy)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+#if ORCA_BUNDLED_PLUGINS && ORCA_LINKED
+struct PluginManagerView: View {
+    @ObservedObject var engine: OrcaEngine
+    @ObservedObject var account: OrcaCloudAccount
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var showCloud = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Picker("Source", selection: $showCloud) {
+                    Text("Installed").tag(false)
+                    Text("Orca Cloud").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if showCloud {
+                    CloudPluginInventory(account: account, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    let matches = BundledPlugin.allCases.filter { $0.matches(query) }
+                    if matches.isEmpty { Text("No matching installed plugins") }
+                    ForEach(matches) { plugin in
+                        PluginManagerRow(engine: engine, plugin: plugin)
+                    }
+                    Section {
+                        NavigationLink("G-code scripts and Zmod") { NativeProcessingPanel(engine: engine) }
+                    } footer: {
+                        Text("Enabled plugins apply to new slices on this device. Changes to slicing plugins clear the previous slice. Check Preview before sending a job.")
+                    }
+                }
+            }
+            .navigationTitle("Plugins")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Search plugins")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+private struct PluginManagerRow: View {
+    @ObservedObject var engine: OrcaEngine
+    let plugin: BundledPlugin
+
+    var body: some View {
+        HStack {
+            NavigationLink {
+                PluginManagerDetail(engine: engine, plugin: plugin)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: plugin.rawValue).font(.headline)
+                    Text("Bundled · \(plugin.version)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let key = plugin.activationKey {
+                PluginActivation(engine: engine, name: plugin.rawValue, key: key)
+                    .disabled(!plugin.isInstalled(in: Bundle.main.url(forResource: "OrcaPython", withExtension: nil)))
+            } else {
+                Text("On demand").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct PluginActivation: View {
+    @ObservedObject var engine: OrcaEngine
+    let name: String
+    @AppStorage private var enabled: Bool
+
+    init(engine: OrcaEngine, name: String, key: String) {
+        self.engine = engine
+        self.name = name
+        _enabled = AppStorage(wrappedValue: false, key)
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { enabled }, set: { value in
+            guard value != enabled else { return }
+            enabled = value
+            engine.layerPluginChanged()
+        })) {
+            Text("Enable \(name)")
+        }
+        .labelsHidden()
+        .accessibilityLabel("Enable \(name)")
+        .disabled(engine.sessionBusy || engine.presetsLoading || engine.sliceRunning)
+    }
+}
+
+private struct PluginManagerDetail: View {
+    @ObservedObject var engine: OrcaEngine
+    let plugin: BundledPlugin
+    @State private var panelOpen = false
+
+    private var available: Bool {
+        plugin.isInstalled(in: Bundle.main.url(forResource: "OrcaPython", withExtension: nil))
+    }
+
+    var body: some View {
+        Form {
+            Section("Plugin info") {
+                LabeledContent("Source", value: String(localized: "Bundled"))
+                LabeledContent("Author", value: "OrcaSlicer")
+                LabeledContent("Installed version", value: plugin.version)
+            }
+            if plugin == .dock {
+                Section {
+                    Button("Run Dock Panel Demo") { panelOpen = true }
+                        .disabled(!available || engine.sessionBusy || engine.presetsLoading || engine.sliceRunning)
+                    Text("Lists the objects, parts and copies on the active plate. Refresh the panel to read the current plate again.")
+                }
+            } else {
+                BundledPluginControls(engine: engine, selection: plugin)
+                    .disabled(!available || engine.sessionBusy || engine.presetsLoading || engine.sliceRunning)
+            }
+            Section("Permissions") {
+                switch plugin {
+                case .dock: Text("Reads a snapshot of the active plate. Its web panel cannot browse external pages.")
+                case .inset, .fuzzy: Text("Changes the sliced contours of every part before walls and infill. The original meshes stay unchanged.")
+                case .stamp: Text("Reads the exported G-code and writes a replacement file before sharing or sending.")
+                }
+            }
+            Section("Diagnostics") {
+                Text(verbatim: plugin.module).font(.caption.monospaced()).textSelection(.enabled)
+                if available {
+                    Label("Script and host files found", systemImage: "checkmark.circle")
+                } else {
+                    Label("Plugin files missing from this build", systemImage: "exclamationmark.triangle")
+                }
+            }
+        }
+        .navigationTitle(plugin.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $panelOpen) {
+            BundledDockPanel(plate: { engine.pluginPlate() }, dismiss: { panelOpen = false })
+        }
+    }
+}
+#endif
