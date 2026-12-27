@@ -2089,11 +2089,31 @@ int main(int argc, char **argv)
         size_t vertices = 0, count = 0;
         if (!require(orca_session_export_object_mesh(painted.get(), 0, &positions, &vertices, &indices, &count) == 0 &&
                      count >= 3, "export paint hit location")) return 4;
-        float hit[3]{};
+        float hit[3]{}, point[3]{};
+        constexpr float weights[] = {0.65f, 0.2f, 0.15f};
         for (int axis = 0; axis < 3; ++axis)
-            for (int vertex = 0; vertex < 3; ++vertex)
-                hit[axis] += positions[3 * indices[vertex] + axis] / 3.f;
+            for (int vertex = 0; vertex < 3; ++vertex) {
+                const float component = positions[3 * indices[vertex] + axis];
+                hit[axis] += component / 3.f;
+                point[axis] += component * weights[vertex];
+            }
         orca_free(positions); orca_free(indices);
+        const auto paint_support = [&](int face, int tool, float offset = 0.f) {
+            return orca_session_paint_surface(painted.get(), 0, face,
+                point[0] + offset, point[1], point[2], point[0], point[1], point[2] + 80.f,
+                0, 1, tool, 1.f, 30.f);
+        };
+        int marked = 0;
+        if (!require(paint_support(0, 0) == 1 &&
+                     orca_session_paint_stats(painted.get(), 0, 0, 1, &marked) == 0 && marked > 0,
+                     "sphere marks a partial face away from its centroid") ||
+            !require(orca_session_paint_clear(painted.get(), 0, 0) == 0 && paint_support(0, 3) == 1 &&
+                     orca_session_paint_stats(painted.get(), 0, 0, 1, &marked) == 0 && marked == 2,
+                     "smart fill stops at the edges of a cube side") ||
+            !require(paint_support(int(count / 3), 2) < 0 && paint_support(0, 4, 100.f) < 0 &&
+                     orca_session_paint_stats(painted.get(), 0, 0, 1, &marked) == 0 && marked == 2 &&
+                     orca_session_paint_clear(painted.get(), 0, 0) == 0,
+                     "stale screen picks leave the selected region unchanged")) return 4;
         if (!require(orca_session_paint_at(painted.get(), 0, hit[0], hit[1], hit[2], 2,
                      orca_max_paint_filaments(), 0.1f) > 0, "paint highest native filament state")) return 4;
         size_t total = 0;

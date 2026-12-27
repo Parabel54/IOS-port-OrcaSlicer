@@ -595,7 +595,13 @@ struct PlateSceneView: UIViewRepresentable {
     /// Measure tap in slic3r coordinates (x,y,z mm).
     var onMeasurePick: ((PlateMeasurement.Pick) -> Void)? = nil
     /// Paint hit in slic3r XYZ mm (first stroke of a gesture sets recordUndo via parent).
-    var onPaintHit: ((SIMD3<Float>, Bool /*isBegin*/) -> Void)? = nil
+    struct PaintHit {
+        let object: Int
+        let face: Int
+        let point: SIMD3<Float>
+        let eye: SIMD3<Float>
+    }
+    var onPaintHit: ((PaintHit, Bool /*isBegin*/) -> Void)? = nil
     /// User tapped an object on the plate (-1 = empty bed / deselect).
     var onSelectObject: ((Int) -> Void)? = nil
     var onFacePick: ((Int, SIMD3<Float>) -> Void)? = nil
@@ -2010,7 +2016,7 @@ struct PlateSceneView: UIViewRepresentable {
         var suppressSelectUntil: TimeInterval = 0
         private var dragStartBedXY: SIMD2<Float>?
         private var lastBedXY: SIMD2<Float>?
-        private var paintStrokeActive = false
+        private var paintStrokeHasHit = false
         private var lastPaintScreen: CGPoint?
 
         func updatePrepareModes(_ model: SCNNode, view: PlateSceneView, rebuilt: Bool) {
@@ -2491,19 +2497,25 @@ struct PlateSceneView: UIViewRepresentable {
                 positions: mesh.positions, indices: mesh.indices, snap: snap)
         }
 
-        private func hitModelSlic3r(view: SCNView, screen: CGPoint) -> SIMD3<Float>? {
+        private func paintHit(view: SCNView, screen: CGPoint) -> PaintHit? {
+            guard let camera = view.pointOfView?.presentation else { return nil }
             let hits = view.hitTest(screen, options: [
                 SCNHitTestOption.categoryBitMask: Self.selectableCategories,
                 SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
             ])
-            if let h = hits.first(where: {
-                let n = $0.node.name
-                let p = $0.node.parent?.name
-                return n == "model" || p == "model" || n == "paintOverlay" || p == "paintOverlay" || p == "filamentPaint"
-            }) {
-                return slic3rFromWorld(h.worldCoordinates)
+            // Only base meshes preserve the native face order. A paint overlay
+            // may be offset or subdivided and cannot be used as a face index.
+            guard let hit = hits.first(where: {
+                $0.node.parent?.name == "model" && $0.node.name?.hasPrefix("object_") == true
+            }), let name = hit.node.name, let index = Int(name.dropFirst("object_".count)),
+                  hit.faceIndex >= 0 else { return nil }
+            let point = slic3rFromWorld(hit.worldCoordinates)
+            var eye = slic3rFromWorld(camera.worldPosition)
+            if camera.camera?.usesOrthographicProjection == true {
+                // Orthographic rays are parallel even near the viewport edges.
+                eye = point + slic3rFromWorld(camera.convertVector(SCNVector3(0, 0, 1), to: nil))
             }
-            return nil
+            return PaintHit(object: index, face: hit.faceIndex, point: point, eye: eye)
         }
 
         /// Resolve object index from SceneKit hit (node name object_N)
@@ -2542,7 +2554,7 @@ struct PlateSceneView: UIViewRepresentable {
                 return
             }
             if parent.paintMode {
-                if let p = hitModelSlic3r(view: view, screen: screen) {
+                if let p = paintHit(view: view, screen: screen) {
                     parent.onPaintHit?(p, true)
                 }
                 return
@@ -2576,24 +2588,24 @@ struct PlateSceneView: UIViewRepresentable {
                 switch gr.state {
                 case .began:
                     isDragging = true
-                    paintStrokeActive = true
+                    paintStrokeHasHit = false
                     view.allowsCameraControl = false
-                    lastPaintScreen = pt
-                    if let p = hitModelSlic3r(view: view, screen: pt) {
-                        parent.onPaintHit?(p, true)
-                    }
+                    lastPaintScreen = nil
+                    fallthrough
                 case .changed:
                     if let last = lastPaintScreen {
                         let dx = pt.x - last.x, dy = pt.y - last.y
                         if dx * dx + dy * dy < 36 { return }
                     }
-                    lastPaintScreen = pt
-                    if let p = hitModelSlic3r(view: view, screen: pt) {
-                        parent.onPaintHit?(p, false)
+                    if let p = paintHit(view: view, screen: pt) {
+                        // A drag may enter the model after beginning on the bed.
+                        lastPaintScreen = pt
+                        parent.onPaintHit?(p, !paintStrokeHasHit)
+                        paintStrokeHasHit = true
                     }
                 case .ended, .cancelled, .failed:
                     isDragging = false
-                    paintStrokeActive = false
+                    paintStrokeHasHit = false
                     lastPaintScreen = nil
                     view.allowsCameraControl = false
                 default:

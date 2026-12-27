@@ -92,10 +92,13 @@ and slice statistics; rejected object indices preserve them.
 
 Paint annotations belong to shared model volumes. Overlay export transforms each
 color/annotation through every instance, while annotation counts remain per
-volume. Brush hits on objects with several instances select the closest touched
-copy before mapping the world-space brush into its volumes. The one-instance
-selected-object path avoids that extra search. Accepted paint mutations clear
-derived native toolpaths and statistics; reads do not alter the model.
+volume. SceneKit picks the underlying object mesh. The render face index
+identifies the copy and source volume. Native painting validates the hit against
+that triangle and uses the desktop triangle selector for sphere, visible circle,
+single triangle, smart fill and bucket fill. The radius is in millimeters, so
+painting a scaled copy still follows the selected physical size. The first
+on-model hit starts an undo group even if the drag started on the bed.
+Accepted mutations invalidate derived native toolpaths and statistics.
 
 Synchronous model, painting, plate, calibration and global-setting entry points
 also check import/slice/preset ownership themselves. Disabled controls alone do

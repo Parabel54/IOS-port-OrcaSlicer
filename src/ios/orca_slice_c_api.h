@@ -1141,6 +1141,14 @@ ORCA_API int orca_session_paint_at(
     int state,
     float radius_mm);
 
+/** Paint a face from orca_session_export_object_mesh. Hit and camera are in
+ * world millimeters. Mode 0 sphere, 1 circle, 2 triangle, 3 smart fill,
+ * 4 bucket fill. Radius 0.1...50 mm and angle 0...180 degrees.
+ * Returns 1 if the annotation changed, 0 if unchanged, or a negative error. */
+ORCA_API int orca_session_paint_surface(orca_session_t *s, int object_index, int face_index,
+    float x, float y, float z, float eye_x, float eye_y, float eye_z,
+    int paint_kind, int state, int mode, float radius_mm, float angle);
+
 /**
  * Paint every original facet on model-part volumes of object (fill).
  * object_index must be >= 0. @return facets painted or <0.

@@ -5180,38 +5180,52 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
-    /// Brush at world hit (slic3r mm). state: 0 erase, 1 enforce/extruder1/fuzzy, 2 block (support/seam).
+    enum SurfaceTool: Int, CaseIterable, Identifiable {
+        case sphere, circle, triangle, smartFill, bucket
+        var id: Int { rawValue }
+        var label: String {
+            switch self {
+            case .sphere: return String(localized: "Sphere")
+            case .circle: return String(localized: "Circle")
+            case .triangle: return String(localized: "Triangle")
+            case .smartFill: return String(localized: "Smart fill")
+            case .bucket: return String(localized: "Bucket fill")
+            }
+        }
+        var isBrush: Bool { self == .sphere || self == .circle }
+        var isFill: Bool { self == .smartFill || self == .bucket }
+    }
+
     @discardableResult
-    func paintAt(
-        x: Float, y: Float, z: Float,
-        kind: PaintKind,
-        state: Int,
-        radiusMm: Float,
-        recordUndo: Bool = false
-    ) -> Int {
+    func paintSurface(_ hit: PlateSceneView.PaintHit, kind: PaintKind, state: Int,
+                      tool: SurfaceTool, radius: Float, angle: Float, recordUndo: Bool) -> Int {
         guard requireIdleSession() else { return -1 }
         #if ORCA_LINKED
-        guard let s = session, hasModel else { return -1 }
+        guard let s = session, hasModel, objectMeshes.indices.contains(hit.object),
+              let face = Int32(exactly: hit.face), face >= 0,
+              hit.face < objectMeshes[hit.object].indices.count / 3 else { return -1 }
+        if selectedObjectIndex != hit.object { selectedObjectIndex = hit.object }
         if recordUndo { pushUndoSnapshot(label: "paint-\(kind.label)") }
-        let objIdx = selectedObjectIndex >= 0 ? Int32(selectedObjectIndex) : Int32(-1)
-        let n = orca_session_paint_at(
-            s, objIdx, x, y, z, Int32(kind.rawValue), Int32(state), radiusMm
-        )
-        lastPaintCount = max(0, Int(n))
-        if n >= 0 {
+        let result = orca_session_paint_surface(s, Int32(hit.object), face,
+            hit.point.x, hit.point.y, hit.point.z, hit.eye.x, hit.eye.y, hit.eye.z,
+            Int32(kind.rawValue), Int32(state), Int32(tool.rawValue), radius, angle)
+        if result > 0 {
             invalidateSlice()
             refreshPaintOverlay(kind: kind)
             refreshPaintStats(kind: kind)
-            lastMessage = n > 0
-                ? "Painted \(n) facet(s) · \(kind.label)"
-                : "No facet near brush · \(kind.label)"
-        } else {
-            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "paint failed"
+            lastMessage = "\(tool.label) · \(paintStatsText)"
+        } else if result < 0 {
+            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "Surface paint failed"
         }
-        return Int(n)
+        return Int(result)
         #else
         return -1
         #endif
+    }
+
+    var paintTarget: Int? {
+        if objectNames.indices.contains(selectedObjectIndex) { return selectedObjectIndex }
+        return objectNames.count == 1 && allObjectsSelected ? 0 : nil
     }
 
     @discardableResult
@@ -5219,7 +5233,10 @@ final class OrcaEngine: ObservableObject {
         guard requireIdleSession() else { return -1 }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return -1 }
-        let idx = selectedObjectIndex >= 0 ? selectedObjectIndex : 0
+        guard let idx = paintTarget else {
+            lastMessage = String(localized: "Select an object to fill")
+            return -1
+        }
         pushUndoSnapshot(label: "paint-fill-\(kind.label)")
         let n = orca_session_paint_fill(s, Int32(idx), Int32(kind.rawValue), Int32(state))
         lastPaintCount = max(0, Int(n))
@@ -5242,10 +5259,12 @@ final class OrcaEngine: ObservableObject {
         guard requireIdleSession() else { return false }
         #if ORCA_LINKED
         guard let s = session, hasModel else { return false }
+        guard let target = allObjects ? -1 : paintTarget else {
+            lastMessage = String(localized: "Select an object to clear")
+            return false
+        }
         pushUndoSnapshot(label: "paint-clear-\(kind.label)")
-        let idx: Int32 = allObjects
-            ? -1
-            : Int32(selectedObjectIndex >= 0 ? selectedObjectIndex : 0)
+        let idx = Int32(target)
         let rc = orca_session_paint_clear(s, idx, Int32(kind.rawValue))
         if rc == 0 {
             invalidateSlice()

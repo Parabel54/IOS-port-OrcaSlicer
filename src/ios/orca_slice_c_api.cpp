@@ -94,6 +94,7 @@
 #include "libslic3r/MeshRepair.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/TriangleSelector.hpp"
+#include "libslic3r/AABBTreeIndirect.hpp"
 #include "libslic3r/BrimEarsPoint.hpp"
 #include "libslic3r/QuadricEdgeCollapse.hpp"
 
@@ -9025,6 +9026,98 @@ int count_painted_on_volume(const ModelVolume *vol, int paint_kind, int state_fi
 } // namespace
 
 extern "C" {
+
+// The SceneKit element has the same triangle order as export_render_buffers.
+// Resolve the original part and copy from that index, never an overlay or a
+// nearest centroid. An annotation belongs to the volume shared by its copies.
+static bool paint_surface_facet(ModelVolume &volume, const Transform3d &world, int facet,
+                                const Vec3d &hit, const Vec3d &eye, int kind, int state,
+                                int mode, float radius, float angle)
+{
+    const auto &mesh = volume.mesh();
+    FacetsAnnotation *annotation = paint_annotation_for(&volume, kind);
+    if (!annotation || !world.matrix().allFinite() || std::abs(world.linear().determinant()) < 1e-12)
+        throw std::invalid_argument("Invalid paint target");
+    const Transform3d inverse = world.inverse();
+    const auto &face = mesh.its.indices.at(size_t(facet));
+    const auto vertex = [&](int i) -> Vec3d { return mesh.its.vertices.at(size_t(face[i])).cast<double>(); };
+    const Vec3d a = vertex(0), b = vertex(1), c = vertex(2);
+    if ((b-a).cross(c-a).squaredNorm() < 1e-24)
+        return false;
+    const Vec3d local = AABBTreeIndirect::detail::closest_point_to_triangle<Vec3d>(inverse * hit, a, b, c);
+    if (!local.allFinite() || (world * local - hit).squaredNorm() > 0.05 * 0.05)
+        throw std::invalid_argument("The hit no longer matches the displayed face");
+    const Vec3f point = local.cast<float>();
+    const Vec3f camera = (inverse * eye).cast<float>();
+    Transform3d linear = world;
+    linear.translation().setZero();
+    TriangleSelector selector(mesh);
+    if (!annotation->empty())
+        selector.deserialize(annotation->get_data(), false);
+
+    const auto value = EnforcerBlockerType(state);
+    const TriangleSelector::ClippingPlane clip;
+    if (mode == 0 || mode == 1) {
+        if (!camera.allFinite() || (camera - point).squaredNorm() < 1e-12f)
+            throw std::invalid_argument("Invalid brush direction");
+        const auto shape = mode == 0 ? TriangleSelector::CursorType::SPHERE : TriangleSelector::CursorType::CIRCLE;
+        auto cursor = TriangleSelector::SinglePointCursor::cursor_factory(point, camera, radius, shape, world, clip);
+        selector.select_patch(facet, std::move(cursor), value, linear, true);
+    } else {
+        if (selector.select_unsplit_triangle(point, facet) < 0)
+            return false;
+        if (mode == 3)
+            selector.seed_fill_select_triangles(point, facet, linear, clip, angle, 0.f, Vec3f::UnitZ(), true);
+        else
+            selector.bucket_fill_select_triangles(point, facet, clip, mode == 2 ? -1.f : angle, mode == 4, true);
+        selector.seed_fill_apply_on_triangles(value);
+    }
+    return annotation->set(selector);
+}
+
+int orca_session_paint_surface(orca_session_t *s, int object_index, int face_index,
+    float x, float y, float z, float eye_x, float eye_y, float eye_z,
+    int paint_kind, int state, int mode, float radius_mm, float angle)
+{
+    if (!s || !s->has_model) return -1;
+    s->clear_error();
+    const Vec3d hit(x, y, z), eye(eye_x, eye_y, eye_z);
+    if (object_index < 0 || size_t(object_index) >= s->model.objects.size() || face_index < 0 ||
+        !paint_state_valid(paint_kind, state) || mode < 0 || mode > 4 ||
+        !hit.allFinite() || !eye.allFinite() || !(radius_mm >= 0.1f && radius_mm <= 50.f) ||
+        !(angle >= 0.f && angle <= 180.f)) {
+        s->set_error("Invalid paint target or brush settings");
+        return -2;
+    }
+    try {
+        ModelObject *object = s->model.objects[size_t(object_index)];
+        if (!object) throw std::invalid_argument("Missing paint object");
+        size_t remaining = size_t(face_index);
+        for (size_t copy = 0; copy < object->instances.size(); ++copy) {
+            if (!object->instances[copy]) continue;
+            for (auto *part : object->volumes) {
+                if (!part || !part->is_model_part()) continue;
+                const size_t count = part->mesh().its.indices.size();
+                if (remaining < count) {
+                    if (!paint_surface_facet(*part, volume_world_matrix(object, part, copy), int(remaining),
+                                             hit, eye, paint_kind, state, mode, radius_mm, angle))
+                        return 0;
+                    invalidate_object_slice(s);
+                    return 1;
+                }
+                remaining -= count;
+            }
+        }
+        s->set_error("Paint face no longer present");
+        return -3;
+    } catch (const std::exception &error) {
+        s->set_error(std::string("Surface paint: ") + error.what());
+        return -4;
+    } catch (...) {
+        s->set_error("Surface paint failed");
+        return -4;
+    }
+}
 
 int orca_session_paint_at(
     orca_session_t *s,

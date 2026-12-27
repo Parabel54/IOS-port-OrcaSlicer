@@ -211,6 +211,8 @@ struct OrcaRootView: View {
     /// Paint tool: 1 = enforcer / extruder / fuzzy, 2 = blocker (support/seam), 0 = erase
     @State private var paintToolState: Int = 1
     @State private var paintBrushRadius: Float = 2.0
+    @State private var surfaceTool: OrcaEngine.SurfaceTool = .sphere
+    @State private var surfaceAngle: Float = 30
     @State private var paintMMUExtruder: Int = 1
     @State private var showMMUPalette = false
     @State private var paintStrokeNeedsUndo = true
@@ -805,7 +807,7 @@ struct OrcaRootView: View {
             paintStrokeNeedsUndo = true
             engine.refreshPaintOverlay(kind: kind)
             engine.refreshPaintStats(kind: kind)
-            status = "Paint: \(mode.rawValue) · brush \(String(format: "%.1f", paintBrushRadius)) mm"
+            status = "\(mode.rawValue) · \(surfaceTool.label)"
         } else {
             engine.clearPaintOverlay()
             status = "Gizmo: \(mode.rawValue)"
@@ -5246,24 +5248,45 @@ struct OrcaRootView: View {
             toolChip("Erase", "eraser", selected: paintToolState == 0) {
                 paintToolState = 0; status = "Brush: erase"
             }
-            toolChip("R \(String(format: "%.0f", paintBrushRadius))", "circle.dashed") {
-                // Cycle brush radius 1 → 2 → 4 → 8 → 1
-                if paintBrushRadius < 1.5 { paintBrushRadius = 2 }
-                else if paintBrushRadius < 3 { paintBrushRadius = 4 }
-                else if paintBrushRadius < 6 { paintBrushRadius = 8 }
-                else { paintBrushRadius = 1 }
-                status = String(format: "Brush radius %.0f mm", paintBrushRadius)
+            Menu {
+                Picker("Paint tool", selection: $surfaceTool) {
+                    ForEach(OrcaEngine.SurfaceTool.allCases) { tool in Text(tool.label).tag(tool) }
+                }
+            } label: {
+                Label(surfaceTool.label, systemImage: "paintbrush.pointed").frame(minHeight: 44)
             }
-            toolChip("Fill all", "paintbrush.fill") {
+            .accessibilityIdentifier("surface-paint-tool")
+            if surfaceTool.isBrush {
+                Menu {
+                    Picker("Radius", selection: $paintBrushRadius) {
+                        ForEach([Float(0.5), 1, 2, 3, 4, 6, 8, 12, 16, 20], id: \.self) { radius in
+                            Text("\(radius.formatted()) mm").tag(radius)
+                        }
+                    }
+                } label: {
+                    Label("\(paintBrushRadius.formatted()) mm", systemImage: "circle.dashed").frame(minHeight: 44)
+                }
+            } else if surfaceTool.isFill {
+                Menu {
+                    Picker("Edge detection angle", selection: $surfaceAngle) {
+                        ForEach([Float(0), 5, 10, 15, 20, 30, 45, 60, 75, 90, 120, 180], id: \.self) { angle in
+                            Text("\(angle.formatted())°").tag(angle)
+                        }
+                    }
+                } label: {
+                    Label("\(surfaceAngle.formatted())°", systemImage: "angle").frame(minHeight: 44)
+                }
+            }
+            toolChip("Fill object", "paintbrush.fill") {
                 guard let kind = activePaintKind else { return }
                 _ = engine.paintFill(kind: kind, state: currentPaintState)
                 status = engine.lastMessage
-            }
+            }.disabled(engine.paintTarget == nil)
             toolChip("Clear", "trash") {
                 guard let kind = activePaintKind else { return }
                 _ = engine.paintClear(kind: kind)
                 status = engine.lastMessage
-            }
+            }.disabled(engine.paintTarget == nil)
         }
     }
 
@@ -5316,7 +5339,7 @@ struct OrcaRootView: View {
                     if gizmoMode == .paintBrimEars {
                         return "Brim ears · \(engine.brimEarCount) · r=\(String(format: "%.0f", brimEarRadius)) mm"
                     }
-                    return "\(gizmoMode.rawValue) · r=\(String(format: "%.0f", paintBrushRadius)) mm"
+                    return "\(gizmoMode.rawValue) · \(surfaceTool.label)"
                 }()
                 Text(engine.paintStatsText.isEmpty ? fallback : engine.paintStatsText)
                     .font(.system(size: 11, weight: .semibold))
@@ -5329,7 +5352,8 @@ struct OrcaRootView: View {
         }
     }
 
-    private func handlePaintHit(_ pt: SIMD3<Float>, isBegin: Bool) {
+    private func handlePaintHit(_ hit: PlateSceneView.PaintHit, isBegin: Bool) {
+        let pt = hit.point
         if gizmoMode == .paintBrimEars {
             // Point markers: only act on stroke begin (tap), not drag samples
             guard isBegin else { return }
@@ -5341,20 +5365,12 @@ struct OrcaRootView: View {
             status = engine.lastMessage
             return
         }
-        guard let kind = activePaintKind else { return }
+        guard let kind = activePaintKind, isBegin || !surfaceTool.isFill else { return }
         if isBegin { paintStrokeNeedsUndo = true }
-        let record = paintStrokeNeedsUndo
-        let n = engine.paintAt(
-            x: pt.x, y: pt.y, z: pt.z,
-            kind: kind,
-            state: currentPaintState,
-            radiusMm: paintBrushRadius,
-            recordUndo: record
-        )
-        if record && n >= 0 { paintStrokeNeedsUndo = false }
-        if n > 0 {
-            status = engine.lastMessage
-        }
+        let result = engine.paintSurface(hit, kind: kind, state: currentPaintState, tool: surfaceTool,
+            radius: paintBrushRadius, angle: surfaceAngle, recordUndo: paintStrokeNeedsUndo)
+        if result >= 0 { paintStrokeNeedsUndo = false }
+        if result != 0 { status = engine.lastMessage }
     }
 
     private func paintKind(for mode: GizmoMode) -> OrcaEngine.PaintKind? {
