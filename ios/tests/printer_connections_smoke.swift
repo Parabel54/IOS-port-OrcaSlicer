@@ -1,9 +1,29 @@
 import Foundation
 
+private final class DuetFixtureProtocol: URLProtocol {
+    static var handler: ((URLRequest) throws -> (Int, String))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            guard let handler = Self.handler, let url = request.url else { throw URLError(.badURL) }
+            let (status, body) = try handler(request)
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+
+    override func stopLoading() {}
+}
+
 @main
 struct PrinterConnectionsSmoke {
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         let domain = "OrcaPrinterConnectionsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -73,6 +93,21 @@ struct PrinterConnectionsSmoke {
         precondition(store.printers.last!.connectionAddress == "tcp://printer.tailnet.test:8899")
         store.setRemoteRoute(for: legacy, address: "https://printer.tailnet.test", enabled: true)
         precondition(store.printers.last!.remoteAddress == "tcp://printer.tailnet.test:8899")
+        let password = " duet-fixture &+?#é "
+        store.save(name: "Duet", address: "duet-fixture.test:8080/printer/", kind: DuetClient.kind, apiKey: password)
+        let duet = store.printers.last!
+        precondition(duet.address == "http://duet-fixture.test:8080/printer")
+        precondition(store.setRemoteRoute(for: duet, address: "https://proxy-fixture.test/reprap", enabled: true))
+        precondition(!store.setRemoteRoute(for: duet, address: "https://user:password@proxy-fixture.test", enabled: true))
+        let withDuet = PrinterConnections(defaults: defaults, credentials: credentials)
+        precondition(withDuet.printers == store.printers)
+        let remoteDuet = withDuet.printers.last!
+        let duetKey = try withDuet.apiKey(for: remoteDuet)
+        precondition(remoteDuet.connectionAddress == "https://proxy-fixture.test/reprap" && duetKey == password)
+        let metadata = defaults.data(forKey: "orca.ios.printer-connections.v1")!
+        precondition(!String(decoding: metadata, as: UTF8.self).contains("duet-fixture &"))
+        precondition(store.setRemoteRoute(for: duet, address: "duet-tailnet.test", enabled: true))
+        precondition(store.printers.last!.connectionAddress == "http://duet-tailnet.test")
         let withTCP = PrinterConnections(defaults: defaults, credentials: credentials)
         precondition(withTCP.printers == store.printers)
         let corrupt = Data("invalid json".utf8)
@@ -81,5 +116,193 @@ struct PrinterConnectionsSmoke {
         damaged.save(name: "Replacement", address: "http://printer.local", kind: "Moonraker", apiKey: "")
         precondition(defaults.data(forKey: "orca.ios.printer-connections.v1") == corrupt)
         print("PASS: multiple printers, credential isolation, reload, update, removal, failed writes, URL validation and corrupt storage")
+        try await testDuet(address: remoteDuet.connectionAddress, password: duetKey)
+    }
+
+    static func testDuet(address: String, password: String) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DuetFixtureProtocol.self]
+        let session = DuetClient.makeSession(configuration: config)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            session.invalidateAndCancel()
+            DuetFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let contents = Data("; fixture\nG90\n".utf8)
+        let filename = "Fixture + #&é.gcode"
+        let source = directory.appendingPathComponent(filename)
+        try contents.write(to: source)
+        let duet = try DuetClient(address: address, password: password, session: session)
+        let firmwareKey = "123456"
+        let modelJob = #"{"file":{"fileName":"0:/gcodes/Fixture.gcode","size":400},"filePosition":100}"#
+        var commands: [String] = []
+        var firmwareDisconnects = 0
+        var firmwareUploadError = 0
+        DuetFixtureProtocol.handler = { request in
+            let url = request.url!
+            let query = queryItems(url)
+            precondition(url.host == "proxy-fixture.test" && url.path.hasPrefix("/reprap/"))
+            let path = url.lastPathComponent
+            let key = request.value(forHTTPHeaderField: "X-Session-Key")
+            if path == "rr_connect" {
+                precondition(request.httpMethod == "GET" && key == nil)
+                precondition(query["password"] == password && query["sessionKey"] == "yes")
+                precondition(query["time"]?.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$"#, options: .regularExpression) != nil)
+                precondition(url.absoluteString.contains("%2B") && url.absoluteString.contains("%23") && url.absoluteString.contains("%26"))
+                return (200, #"{"err":0,"sessionKey":123456}"#)
+            }
+            precondition(key == firmwareKey && query["password"] == nil)
+            switch path {
+            case "rr_model":
+                if query["key"] == "state.status" { return (200, #"{"result":"processing"}"#) }
+                precondition(query["key"] == "job" && query["flags"] == "d2")
+                return (200, "{\"result\":\(modelJob)}")
+            case "rr_upload":
+                precondition(request.httpMethod == "POST" && query["name"] == "0:/gcodes/\(filename)" && query["time"] != nil)
+                checkUpload(request, size: contents.count)
+                return (200, "{\"err\":\(firmwareUploadError)}")
+            case "rr_gcode":
+                precondition(request.httpMethod == "GET")
+                commands.append(query["gcode"]!)
+                return (200, #"{"buff":256}"#)
+            case "rr_disconnect":
+                firmwareDisconnects += 1
+                return (200, #"{"err":0}"#)
+            default: preconditionFailure("Unexpected firmware path \(path)")
+            }
+        }
+        let status = try await duet.status()
+        precondition(status.state == "processing" && status.progress == 0.25 && status.filename == "0:/gcodes/Fixture.gcode")
+        let job = try await duet.upload(source: source)
+        precondition(job.source == source && job.filename == filename && commands.isEmpty && firmwareDisconnects == 2)
+        let otherDuet = try DuetClient(address: "https://different-fixture.test", password: password, session: session)
+        do { try await otherDuet.start(job, action: .print); preconditionFailure("Job was accepted on another route") }
+        catch DuetError.wrongJob {}
+        try await duet.start(job, action: .simulate)
+        try await duet.start(job, action: .print)
+        precondition(commands == ["M37 P\"0:/gcodes/\(filename)\"", "M32 \"0:/gcodes/\(filename)\""] && firmwareDisconnects == 4)
+        firmwareUploadError = 1
+        do { _ = try await duet.upload(source: source); preconditionFailure("Firmware upload failure was ignored") }
+        catch DuetError.uploadRejected {}
+        precondition(firmwareDisconnects == 5 && commands.count == 2)
+
+        let defaultDuet = try DuetClient(address: "http://duet-fixture.test", password: "", session: session)
+        DuetFixtureProtocol.handler = { request in
+            let url = request.url!
+            switch url.path {
+            case "/rr_connect":
+                precondition(queryItems(url)["password"] == "reprap")
+                return (200, #"{"err":0}"#)
+            case "/rr_model": return (404, "")
+            case "/rr_status":
+                precondition(queryItems(url)["type"] == "3" && request.value(forHTTPHeaderField: "X-Session-Key") == nil)
+                return (200, #"{"status":"S","fractionPrinted":75.0}"#)
+            case "/rr_disconnect": return (200, #"{"err":0}"#)
+            default: preconditionFailure("Unexpected request on legacy firmware")
+            }
+        }
+        let legacy = try await defaultDuet.status()
+        precondition(legacy.state == "paused" && legacy.progress == 0.75)
+
+        let frameworkKey = "fixture-dsf-session"
+        var frameworkCommands: [String] = []
+        var frameworkDisconnects = 0
+        var emulatedDisconnects = 0
+        var frameworkEmulated = true
+        var frameworkUploadStatus = 201
+        var frameworkCommandReply = ""
+        DuetFixtureProtocol.handler = { request in
+            let url = request.url!
+            let key = request.value(forHTTPHeaderField: "X-Session-Key")
+            precondition(url.host == "duet-fixture.test")
+            switch url.path {
+            case "/rr_connect":
+                precondition(key == nil && queryItems(url)["password"] == "reprap")
+                return frameworkEmulated ? (200, #"{"err":0,"isEmulated":true}"#) : (404, "")
+            case "/rr_disconnect":
+                precondition(key == nil)
+                emulatedDisconnects += 1
+                return (200, #"{"err":0}"#)
+            case "/machine/connect":
+                precondition(key == nil && queryItems(url)["password"] == "reprap")
+                return (200, #"{"sessionKey":"fixture-dsf-session"}"#)
+            default: break
+            }
+            precondition(key == frameworkKey && url.query == nil)
+            switch url.path {
+            case "/machine/status": return (404, "")
+            case "/machine/model": return (200, "{\"state\":{\"status\":\"processing\"},\"job\":\(modelJob)}")
+            case "/machine/file/gcodes/\(filename)":
+                precondition(request.httpMethod == "PUT")
+                checkUpload(request, size: contents.count)
+                return (frameworkUploadStatus, "")
+            case "/machine/code":
+                precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField: "Content-Type") == "text/plain; charset=utf-8")
+                frameworkCommands.append(try String(decoding: body(request), as: UTF8.self))
+                return (200, frameworkCommandReply)
+            case "/machine/disconnect":
+                frameworkDisconnects += 1
+                return (204, "")
+            default: preconditionFailure("Unexpected SBC path \(url.path)")
+            }
+        }
+        let frameworkStatus = try await defaultDuet.status()
+        precondition(frameworkStatus.state == "processing" && frameworkStatus.progress == 0.25 && emulatedDisconnects == 1)
+        frameworkEmulated = false
+        let frameworkJob = try await defaultDuet.upload(source: source)
+        precondition(frameworkCommands.isEmpty && frameworkDisconnects == 2)
+        try await defaultDuet.start(frameworkJob, action: .print)
+        frameworkCommandReply = "Error: fixture-dsf-session"
+        do { try await defaultDuet.start(frameworkJob, action: .simulate); preconditionFailure("Rejected G-code was accepted") }
+        catch DuetError.commandRejected {}
+        frameworkUploadStatus = 200
+        do { _ = try await defaultDuet.upload(source: source); preconditionFailure("Upload returned an unexpected status") }
+        catch DuetError.http(200) {}
+        precondition(frameworkCommands == ["M32 \"0:/gcodes/\(filename)\"", "M37 P\"0:/gcodes/\(filename)\""] && frameworkDisconnects == 5)
+
+        DuetFixtureProtocol.handler = { _ in preconditionFailure("Invalid filename reached the network") }
+        let unsafe = directory.appendingPathComponent("bad\"name.gcode")
+        try contents.write(to: unsafe)
+        do { _ = try await duet.upload(source: unsafe); preconditionFailure("Unsafe G-code filename accepted") }
+        catch DuetError.invalidFile {}
+        DuetFixtureProtocol.handler = { request in
+            precondition(request.url?.lastPathComponent == "rr_connect")
+            return (200, #"{"err":1}"#)
+        }
+        do { _ = try await duet.status(); preconditionFailure("Incorrect firmware password accepted") }
+        catch DuetError.password {}
+        DuetFixtureProtocol.handler = { request in
+            throw URLError(.cannotConnectToHost, userInfo: [NSURLErrorFailingURLErrorKey: request.url!])
+        }
+        do { _ = try await duet.status(); preconditionFailure("Transport failure ignored") }
+        catch DuetError.unreachable {}
+        print("PASS: Duet RRF and DSF status, authenticated upload, explicit print and simulation, disconnect, safe filenames and sanitized failures")
+    }
+
+    static func queryItems(_ url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
+    }
+
+    static func checkUpload(_ request: URLRequest, size: Int) {
+        precondition(request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
+        precondition(request.value(forHTTPHeaderField: "Content-Length") == String(size))
+    }
+
+    static func body(_ request: URLRequest) throws -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { throw URLError(.cannotDecodeRawData) }
+        stream.open()
+        defer { stream.close() }
+        var output = Data()
+        var bytes = [UInt8](repeating: 0, count: 256)
+        while true {
+            let count = stream.read(&bytes, maxLength: bytes.count)
+            if count == 0 { return output }
+            guard count > 0 else { throw URLError(.cannotDecodeRawData) }
+            output.append(contentsOf: bytes.prefix(count))
+        }
     }
 }

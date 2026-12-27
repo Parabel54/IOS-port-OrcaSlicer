@@ -603,9 +603,40 @@ struct OrcaRootView: View {
         case moonraker = "Moonraker"
         case octoprint = "OctoPrint"
         case prusalink = "PrusaLink"
+        case duet = "Duet"
         case flashforge = "Flashforge"
         case flashforgeTCP = "Flashforge TCP"
         var id: String { rawValue }
+
+        var addressLabel: LocalizedStringKey {
+            switch self {
+            case .moonraker: return "Moonraker / Klipper host"
+            case .octoprint: return "OctoPrint host"
+            case .prusalink: return "PrusaLink host"
+            case .duet: return "Duet / RepRapFirmware host"
+            case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
+            case .flashforgeTCP: return "Flashforge legacy TCP host (port 8899)"
+            }
+        }
+
+        var addressPlaceholder: String {
+            switch self {
+            case .moonraker: return "http://printer.local"
+            case .octoprint: return "http://octopi.local"
+            case .prusalink: return "http://prusa.local"
+            case .duet: return "duet.local"
+            case .flashforge: return "http://192.168.1.100:8898"
+            case .flashforgeTCP: return "tcp://printer.local:8899"
+            }
+        }
+
+        var credentialLabel: LocalizedStringKey {
+            switch self {
+            case .duet: return "Duet password (optional)"
+            case .flashforge: return "Flashforge LAN access code"
+            default: return "API key (optional)"
+            }
+        }
     }
 
     @State private var hostType: PrinterHostType = .moonraker
@@ -615,6 +646,8 @@ struct OrcaRootView: View {
     @State private var flashforgeStatus: FlashforgeStatus?
     @State private var flashforgeUploadedJob: FlashforgeUploadedJob?
     @State private var flashforgeTCPUploadedJob: FlashforgeTCPUploadedJob?
+    @State private var duetUploadedJob: DuetUploadedJob?
+    @State private var confirmDuetStart = false
     @State private var flashforgeUseStation = false
     @State private var flashforgeLeveling = true
     @State private var flashforgeToolSlots = [1, 2, 3, 4]
@@ -784,31 +817,26 @@ struct OrcaRootView: View {
                     }
                 }
 
-                Picker("Host type", selection: $hostType) {
+                Picker("Host type", selection: Binding(get: { hostType }, set: { type in
+                    guard type != hostType else { return }
+                    resetPrinterConnection()
+                    octoApiKey = ""
+                    flashforgeSerial = ""
+                    hostType = type
+                })) {
                     ForEach(PrinterHostType.allCases) { t in
                         Text(t.rawValue).tag(t)
                     }
                 }
                 .pickerStyle(.menu)
                 .disabled(isConnecting || isJobBusy)
-                .onChange(of: hostType) { _ in resetPrinterConnection() }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(
-                        hostType == .flashforge ? "Flashforge AD5X / Adventurer 5M host (port 8898)"
-                            : hostType == .flashforgeTCP ? "Flashforge legacy TCP host (port 8899)"
-                            : hostType == .moonraker ? "Moonraker / Klipper host"
-                            : hostType == .prusalink ? "PrusaLink host"
-                            : "OctoPrint host"
-                    )
+                    Text(hostType.addressLabel)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(OrcaTheme.muted)
                     TextField(
-                        hostType == .flashforge ? "http://192.168.1.100:8898"
-                            : hostType == .flashforgeTCP ? "tcp://printer.local:8899"
-                            : hostType == .moonraker ? "http://printer.local"
-                            : hostType == .prusalink ? "http://prusa.local"
-                            : "http://octopi.local",
+                        hostType.addressPlaceholder,
                         text: Binding(get: { printerHost }, set: { value in
                             resetPrinterConnection()
                             octoApiKey = ""
@@ -824,9 +852,9 @@ struct OrcaRootView: View {
                         .padding(12)
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    if hostType != .flashforgeTCP, PrinterConnection.validatedURL(printerHost) != nil {
+                    if hostType != .flashforgeTCP, PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
-                            hostType == .flashforge ? "Flashforge LAN access code" : "API key (optional)",
+                            hostType.credentialLabel,
                             text: Binding(get: { octoApiKey }, set: { resetPrinterConnection(); octoApiKey = $0 })
                         )
                             .disabled(isConnecting || isJobBusy)
@@ -923,6 +951,11 @@ struct OrcaRootView: View {
                         }
                         .disabled(!canStartPrint || isJobBusy || isConnecting)
                         .buttonStyle(.plain)
+                        .confirmationDialog("Start this print on Duet?", isPresented: $confirmDuetStart, titleVisibility: .visible) {
+                            Button("Start print") { Task { await startDuetJob(.print) } }
+                        } message: {
+                            if let job = duetUploadedJob { Text("Print \(job.filename) on \(job.endpoint.absoluteString)?") }
+                        }
 
                         Button {
                             Task { await cancelHostPrint() }
@@ -935,7 +968,7 @@ struct OrcaRootView: View {
                                 .foregroundStyle(OrcaTheme.danger)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .disabled(isJobBusy || isConnecting || hostType == .flashforgeTCP)
+                        .disabled(isJobBusy || isConnecting || hostType == .flashforgeTCP || hostType == .duet)
                         .buttonStyle(.plain)
 
                         Button {
@@ -950,6 +983,10 @@ struct OrcaRootView: View {
                         }
                         .disabled(isConnecting || isJobBusy)
                         .buttonStyle(.plain)
+                    }
+                    if hostType == .duet {
+                        Button("Start simulation") { Task { await startDuetJob(.simulate) } }
+                            .disabled(!canStartPrint || isJobBusy || isConnecting)
                     }
                 }
 
@@ -1017,6 +1054,10 @@ struct OrcaRootView: View {
     }
 
     private var canStartPrint: Bool {
+        if hostType == .duet {
+            return duetUploadedJob != nil && engine.gcodeURL == duetUploadedJob?.source
+                && PrinterConnection.validatedAddress(printerHost, kind: DuetClient.kind) == duetUploadedJob?.endpoint
+        }
         if hostType == .flashforgeTCP {
             return flashforgeTCPUploadedJob != nil && engine.gcodeURL == flashforgeTCPUploadedJob?.source
                 && PrinterConnection.validatedTCPURL(printerHost) == flashforgeTCPUploadedJob?.endpoint
@@ -1055,6 +1096,8 @@ struct OrcaRootView: View {
         lastUploadedFilename = nil
         flashforgeUploadedJob = nil
         flashforgeTCPUploadedJob = nil
+        duetUploadedJob = nil
+        confirmDuetStart = false
         flashforgeStatus = nil
         jobState = ""
         jobMessage = ""
@@ -1090,6 +1133,7 @@ struct OrcaRootView: View {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
         case .moonraker: await connectMoonraker()
+        case .duet: await refreshDuetStatus()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint, .prusalink: await connectOctoPrint() // PrusaLink speaks OctoPrint-compatible API
@@ -1100,6 +1144,7 @@ struct OrcaRootView: View {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
         case .moonraker: await uploadGCodeToMoonraker()
+        case .duet: await uploadGCodeToDuet()
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
         case .octoprint, .prusalink: await uploadGCodeToOctoPrint()
@@ -1110,6 +1155,7 @@ struct OrcaRootView: View {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
         case .moonraker: await startMoonrakerPrint()
+        case .duet: confirmDuetStart = canStartPrint
         case .flashforge: await startFlashforgePrint()
         case .flashforgeTCP: await startFlashforgeTCPPrint()
         case .octoprint, .prusalink: await startOctoPrint()
@@ -1121,7 +1167,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP: return
+        case .flashforgeTCP, .duet: return
         case .octoprint, .prusalink: await cancelOctoPrint()
         }
     }
@@ -1130,6 +1176,7 @@ struct OrcaRootView: View {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
         case .moonraker: await refreshMoonrakerJobStatus()
+        case .duet: await refreshDuetStatus()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
         case .octoprint, .prusalink: await refreshOctoPrintJobStatus()
@@ -1326,6 +1373,54 @@ struct OrcaRootView: View {
             try Task.checkCancellation()
             invalidateFlashforgeUpload()
             printerStatus = String(localized: "Print start requested")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func refreshDuetStatus() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try DuetClient(address: printerHost, password: octoApiKey)
+            let current = try await client.status()
+            try Task.checkCancellation()
+            printerStatus = String(localized: "Connected to Duet")
+            jobState = current.state
+            jobProgress = current.progress
+            jobMessage = current.filename ?? ""
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func uploadGCodeToDuet() async {
+        guard let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        duetUploadedJob = nil
+        lastUploadedFilename = nil
+        defer { isJobBusy = false }
+        do {
+            let client = try DuetClient(address: printerHost, password: octoApiKey)
+            let job = try await client.upload(source: source)
+            try Task.checkCancellation()
+            guard engine.gcodeURL == source else { throw DuetError.wrongJob }
+            duetUploadedJob = job
+            lastUploadedFilename = job.filename
+            printerStatus = String(localized: "Uploaded \(job.filename) to Duet")
+            engine.recordHostJob(host: job.endpoint.absoluteString, file: job.filename, hostType: DuetClient.kind)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func startDuetJob(_ action: DuetClient.Launch) async {
+        guard hostType == .duet, !isConnecting, !isJobBusy, canStartPrint, let job = duetUploadedJob else { return }
+        isJobBusy = true
+        defer { isJobBusy = false }
+        if action == .print {
+            duetUploadedJob = nil
+            lastUploadedFilename = nil
+        }
+        do {
+            let client = try DuetClient(address: printerHost, password: octoApiKey)
+            try await client.start(job, action: action)
+            try Task.checkCancellation()
+            printerStatus = action == .print ? String(localized: "Print start requested") : String(localized: "Simulation requested")
         } catch { printerStatus = error.localizedDescription }
     }
 
@@ -1688,7 +1783,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP: return
+        case .flashforgeTCP, .duet: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

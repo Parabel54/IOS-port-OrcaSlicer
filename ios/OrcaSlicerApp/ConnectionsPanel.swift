@@ -29,6 +29,11 @@ struct PrinterConnectionsPanel: View {
         let url: URL
     }
 
+    private var printerWebURL: URL? {
+        if kind == DuetClient.kind { return PrinterConnection.validatedAddress(address, kind: kind) }
+        return PrinterConnection.validatedURL(address)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             CloudAccountPanel(account: account, engine: engine, connections: connections)
@@ -65,11 +70,11 @@ struct PrinterConnectionsPanel: View {
             Divider()
             NavigationLink("Post-processing plugins") { NativeProcessingPanel(engine: engine) }
             Button("Open printer web interface") {
-                if let url = PrinterConnection.validatedURL(address) {
+                if let url = printerWebURL {
                     browser = BrowserDestination(url: url)
                 }
             }
-            .disabled(PrinterConnection.validatedURL(address) == nil)
+            .disabled(printerWebURL == nil)
         }
         .buttonStyle(.bordered)
         .padding(12)
@@ -108,9 +113,7 @@ struct RemotePrinterRoutePanel: View {
                 }
                 if !connections.message.isEmpty { Text(connections.message) }
                 Button("Save route") {
-                    connections.setRemoteRoute(for: printer, address: address, enabled: enabled)
-                    if connections.printers.first(where: { $0.id == printer.id })?.useRemote == enabled,
-                       connections.printers.first(where: { $0.id == printer.id })?.remoteAddress == (address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : address.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
+                    if connections.setRemoteRoute(for: printer, address: address, enabled: enabled) { dismiss() }
                 }
             }.navigationTitle("Remote access")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
