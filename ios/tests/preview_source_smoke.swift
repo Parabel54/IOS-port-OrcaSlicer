@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct PreviewSourceSmoke {
-    static func main() throws {
+    static func main() async throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         // Supply the original simulator cube for an exact desktop comparison.
@@ -57,6 +57,19 @@ struct PreviewSourceSmoke {
         precondition(large.lineCount == 2_000_000)
         precondition(large.lines(around: 1_999_999).last?.id == 2_000_000)
         print("PASS: source index maps 2,000,000 lines")
+        let cancelled = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return GCodePreviewSource(url: temp)
+        }
+        let result = await cancelled.value
+        precondition(result == nil)
+        let comment = ";" + String(repeating: "b", count: 4_000_000) + "\r\nG1 X29"
+        try Data(comment.utf8).write(to: temp, options: .atomic)
+        let thumbnail = GCodePreviewSource(url: temp)!
+        for _ in 0..<1000 {
+            precondition(thumbnail.lines(around: 2).last?.text == "G1 X29")
+        }
+        print("PASS: source indexing observes cancellation, and the cursor skips oversized comments")
         let metrics = """
         {"total_seconds":1619.9,"prepare_seconds":1.1,"total_filament":{"meters":1.21532,"grams":0},"model_filament":{"meters":1.21532,"grams":0},"cost":0,"roles":[{"name":"Inner wall","seconds":308.4,"filament":{"meters":0.246,"grams":0}}],"moves":[{"id":8,"seconds":80.5,"distance_mm":3370.1,"count":746}],"filaments":[{"id":0,"model":{"meters":1.21532,"grams":0},"support":{"meters":0,"grams":0},"flushed":{"meters":0,"grams":0},"tower":{"meters":0,"grams":0},"total":{"meters":1.21532,"grams":0}}],"filament_changes":1,"tool_changes":0}
         """

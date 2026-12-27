@@ -262,6 +262,18 @@ final class WorkspaceUITests: XCTestCase {
         source.tap()
         XCTAssertTrue(app.scrollViews["preview-gcode-source-lines"].waitForExistence(timeout: 5),
                       "Standalone preview must resolve the selected layer to source commands")
+        let command = app.staticTexts["selected-gcode-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertTrue(command.label.hasPrefix("G1 "), "Expected a real extrusion command from the cube")
+        let originalLine = command.value as? String
+        XCTAssertNotNil(originalLine)
+        attachScreenshot("source-at-top-layer")
+        app.sliders["Upper preview layer"].adjust(toNormalizedSliderPosition: 0.5)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            command.exists && command.label.hasPrefix("G1 ") && (command.value as? String) != originalLine
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        attachScreenshot("source-at-middle-layer")
         source.tap()
         let estimation = app.buttons["preview-estimation"]
         for _ in 0..<3 where !estimation.isHittable { controls.swipeUp() }

@@ -77,24 +77,35 @@ struct GCodePreviewSource: Sendable {
 
     private let data: Data
     private let offsets: [Int]
+    // Keep offsets for unusually long records, e.g. embedded thumbnails. A
+    // cursor update must not rescan megabytes of comments on the main thread.
+    private let longLineEnds: [Int: Int]
     let lineCount: Int
     private static let stride = 128
 
     init?(url: URL) {
         guard let data = try? Data(contentsOf: url, options: .alwaysMapped), !data.isEmpty else { return nil }
         self.data = data
-        (offsets, lineCount) = data.withUnsafeBytes { bytes in
+        let index = data.withUnsafeBytes { bytes -> ([Int], Int, [Int: Int])? in
+            var extra: [Int: Int] = [:]
             var offsets = [0]
             var count = 0
             var start = 0
             while start < bytes.count {
+                if count.isMultiple(of: Self.stride), Task.isCancelled { return nil }
                 let end = Self.lineEnd(in: bytes, from: start)
+                if end - start > 512 {
+                    guard !Task.isCancelled else { return nil }
+                    extra[start] = end
+                }
                 start = Self.nextLine(in: bytes, after: end)
                 count += 1
                 if count.isMultiple(of: Self.stride) && start < bytes.count { offsets.append(start) }
             }
-            return (offsets, count)
+            return (offsets, count, extra)
         }
+        guard let index, !Task.isCancelled else { return nil }
+        (offsets, lineCount, longLineEnds) = index
     }
 
     func lines(around lineID: UInt32) -> [Line] {
@@ -108,7 +119,7 @@ struct GCodePreviewSource: Sendable {
             var lines: [Line] = []
             lines.reserveCapacity(last - first + 1)
             for number in (block * Self.stride + 1)...last {
-                let end = Self.lineEnd(in: bytes, from: start)
+                let end = longLineEnds[start] ?? Self.lineEnd(in: bytes, from: start)
                 if number >= first {
                     let displayEnd = start + min(512, end - start)
                     let text = String(decoding: bytes[start..<displayEnd], as: UTF8.self)
@@ -122,7 +133,10 @@ struct GCodePreviewSource: Sendable {
 
     private static func lineEnd(in bytes: UnsafeRawBufferPointer, from start: Int) -> Int {
         var end = start
-        while end < bytes.count && bytes[end] != 10 && bytes[end] != 13 { end += 1 }
+        while end < bytes.count && bytes[end] != 10 && bytes[end] != 13 {
+            end += 1
+            if end.isMultiple(of: 65_536), Task.isCancelled { break }
+        }
         return end
     }
 

@@ -2350,6 +2350,7 @@ final class OrcaEngine: ObservableObject {
     func cancelSlice() {
         #if ORCA_LINKED
         guard sliceRunning, let s = session else { return }
+        sliceCancelRequested = true
         postProcessingTask?.cancel()
         orca_session_cancel_slice(s)
         slicePhase = "Cancelling…"
@@ -2357,7 +2358,8 @@ final class OrcaEngine: ObservableObject {
     }
 
     @Published private(set) var sliceRunning = false
-    private var postProcessingTask: Task<Void, Error>?
+    private var postProcessingTask: Task<ProcessedPreview?, Error>?
+    private var sliceCancelRequested = false
 
     @MainActor
     func slice() async -> String {
@@ -2371,6 +2373,7 @@ final class OrcaEngine: ObservableObject {
             return (getOptionFirst("nozzle_diameter").flatMap(Float.init) ?? 0.4) * 1.1
         }()
         let densities = (getOption("filament_density") ?? "1.24").split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+        sliceCancelRequested = false
         sliceRunning = true
         defer { sliceRunning = false }
         let out = FileManager.default.temporaryDirectory
@@ -2419,14 +2422,26 @@ final class OrcaEngine: ObservableObject {
         }
         // The engine's line IDs refer to its original output. Post-processing
         // replaces the file and may insert lines, so map the original inode first.
-        let source = await Task.detached { GCodePreviewSource(url: out) }.value
         do {
-            self.slicePhase = "Post-processing"
-            let processing = Task.detached { try NativePostProcessing.run(file: out, commands: commands) }
+            guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
+            slicePhase = "Post-processing"
+            let processing = Task.detached(priority: .userInitiated) { () throws -> ProcessedPreview? in
+                let source = GCodePreviewSource(url: out)
+                try Task.checkCancellation()
+                try NativePostProcessing.run(file: out, commands: commands)
+                try Task.checkCancellation()
+                await MainActor.run { if !self.sliceCancelRequested { self.slicePhase = "Preparing preview" } }
+                return Self.processedPreview(sessionBits: sessionBits, defaultWidth: defaultWidth, densities: densities, source: source)
+            }
             postProcessingTask = processing
             defer { postProcessingTask = nil }
-            try await processing.value
-            if processing.isCancelled { throw CancellationError() }
+            let preview = try await withTaskCancellationHandler {
+                try await processing.value
+            } onCancel: {
+                processing.cancel()
+            }
+            guard !processing.isCancelled, !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
+            publishPreview(preview, url: out)
         } catch is CancellationError {
             try? FileManager.default.removeItem(at: out)
             self.slicePhase = "Cancelled"
@@ -2436,11 +2451,6 @@ final class OrcaEngine: ObservableObject {
             self.slicePhase = "Post-processing failed"
             return error.localizedDescription
         }
-        slicePhase = "Preparing preview"
-        let preview = await Task.detached(priority: .userInitiated) {
-            Self.processedPreview(sessionBits: sessionBits, defaultWidth: defaultWidth, densities: densities, source: source)
-        }.value
-        publishPreview(preview, url: out)
 
         let stats = await MainActor.run { self.lastSliceStatsText }
         if stats.isEmpty {
@@ -2597,6 +2607,7 @@ final class OrcaEngine: ObservableObject {
             var minWidth = Float.greatestFiniteMagnitude, maxWidth: Float = 0
             var minHeight = Float.greatestFiniteMagnitude, maxHeight: Float = 0
             for (ordinal, move) in records.enumerated() {
+                if ordinal.isMultiple(of: 4096), Task.isCancelled { return nil }
                 moveSourceLines?.append(move.gcode_id)
                 let start = SCNVector3(move.start_x, move.start_y, move.start_z)
                 let end = SCNVector3(move.end_x, move.end_y, move.end_z)
@@ -3857,7 +3868,7 @@ final class OrcaEngine: ObservableObject {
         #endif
     }
 
-    struct SelectionMeasurements {
+    struct SelectionMeasurements: Sendable {
         let size: SIMD3<Double>
         let volume: Double
         let triangles: UInt64
@@ -3865,15 +3876,22 @@ final class OrcaEngine: ObservableObject {
     }
 
     @MainActor
-    func selectionMeasurements(object: Int, instance: Int, part: Int) -> SelectionMeasurements? {
+    func selectionMeasurements(object: Int, instance: Int, part: Int) async -> SelectionMeasurements? {
         #if ORCA_LINKED
         guard let session, !sessionBusy, !sliceRunning, !presetsLoading, objectNames.indices.contains(object),
               let obj = Int32(exactly: object), let copy = Int32(exactly: instance), let solid = Int32(exactly: part)
         else { return nil }
-        var info = orca_selection_info()
-        guard orca_session_selection_info(session, obj, copy, solid, &info) == 0 else { return nil }
-        return SelectionMeasurements(size: .init(info.width_mm, info.depth_mm, info.height_mm),
-                                     volume: info.volume_mm3, triangles: info.triangles, openEdges: info.open_edges)
+        sessionBusy = true
+        sessionBusyMessage = "Measuring selection…"
+        defer { sessionBusy = false }
+        let bits = UInt(bitPattern: session)
+        return await Task.detached(priority: .userInitiated) { () -> SelectionMeasurements? in
+            var info = orca_selection_info()
+            guard let session = OpaquePointer(bitPattern: bits),
+                  orca_session_selection_info(session, obj, copy, solid, &info) == 0 else { return nil }
+            return SelectionMeasurements(size: .init(info.width_mm, info.depth_mm, info.height_mm),
+                                         volume: info.volume_mm3, triangles: info.triangles, openEdges: info.open_edges)
+        }.value
         #else
         return nil
         #endif

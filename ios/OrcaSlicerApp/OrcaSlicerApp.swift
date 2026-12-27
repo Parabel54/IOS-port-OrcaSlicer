@@ -3595,6 +3595,8 @@ struct OrcaRootView: View {
                                         .gridColumnAlignment(.trailing)
                                     Text(verbatim: line.text).lineLimit(1).fixedSize()
                                         .foregroundStyle(line.text.hasPrefix(";") ? Color.secondary : Color.primary)
+                                        .accessibilityIdentifier(line.id == Int(selected) ? "selected-gcode-command" : "gcode-command-\(line.id)")
+                                        .accessibilityValue(Text(String(line.id)))
                                 }
                                 .background(line.id == Int(selected) ? OrcaTheme.accent.opacity(0.16) : Color.clear)
                                 .accessibilityAddTraits(line.id == Int(selected) ? .isSelected : [])
@@ -4333,7 +4335,7 @@ struct OrcaRootView: View {
     }
 
     private var editingModalPresented: Bool {
-        showModelLibrary || showPlateInspector || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
+        showModelLibrary || showPlateInspector || showMeasurements || showArrangeOptions || showMeshTools || showProcess || showWizard || showCalibration || showObjectSettings || showLayerHeights || showPreferences || showAbout || showShortcuts
     }
 
     private func importCloudPresetsIfReady() {
@@ -4736,7 +4738,11 @@ private struct SelectionMeasurementsPanel: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Object", selection: $object) {
+                    Picker("Object", selection: Binding(get: { object }, set: { index in
+                        object = index
+                        part = -1
+                        instance = 0
+                    })) {
                         ForEach(engine.objectNames.indices, id: \.self) { i in
                             Text(engine.objectNames[i]).tag(i)
                         }
@@ -4755,7 +4761,9 @@ private struct SelectionMeasurementsPanel: View {
                         }
                     }
                 }
-                if let info {
+                if engine.sessionBusy {
+                    ProgressView("Measuring selection…")
+                } else if let info {
                     Section {
                         Picker("Units", selection: $inches) {
                             Text("Millimeters").tag(false)
@@ -4782,26 +4790,21 @@ private struct SelectionMeasurementsPanel: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
-        .onAppear { selectObject() }
-        .onChange(of: object) { _ in selectObject() }
-        .onChange(of: instance) { _ in measure() }
-        .onChange(of: part) { _ in measure() }
+        .disabled(engine.sessionBusy)
+        .interactiveDismissDisabled(engine.sessionBusy)
+        .task(id: [object, instance, part]) {
+            let selection = (object, instance, part)
+            info = nil
+            parts = engine.modelPartNames(object: selection.0)
+            let result = await engine.selectionMeasurements(object: selection.0, instance: selection.1, part: selection.2)
+            if !Task.isCancelled && selection == (object, instance, part) { info = result }
+        }
     }
 
     private func formatted(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0...(inches ? 5 : 3))))
     }
 
-    private func selectObject() {
-        instance = 0
-        part = -1
-        parts = engine.modelPartNames(object: object)
-        measure()
-    }
-
-    private func measure() {
-        info = engine.selectionMeasurements(object: object, instance: instance, part: part)
-    }
 }
 
 private struct MeshToolsPanel: View {
