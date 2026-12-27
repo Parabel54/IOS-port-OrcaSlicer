@@ -10,7 +10,7 @@ case "$SDK" in
     # Match the standalone workspace bundle's Swift flags before CoreSimulator boots.
     SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
     xcrun --sdk iphonesimulator swiftc -typecheck -parse-as-library -swift-version 5 \
-      -sdk "$SDK_PATH" -target arm64-apple-ios16.0-simulator -D ORCA_LAYOUT_SMOKE \
+      -sdk "$SDK_PATH" -target "$(uname -m)-apple-ios16.0-simulator" -D ORCA_LAYOUT_SMOKE \
       -I "$ROOT/src/ios" -import-objc-header "$ROOT/ios/OrcaSlicerApp/Bridging-Header.h" \
       "$ROOT"/ios/OrcaSlicerApp/*.swift "$ROOT/ios/tests/WorkspaceLayoutSmoke.swift"
     exit 0 ;;

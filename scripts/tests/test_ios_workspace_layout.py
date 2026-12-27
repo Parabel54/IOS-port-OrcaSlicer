@@ -39,6 +39,12 @@ class WorkspaceLayoutReceiptTests(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 LAYOUT.verify_screen(dict(receipt("Preview"), **update), SOURCE, "Preview", "27.0")
 
+    def test_legacy_capture_cannot_stand_in_for_ios27(self):
+        legacy = dict(receipt("Preview"), systemVersion="18.5")
+        LAYOUT.verify_screen(legacy, SOURCE, "Preview", "18.5.0")
+        with self.assertRaises(ValueError):
+            LAYOUT.verify_screen(legacy, SOURCE, "Preview", "27.0")
+
     def test_rejects_invalid_and_tiny_screenshots(self):
         self.assertEqual(LAYOUT.png_size(image(1179, 2556)), (1179, 2556))
         for data in (b"not a screenshot", image(1, 1)):

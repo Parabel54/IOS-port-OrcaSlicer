@@ -30,7 +30,7 @@ PYINFO
 RUNTIME_DIR="$(mktemp -d)"
 trap 'rm -rf "$RUNTIME_DIR"' EXIT
 layout_requested=0
-if [[ "${ORCA_IOS_WORKSPACE_LAYOUT:-0}" == 1 && "$SDK_VERSION" == 27.* ]]; then
+if [[ "${ORCA_IOS_WORKSPACE_LAYOUT:-0}" == 1 ]]; then
   layout_requested=1
 fi
 # Keep build failures observable without preventing the unlinked workspace

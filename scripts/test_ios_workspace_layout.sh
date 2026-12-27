@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the real SwiftUI app without native libraries on the renderer's booted iOS 27 phone.
+# Install the real SwiftUI app without native libraries on the renderer's booted phone.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/ios_simulator_helpers.sh
@@ -10,7 +10,7 @@ PHONE="${3:?Expected the renderer phone type}"
 SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-[[ "$SDK_VERSION" == 27.* && "$RUNTIME" == com.apple.CoreSimulator.SimRuntime.iOS-27-* ]]
+[[ "$RUNTIME" == com.apple.CoreSimulator.SimRuntime.iOS-"${SDK_VERSION%%.*}"-* ]]
 ARCH="$(uname -m)"
 TEST_DIR="$ROOT/build_logs/workspace-layout"
 WORK_DIR="$(mktemp -d)"

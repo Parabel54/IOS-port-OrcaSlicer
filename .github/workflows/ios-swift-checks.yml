@@ -63,8 +63,8 @@ jobs:
           ORCA_IOS_SKIP_HOST_FIXTURES: '1'
         shell: bash
         run: bash scripts/check_ios_swift.sh iphonesimulator 2>&1 | tee "$RUNNER_TEMP/iphonesimulator.log"
-      - name: Check unlinked SwiftUI workspace against the iOS 27 SDK
-        if: (success() || failure()) && matrix.runner == 'xcode-27'
+      - name: Check unlinked SwiftUI workspace on the simulator SDK
+        if: success() || failure()
         shell: bash
         run: bash scripts/check_ios_swift.sh iphonesimulator-layout 2>&1 | tee "$RUNNER_TEMP/iphonesimulator-layout.log"
       - name: Collect SDK diagnostics before simulator startup
@@ -103,7 +103,7 @@ jobs:
         # Keep both results when a fixture fails. Neither failure is waived.
         if: success() || failure()
         env:
-          ORCA_IOS_WORKSPACE_LAYOUT: ${{ matrix.runner == 'xcode-27' && '1' || '0' }}
+          ORCA_IOS_WORKSPACE_LAYOUT: '1'
         run: bash scripts/test_ios_preview.sh
       - name: Preserve renderer evidence
         if: always()
@@ -112,10 +112,10 @@ jobs:
           name: preview-renderer${{ matrix.suffix }}
           path: build_logs/preview-renderer/
           if-no-files-found: warn
-      - name: Preserve iOS 27 SwiftUI workspace evidence
-        if: always() && matrix.runner == 'xcode-27'
+      - name: Preserve SwiftUI workspace evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: workspace-layout-ios27
+          name: workspace-layout${{ matrix.suffix }}
           path: build_logs/workspace-layout/
           if-no-files-found: warn

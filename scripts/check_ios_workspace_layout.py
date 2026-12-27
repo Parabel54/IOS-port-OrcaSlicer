@@ -22,7 +22,7 @@ def verify_screen(receipt, source, screen, runtime_version):
     def version_parts(version):
         return (version + ".0.0").split(".")[:3]
 
-    if (not isinstance(system, str) or version_parts(runtime_version)[0] != "27"
+    if (not isinstance(system, str) or not runtime_version.split(".")[0].isdigit()
             or version_parts(system) != version_parts(runtime_version)):
         raise ValueError(f"{screen}: unexpected simulator OS {system!r}")
     if receipt.get("nativeEngine") is not False:
@@ -71,8 +71,9 @@ def main(argv):
     if entry.get("state") != "Booted" or entry.get("deviceTypeIdentifier") != phone:
         raise ValueError(f"Unexpected installed simulator target {entry!r}")
     version = installed_runtime.get("version", "")
-    if version.split(".")[0] != "27":
-        raise ValueError(f"The workspace layout probe requires iOS 27, found {version!r}")
+    major = version.split(".")[0]
+    if not major.isdigit() or not runtime.startswith(f"com.apple.CoreSimulator.SimRuntime.iOS-{major}-"):
+        raise ValueError(f"Runtime {runtime} does not match installed iOS {version!r}")
     target = {"device": device, "deviceType": phone, "runtime": runtime, "runtimeVersion": version,
               "runtimeBuild": installed_runtime.get("buildversion"), "source": source}
     (evidence / "installed-target.json").write_text(json.dumps(target, indent=2) + "\n")
