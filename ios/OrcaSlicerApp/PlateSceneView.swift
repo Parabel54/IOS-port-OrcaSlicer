@@ -1899,11 +1899,15 @@ struct PlateSceneView: UIViewRepresentable {
         }
 
         private func measureHit(view: SCNView, screen: CGPoint, parent: PlateSceneView) -> PlateMeasurement.Pick? {
-            let hits = view.hitTest(screen, options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
-            // Paint and other overlays have their own indices. Resolve the
-            // closest actual mesh triangle so we use the correct index buffer.
-            guard let hit = hits.filter({ $0.node.parent?.name == "model" }).min(by: { $0.distance < $1.distance }),
-                  let name = hit.node.name, name.hasPrefix("object_"),
+            let hits = view.hitTest(screen, options: [
+                SCNHitTestOption.categoryBitMask: ~Self.outlineCategory,
+                SCNHitTestOption.searchMode: SCNHitTestSearchMode.all.rawValue
+            ])
+            // SceneKit returns all hits in near-to-far order. Only a direct
+            // object mesh has face indices matching the measurement buffer.
+            guard let hit = hits.first(where: {
+                $0.node.parent?.name == "model" && $0.node.name?.hasPrefix("object_") == true
+            }), let name = hit.node.name,
                   let index = Int(name.dropFirst("object_".count)) else { return nil }
             let mesh = parent.objectMeshes.indices.contains(index) ? parent.objectMeshes[index] : parent.mesh
             guard let mesh else { return nil }
