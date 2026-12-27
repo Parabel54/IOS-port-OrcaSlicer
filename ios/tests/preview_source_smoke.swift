@@ -55,6 +55,11 @@ struct PreviewSourceSmoke {
         precondition(timeline.finished == mass.last && timeline.partial(through: 0.6) == nil)
         precondition(timeline.partial(through: 0.2) == mass.first && timeline.partial(through: 0.19) == nil)
         precondition(timeline.partial(through: 0.39999) == mass[2] && timeline.partial(through: 0.55) == mass[2])
+        // The renderer indexes motion layers from zero, while mass history starts at one.
+        let support = PreviewMassTimeline([.init(layer: 1, grams: 1, x: 5, y: 0, z: 0.1),
+                                           .init(layer: 2, grams: 2, x: 6, y: 1, z: 0.2)],
+                                          heights: [0: 0.2, 1: 0.4])
+        precondition(support.partial(through: 0.2)?.x == 5 && support.partial(through: 0.4) == nil)
         let adjacent = PreviewMassTimeline(mass, heights: [0: 1, 1: 2, 2: 3, 3: 4, 6: 7])
         precondition(adjacent.partial(through: 1) == mass.first && adjacent.partial(through: 3) == mass[1])
         precondition(PreviewMassTimeline([], heights: [:]).partial(through: 1) == nil)

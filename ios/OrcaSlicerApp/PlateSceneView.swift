@@ -3406,12 +3406,18 @@ struct GCodePathGeometry {
             endPoint(in: designedNode)?.z == 7 && endPoint(in: rawNode)?.z == 24
     }
 
-    static func previewSmokeTest(includeProgressive: Bool = true) -> Bool {
-        guard beltFrameSmokeTest() else { return false }
+    static func previewSmokeTest(includeProgressive: Bool = true, onFailure: ((String) -> Void)? = nil) -> Bool {
+        func fail(_ phase: String, line: Int = #line) -> Bool {
+            let message = "Preview geometry failed at \(phase), line \(line)"
+            onFailure?(message)
+            NSLog("%@", message)
+            return false
+        }
+        guard beltFrameSmokeTest() else { return fail("belt coordinates") }
         let motion = Segment(points: [SCNVector3(0,0,0), SCNVector3(10,0,0), SCNVector3(20,0,0)],
                              feature: "Outer wall", width: 0.4, feedrate: 600, firstMove: 0, lastMove: 1)
         guard let halfway = GCodePathGeometry(segments: [motion]).position(atMove: 0.5),
-              abs(halfway.x - 15) < 0.001 else { return false }
+              abs(halfway.x - 15) < 0.001 else { return fail("half move") }
 
         let motionCorner = Segment(points: [SCNVector3(0,0,0), SCNVector3(10,0,0), SCNVector3(10,10,0)],
                              feature: "Outer wall", width: 0.4, feedrate: 600, firstMove: 0, lastMove: 1)
@@ -3425,17 +3431,17 @@ struct GCodePathGeometry {
               timeline.advanceToolhead(from: 2, seconds: 1) == 2,
               timeline.advanceToolhead(from: -1, seconds: 100) == 2,
               timeline.advanceToolhead(from: cursor, seconds: 0) == cursor,
-              timeline.position(atMove: .nan) == nil else { return false }
+              timeline.position(atMove: .nan) == nil else { return fail("motion timing") }
         var zero = travel
         zero.points = [SCNVector3Zero, SCNVector3Zero]
         zero.firstMove = 0; zero.lastMove = 0; zero.feedrate = 0
-        guard GCodePathGeometry(segments: [zero]).advanceToolhead(from: -1, seconds: 1) == 0 else { return false }
+        guard GCodePathGeometry(segments: [zero]).advanceToolhead(from: -1, seconds: 1) == 0 else { return fail("zero length") }
 
         let partial = timeline.filtered(maxZ: 1, throughPosition: cursor)
         guard let tip = partial.segments.last?.points.last,
               abs(tip.x - 10) < 0.001, abs(tip.y - 5) < 0.001,
               timeline.filtered(maxZ: 1, throughPosition: -1).segments.isEmpty,
-              timeline.filtered(maxZ: 1, throughMove: 0).segments.last?.points.count == 2 else { return false }
+              timeline.filtered(maxZ: 1, throughMove: 0).segments.last?.points.count == 2 else { return fail("partial path") }
         let gestureOrigin = CGPoint(x: 150, y: 20)
         var scrub = ToolpathScrubGesture(value: 500_000, origin: gestureOrigin, previous: gestureOrigin)
         let fullRange = 0.0...1_000_000.0
@@ -3444,24 +3450,24 @@ struct GCodePathGeometry {
               scrub.update(to: CGPoint(x: 188, y: 140), width: 300, range: fullRange) == 600_001,
               scrub.update(to: CGPoint(x: 180, y: 140), width: 300, range: fullRange) == 600_000,
               scrub.update(to: CGPoint(x: 180, y: 20), width: 300, range: fullRange) == 600_000,
-              scrub.update(to: CGPoint(x: 900, y: 20), width: 300, range: fullRange) == 1_000_000 else { return false }
+              scrub.update(to: CGPoint(x: 900, y: 20), width: 300, range: fullRange) == 1_000_000 else { return fail("drag precision") }
         let accessibleScrubber = ManualToolpathScrubber.PrecisionSlider()
         accessibleScrubber.range = fullRange; accessibleScrubber.cursor = 600_000
         accessibleScrubber.accessibilityIncrement()
-        guard accessibleScrubber.cursor == 600_001 else { return false }
+        guard accessibleScrubber.cursor == 600_001 else { return fail("increment") }
         accessibleScrubber.accessibilityDecrement()
-        guard accessibleScrubber.cursor == 600_000 else { return false }
+        guard accessibleScrubber.cursor == 600_000 else { return fail("decrement") }
         accessibleScrubber.range = -1...1; accessibleScrubber.cursor = 0
         accessibleScrubber.accessibilityDecrement()
-        guard accessibleScrubber.cursor == -1 else { return false }
+        guard accessibleScrubber.cursor == -1 else { return fail("lower endpoint") }
         accessibleScrubber.accessibilityIncrement()
-        guard accessibleScrubber.cursor == 0 else { return false }
+        guard accessibleScrubber.cursor == 0 else { return fail("first move") }
 
         let path = Segment(points: [SCNVector3(0, 0, 0), SCNVector3(1, 0, 2), SCNVector3(2, 0, 0)],
                            feature: "Outer wall", width: 0.45, feedrate: 1200, height: 0.3)
         let clipped = GCodePathGeometry(segments: [path]).filtered(minZ: 1, maxZ: 1.5)
         guard clipped.segments.count == 2,
-              clipped.segments.allSatisfy({ $0.points.allSatisfy({ $0.z >= 1 && $0.z <= 1.5 }) }) else { return false }
+              clipped.segments.allSatisfy({ $0.points.allSatisfy({ $0.z >= 1 && $0.z <= 1.5 }) }) else { return fail("layer clipping") }
         let bead = Segment(points: [SCNVector3(0, 0, 1), SCNVector3(10, 0, 1)],
                            feature: "Outer wall", width: 0.45, feedrate: 1200, height: 0.3)
         let support = Segment(points: [SCNVector3(0, 0, 0.2), SCNVector3(10, 0, 0.2)], feature: "Support", width: 0.4,
@@ -3471,14 +3477,14 @@ struct GCodePathGeometry {
         supportSource.plateMass = PreviewMassTimeline([
             .init(layer: 1, grams: 1, x: 5, y: 0, z: 0.1),
             .init(layer: 2, grams: 2, x: 6, y: 1, z: 0.2)
-        ], heights: [1: 0.2, 2: 0.4])
+        ], heights: [0: 0.2, 1: 0.4])
         let supportPaths = supportSource.filtered(maxZ: 0.2, enabledMoves: [.extrude])
         guard supportPaths.printedCenter?.x == 5, supportSource.filtered(maxZ: 0.4).printedCenter == nil,
               supportPaths.segments.count == 1, supportPaths.filamentPalette == [0: 0x15a5d9ff],
               supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .filament)),
               !supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .feature)),
               !supportPaths.makeNode(color: .white).childNodes.isEmpty,
-              !supportPaths.makeNode(color: .white, lightweight: true).childNodes.isEmpty else { return false }
+              !supportPaths.makeNode(color: .white, lightweight: true).childNodes.isEmpty else { return fail("support visibility and colors") }
         let compact = GCodePathGeometry(segments: [bead]).makeNode(color: .white, lightweight: true)
         guard let compactMesh = compact.childNodes.first?.geometry,
               compactMesh.elements.first?.primitiveType == .triangles,
@@ -3487,13 +3493,13 @@ struct GCodePathGeometry {
               compactMesh.sources(for: .color).count == 1,
               compactMesh.sources(for: .vertex).first?.vectorCount == 8,
               compactColorSmokeTest(),
-              !includeProgressive || (progressiveCursorSmokeTest() && progressiveGPUSmokeTest()) else { return false }
+              !includeProgressive || (progressiveCursorSmokeTest() && progressiveGPUSmokeTest()) else { return fail("compact mesh") }
         let node = GCodePathGeometry(segments: [bead]).makeNode(color: .white)
-        guard let geometry = node.childNodes.first else { return false }
+        guard let geometry = node.childNodes.first else { return fail("bead node") }
         let bounds = geometry.boundingBox
-        guard bounds.max.z - bounds.min.z >= 0.29 && bounds.max.y - bounds.min.y >= 0.44 else { return false }
+        guard bounds.max.z - bounds.min.z >= 0.29 && bounds.max.y - bounds.min.y >= 0.44 else { return fail("bead bounds") }
         guard let mesh = geometry.geometry, let source = mesh.sources(for: .vertex).first,
-              let element = mesh.elements.first else { return false }
+              let element = mesh.elements.first else { return fail("bead mesh") }
         let topIndices = element.data.withUnsafeBytes { bytes in
             // The two start-cap triangles precede the first top surface.
             (6..<9).map { Int(bytes.loadUnaligned(fromByteOffset: $0 * element.bytesPerIndex, as: UInt16.self)) }
@@ -3507,27 +3513,27 @@ struct GCodePathGeometry {
             }
         }
         let topNormal = simd_cross(point(topIndices[1]) - point(topIndices[0]), point(topIndices[2]) - point(topIndices[0]))
-        guard topNormal.z > 0 else { return false }
+        guard topNormal.z > 0 else { return fail("bead winding") }
         // A corner between sampled vertices must survive a long toolpath.
         let corner = Segment(points: (0..<8002).map {
             SCNVector3(Float($0) * 0.01, $0 == 1 ? 100 : 0, 1)
         }, feature: "Outer wall", width: 0.45, feedrate: 1200)
         let longPath = GCodePathGeometry(segments: [corner]).makeNode(color: .white)
-        guard (longPath.childNodes.first?.boundingBox.max.y ?? 0) >= 99 else { return false }
+        guard (longPath.childNodes.first?.boundingBox.max.y ?? 0) >= 99 else { return fail("corner retention") }
         var thick = bead
         thick.width = 0.8; thick.height = 0.4
         let colors = GCodePathGeometry(segments: [bead, thick], zMin: 0, zMax: 2, widthRange: 0.45...0.8, layerHeightRange: 0.3...0.4)
         guard !colors.color(for: bead, mode: .layerHeight).isEqual(colors.color(for: thick, mode: .layerHeight)),
               !colors.color(for: bead, mode: .lineWidth).isEqual(colors.color(for: thick, mode: .lineWidth)),
               colors.filtered(minZ: 1, maxZ: 1).widthRange == colors.widthRange,
-              colors.filtered(minZ: 1, maxZ: 1).colorRange(for: .height) == colors.colorRange(for: .height) else { return false }
+              colors.filtered(minZ: 1, maxZ: 1).colorRange(for: .height) == colors.colorRange(for: .height) else { return fail("color ranges") }
         // Reproduces the resource explosion without requiring a private project:
         // the old renderer creates 20,000 nodes/materials for this fixture.
         let many = GCodePathGeometry(segments: Array(repeating: bead, count: 20_000)).makeNode(color: .white)
         let materials = Set(many.childNodes.flatMap { $0.geometry?.materials ?? [] }.map { ObjectIdentifier($0) })
-        guard many.childNodes.count < 20, materials.count == 1 else { return false }
+        guard many.childNodes.count < 20, materials.count == 1 else { return fail("batched materials") }
         let vertices = many.childNodes.reduce(0) { $0 + ($1.geometry?.sources(for: .vertex).first?.vectorCount ?? 0) }
-        guard vertices == 20_000 * 8 else { return false }
+        guard vertices == 20_000 * 8 else { return fail("batched vertices") }
         var detailed = bead
         detailed.metrics = Metrics(massPerMM: 1, actualSpeed: 12, flow: 5, actualFlow: 3, fan: 50, temperature: 215,
                                    pressureAdvance: 0.04, acceleration: 1000, jerk: 8, layerTime: 30, tool: 1, colorID: 2)
@@ -3540,7 +3546,7 @@ struct GCodePathGeometry {
         let twoLevels = GCodePathGeometry(segments: [detailed, elevated])
         guard twoLevels.moveRange(minZ: 3, maxZ: 3) == 1...3,
               twoLevels.moveRange(minZ: 4, maxZ: 4) == nil,
-              twoLevels.moveRange(minZ: 0, maxZ: 4, cancelled: { true }) == nil else { return false }
+              twoLevels.moveRange(minZ: 0, maxZ: 4, cancelled: { true }) == nil else { return fail("layer range") }
         var data = GCodePathGeometry(segments: [detailed])
         data.prepareColorRanges()
         guard data.colorRange(for: .actualSpeed) == 12...12,
@@ -3552,13 +3558,13 @@ struct GCodePathGeometry {
               data.filtered(maxZ: 1, hiddenTools: [1]).segments.isEmpty,
               data.filtered(maxZ: 1, hiddenFilaments: [2]).segments.isEmpty,
               data.filtered(maxZ: 1, throughMove: 0).segments.first?.points.count == 2,
-              data.makeNode(color: .white, cancelled: { true }).childNodes.isEmpty else { return false }
+              data.makeNode(color: .white, cancelled: { true }).childNodes.isEmpty else { return fail("metrics and filters") }
         var marker = bead
         marker.kind = .seam; marker.points = [SCNVector3(1, 1, 1), SCNVector3(1, 1, 1)]
         let markers = GCodePathGeometry(segments: [marker])
-        return markers.filtered(maxZ: 1, enabledMoves: [.extrude]).segments.isEmpty &&
-            markers.filtered(maxZ: 1, enabledMoves: [.seam]).makeNode(color: .white).childNodes.count == 1
-
+        guard markers.filtered(maxZ: 1, enabledMoves: [.extrude]).segments.isEmpty &&
+            markers.filtered(maxZ: 1, enabledMoves: [.seam]).makeNode(color: .white).childNodes.count == 1 else { return fail("seam markers") }
+        return true
     }
 
     // Desktop libvgcode default palette, keyed by the processor's role labels.

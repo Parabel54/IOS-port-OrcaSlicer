@@ -13,11 +13,13 @@ struct SceneBenchmarkStatistics {
         guard let maximum = milliseconds.max(), milliseconds.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
         let sorted = milliseconds.sorted()
         let count = sorted.count
+        let total = sorted.reduce(0, +)
+        guard total.isFinite else { return nil }
         func percentile(_ fraction: Double) -> Double {
             sorted[Int(ceil(Double(count) * fraction)) - 1]
         }
         self.count = count
-        average = sorted.reduce(0, +) / Double(count)
+        average = total / Double(count)
         median = percentile(0.5)
         p95 = percentile(0.95)
         p99 = percentile(0.99)
@@ -50,6 +52,8 @@ final class SceneBenchmarkSource {
     private weak var preparedToolpaths: SCNNode?
     private var showShell = false
     private var rendering = false
+
+    nonisolated init() {}
 
     fileprivate func begin() -> Bool {
         guard !rendering else { return false }

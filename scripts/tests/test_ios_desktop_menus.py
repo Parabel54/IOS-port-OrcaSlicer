@@ -229,7 +229,7 @@ class DesktopMenusTests(unittest.TestCase):
             self.assertIn('showSpeedDial = true', code_body(app, 'private func headerBar('))
             dial = code_body(app, 'private var workspaceActions:')
             for action in ['chooseGizmo(mode)', 'selectWorkspace(tab)', 'selectCameraView(angle)',
-                           'editModelClipboard(.paste)', 'showDockPanel = true', 'requestDocumentPicker(.modelArchive)']:
+                           'editModelClipboard(.paste, target: transformTarget)', 'showDockPanel = true', 'requestDocumentPicker(.modelArchive)']:
                 self.assertIn(action, dial)
             self.assertIn('requestDocumentPicker(.modelArchive)', app)
             self.assertIn('ModelZIPArchive.read(', app)
