@@ -5465,6 +5465,72 @@ struct OrcaRootView: View {
     @State private var calibFlowPass = 1
     @State private var calibFlowLinear = true
 
+    private struct CalibrationTowerRange {
+        var start: String
+        var end: String
+        var step: String
+    }
+
+    private struct CalibrationTowerConfirmation {
+        let request: OrcaEngine.CalibrationTowerRequest
+        let message: String
+    }
+
+    @State private var maxFlowRange = CalibrationTowerRange(start: "5", end: "20", step: "0.5")
+    @State private var vfaRange = CalibrationTowerRange(start: "40", end: "200", step: "10")
+    @State private var vfaResize = true
+    @State private var vfaAutoAdjust = true
+    @State private var calibrationTowerError: String?
+    @State private var calibrationTowerConfirmation: CalibrationTowerConfirmation?
+
+    private func calibrationTowerSection(_ kind: OrcaEngine.CalibrationTowerKind,
+                                         range: Binding<CalibrationTowerRange>) -> some View {
+        Section {
+            numericField(String(localized: "Start (\(kind.unit))"), text: range.start)
+            numericField(String(localized: "End (\(kind.unit))"), text: range.end)
+            numericField(String(localized: "Step (\(kind.unit))"), text: range.step)
+            if kind == .vfa {
+                Toggle("Auto-scale for nozzle", isOn: $vfaResize)
+                Toggle("Auto-adjust to max volumetric speed", isOn: $vfaAutoAdjust)
+                    .disabled(!vfaResize)
+            }
+            Button("Load test tower") {
+                let values = range.wrappedValue
+                let parse = { (input: String) in
+                    Double(input.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."))
+                }
+                guard let start = parse(values.start), let end = parse(values.end), let step = parse(values.step),
+                      [start, end, step].allSatisfy(\.isFinite) else {
+                    calibrationTowerError = String(localized: "Enter a finite start, end, and step.")
+                    return
+                }
+                loadCalibrationTower(.init(kind: kind, start: start, end: end, step: step,
+                                           resize: kind == .maxFlow || vfaResize, autoAdjust: vfaAutoAdjust))
+            }
+            .accessibilityIdentifier(kind == .maxFlow ? "calibration-max-flow" : "calibration-vfa")
+        } header: {
+            Text(kind.title)
+        }
+    }
+
+    private func loadCalibrationTower(_ request: OrcaEngine.CalibrationTowerRequest, acceptAdjustment: Bool = false) {
+        calibrationTowerError = nil
+        Task { @MainActor in
+            switch await engine.prepareCalibrationTower(request, acceptAdjustment: acceptAdjustment) {
+            case .prepared:
+                status = engine.lastMessage
+                showCalibration = false
+                showProcess = false
+                mainTab = .prepare
+                fitCameraRequest = .init()
+            case .confirm(let message):
+                calibrationTowerConfirmation = CalibrationTowerConfirmation(request: request, message: message)
+            case .failed:
+                calibrationTowerError = engine.lastMessage
+            }
+        }
+    }
+
     private var calibrationSheet: AnyView {
         AnyView(NavigationStack {
             List {
@@ -5653,12 +5719,37 @@ struct OrcaRootView: View {
                         .font(.system(size: 11))
                 }
 
+                calibrationTowerSection(.maxFlow, range: $maxFlowRange)
+                calibrationTowerSection(.vfa, range: $vfaRange)
+                if let calibrationTowerError {
+                    Section { Text(calibrationTowerError).foregroundStyle(.red) }
+                }
+                if engine.sessionBusy {
+                    Section { ProgressView(engine.sessionBusyMessage) }
+                }
+
                 Section {
+                    Link("Calibration guide", destination: URL(string: "https://www.orcaslicer.com/wiki/calibration_guide")!)
+                        .accessibilityIdentifier("calibration-guide")
                     Text("After loading a calibration model: Slice → Preview → Device upload/print. Clear calibration before normal prints.")
                         .font(.system(size: 12))
                         .foregroundStyle(OrcaTheme.muted)
                         .listRowBackground(OrcaTheme.panel)
                 }
+            }
+            .disabled(engine.sessionBusy)
+            .interactiveDismissDisabled(engine.sessionBusy)
+            .alert("VFA speed limit", isPresented: Binding(
+                get: { calibrationTowerConfirmation != nil },
+                set: { if !$0 { calibrationTowerConfirmation = nil } }
+            ), presenting: calibrationTowerConfirmation) { confirmation in
+                Button("Cancel", role: .cancel) { calibrationTowerConfirmation = nil }
+                Button("Continue") {
+                    calibrationTowerConfirmation = nil
+                    loadCalibrationTower(confirmation.request, acceptAdjustment: true)
+                }
+            } message: { confirmation in
+                Text(confirmation.message)
             }
             .scrollContentBackground(.hidden)
             .background(OrcaTheme.bg)

@@ -97,15 +97,15 @@ Both desktop layouts use `MainFrame::run_calibration`. iOS **Files → Calibrati
 | Desktop command | Desktop builds | iOS action and gap |
 | --- | --- | --- |
 | `Calibration → Temperature` | All | Partial. The temperature tower accepts start and end temperatures and uses 5 °C steps. Desktop also offers a step field and material defaults. |
-| `Calibration → Max flowrate` | All | Missing. No maximum volumetric speed test preparation with start, end and step. |
+| `Calibration → Max flowrate` | All | Available. **Calibration → Max flowrate** uses the bundled speed tower. The UI accepts volume per second and the engine converts to wall speed using the selected nozzle and extrusion geometry. |
 | `Calibration → Pressure advance` | All | Partial. **Load PA line test** accepts start, end and step. The desktop Tower and Pattern methods and the extruder-type choice are absent. |
 | `Calibration → Flow ratio` | All | Partial. **Flow rate** loads linear or original pass 1 and pass 2 tests. No desktop flow-rate wizard or surface-pattern selector. |
 | `Calibration → Retraction` | All | Available. **Retraction helper** prepares a tower with start, end and step. |
 | `Calibration → Cornering` | All | Missing. No cornering test dialog or model preparation. |
 | `Calibration → Input Shaping → Input Shaping Frequency` | All | Missing. Frequency configuration keys do not generate or prepare the desktop frequency test. |
 | `Calibration → Input Shaping → Input Shaping Damping/zeta factor` | All | Missing. No damping sweep test setup or model preparation. |
-| `Calibration → VFA` | All | Missing. No visual fine artifact speed-sweep test setup. |
-| `Calibration → Calibration Guide` | All | Missing. The calibration sheet has local instructions and no link to the desktop calibration guide. |
+| `Calibration → VFA` | All | Available. **Calibration → VFA** crops and scales the desktop tower. It can constrain the sweep to the selected filament and offers confirmation if the range needs adjustment. |
+| `Calibration → Calibration Guide` | All | Available. **Calibration → Calibration guide** opens the desktop wiki. |
 
 ## Help and application commands
 

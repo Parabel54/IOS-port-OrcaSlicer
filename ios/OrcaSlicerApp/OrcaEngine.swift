@@ -299,6 +299,7 @@ final class OrcaEngine: ObservableObject {
         let start: Double
         let end: Double
         let step: Double
+        var title: String? = nil
 
         #if ORCA_LINKED
         func apply(to worker: OpaquePointer) -> Bool {
@@ -310,7 +311,7 @@ final class OrcaEngine: ObservableObject {
         didSet {
             calibMode = calibration?.mode ?? 0
             calibSummary = calibration.map {
-                Self.calibLabel(mode: $0.mode, start: $0.start, end: $0.end, step: $0.step)
+                $0.title ?? Self.calibLabel(mode: $0.mode, start: $0.start, end: $0.end, step: $0.step)
             } ?? ""
         }
     }
@@ -2866,6 +2867,105 @@ final class OrcaEngine: ObservableObject {
         }
         if mode == 5 { return name }
         return String(format: "%@ %.3g→%.3g step %.3g", name, start, end, step)
+    }
+
+    enum CalibrationTowerKind: Sendable {
+        case maxFlow, vfa
+
+        var title: String {
+            switch self {
+            case .maxFlow: String(localized: "Max flowrate")
+            case .vfa: String(localized: "VFA")
+            }
+        }
+
+        var unit: String { self == .vfa ? "mm/s" : "mm³/s" }
+    }
+
+    struct CalibrationTowerRequest: Sendable {
+        let kind: CalibrationTowerKind
+        let start: Double
+        let end: Double
+        let step: Double
+        let resize: Bool
+        let autoAdjust: Bool
+    }
+
+    enum CalibrationTowerOutcome {
+        case prepared, confirm(String), failed
+    }
+
+    /// Leave the previous plate and calibration settings available in Undo
+    /// until the native model, shape and print configuration commit together.
+    @MainActor
+    func prepareCalibrationTower(_ request: CalibrationTowerRequest, acceptAdjustment: Bool = false) async -> CalibrationTowerOutcome {
+        guard requireIdleSession() else { return .failed }
+        #if ORCA_LINKED
+        guard let session else { return .failed }
+        let beforeModel = hasModel
+        let snapshot = undoDir().appendingPathComponent("calibration_\(UUID().uuidString)")
+            .appendingPathExtension(beforeModel ? "3mf" : "json")
+        let bits = UInt(bitPattern: session)
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Preparing calibration tower…")
+        defer { sessionBusy = false }
+        let (code, result, message) = await Task.detached(priority: .userInitiated) {
+            let s = OpaquePointer(bitPattern: bits)!
+            var result = orca_tower_result_t()
+            let saved = snapshot.path.withCString {
+                beforeModel ? orca_session_snapshot(s, $0) : orca_session_export_config(s, $0)
+            }
+            guard saved == 0, let size = try? snapshot.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 64 else {
+                try? FileManager.default.removeItem(at: snapshot)
+                return (Int32(-1), result, String(localized: "Could not save an Undo step. Check available storage."))
+            }
+            let kind = request.kind == .vfa ? ORCA_TOWER_VFA : ORCA_TOWER_MAX_FLOW
+            let code = orca_session_prepare_tower(s, kind, request.start, request.end, request.step,
+                                                  request.resize ? 1 : 0, request.autoAdjust ? 1 : 0,
+                                                  acceptAdjustment ? 1 : 0, &result)
+            if code != 0 { try? FileManager.default.removeItem(at: snapshot) }
+            let error = orca_session_last_error(s).map { String(cString: $0) } ?? ""
+            return (code, result, error)
+        }.value
+        if code == 1 {
+            if result.adjustment == ORCA_TOWER_LOWER_END_SPEED {
+                return .confirm(String.localizedStringWithFormat(
+                    String(localized: "At a %.2f mm layer height, the filament limits outer walls to about %.0f mm/s. Continue with the end speed lowered to %.0f mm/s?"),
+                    result.layer_height, result.wall_speed_limit, result.end))
+            }
+            return .confirm(String.localizedStringWithFormat(
+                String(localized: "The filament limits outer walls to about %.0f mm/s at this layer height. Upper blocks may print at the same speed. Continue?"),
+                result.wall_speed_limit))
+        }
+        guard code == 0 else {
+            lastMessage = message.isEmpty ? String(localized: "Could not prepare the calibration tower.") : message
+            return .failed
+        }
+
+        recordUndoSnapshot(snapshot, label: request.kind.title)
+        let mode = request.kind == .vfa ? Int(ORCA_TOWER_VFA.rawValue) : Int(ORCA_TOWER_MAX_FLOW.rawValue)
+        let title = String.localizedStringWithFormat(
+            String(localized: "%@ %.3g–%.3g %@, step %.3g, %.2f mm layer height"),
+            request.kind.title, request.start, result.end, request.kind.unit, request.step, result.layer_height)
+        calibration = CalibrationSweep(mode: mode, start: result.engine_start, end: result.engine_end,
+                                       step: result.engine_step, title: title)
+        hasModel = true
+        modelName = request.kind.title
+        selectedObjectIndex = 0
+        explodeFactor = 0
+        optionReadCache.removeAll()
+        filamentNameReadCache.removeAll()
+        clearPaintOverlay()
+        refreshObjectList()
+        refreshMesh()
+        refreshBounds()
+        refreshModelInfo()
+        lastMessage = title
+        return .prepared
+        #else
+        lastMessage = "Engine not linked"
+        return .failed
+        #endif
     }
 
     /// Load official bundled calib mesh under Resources/calib/…

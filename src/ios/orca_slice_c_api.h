@@ -825,6 +825,37 @@ ORCA_API int orca_session_clear_calib(orca_session_t *s);
 /** Current calib mode (CalibMode int), or 0 if none / null session. */
 ORCA_API int orca_session_get_calib_mode(orca_session_t *s);
 
+typedef enum orca_tower_kind {
+    ORCA_TOWER_MAX_FLOW = 7,
+    ORCA_TOWER_VFA = 8
+} orca_tower_kind_t;
+
+typedef enum orca_tower_adjustment {
+    ORCA_TOWER_AS_REQUESTED = 0,
+    ORCA_TOWER_LOWER_LAYER_HEIGHT,
+    ORCA_TOWER_LOWER_END_SPEED,
+    ORCA_TOWER_SPEED_LIMITED
+} orca_tower_adjustment_t;
+
+typedef struct orca_tower_result {
+    double end;                /* resolved user-facing end, in mm³/s or mm/s */
+    double layer_height;
+    double wall_speed_limit;   /* VFA filament limit (0 means unlimited) */
+    double engine_start, engine_end, engine_step; /* native sweep in mm/s */
+    orca_tower_adjustment_t adjustment;
+} orca_tower_result_t;
+
+/** Prepare an official desktop calibration tower on the current plate.
+ * For VFA, resize controls nozzle-based scaling, and auto_adjust considers
+ * compatible process layer heights. Max flow always uses nozzle-based flow
+ * geometry. Returns 1 and fills result if a lower end speed or clamping needs
+ * confirmation. Retry with accept_adjustment=1 to apply that result.
+ * Returns 0 on success or a negative error. Only success changes the session.
+ */
+ORCA_API int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kind,
+                                       double start, double end, double step, int resize,
+                                       int auto_adjust, int accept_adjustment, orca_tower_result_t *result);
+
 /**
  * Per-object config override (ModelObject::config) — desktop Object Settings.
  * index: object index. set: strictly deserialize a supported key into object config.

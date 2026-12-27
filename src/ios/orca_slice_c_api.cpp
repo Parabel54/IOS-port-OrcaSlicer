@@ -41,6 +41,7 @@
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/FilamentMixer.hpp"
+#include "libslic3r/Flow.hpp"
 #include "libslic3r/format.hpp"
 #include "libslic3r/LayOnFace.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -5373,6 +5374,246 @@ int orca_session_get_calib_mode(orca_session_t *s)
     if (!s)
         return 0;
     return static_cast<int>(s->calib_params.mode);
+}
+
+static void resolve_vfa_tower(const orca_session_t &session, const DynamicPrintConfig &config,
+                             double nozzle, double start, double step, bool resize, bool auto_adjust,
+                             orca_tower_result_t &result)
+{
+    const auto first = [&config](const char *key) {
+        const auto *option = config.option<ConfigOptionFloats>(key);
+        return option && !option->values.empty() ? option->values.front() : 0.0;
+    };
+    const auto *preset_height = config.option<ConfigOptionFloat>("layer_height");
+    result.layer_height = resize || !preset_height || preset_height->value <= 0.0
+        ? nozzle / 2.0 : preset_height->value;
+    const double max_flow = first("filament_max_volumetric_speed");
+    if (max_flow <= 0.0)
+        return;
+
+    double width = config.get_abs_value("outer_wall_line_width", nozzle);
+    if (width <= 0.0) width = config.get_abs_value("line_width", nozzle);
+    if (width <= 0.0) width = nozzle;
+    const auto speed_at_height = [=](double height) {
+        return max_flow / Flow(width, height, nozzle).mm3_per_mm();
+    };
+    result.wall_speed_limit = speed_at_height(result.layer_height);
+    if (result.end <= result.wall_speed_limit)
+        return;
+
+    result.adjustment = ORCA_TOWER_SPEED_LIMITED;
+    if (!resize || !auto_adjust || !session.preset_bundle)
+        return;
+
+    // Match the desktop VFA dialog. Choose the largest compatible profile
+    // height no greater than the nozzle default that can reach the end speed.
+    const double min_height = first("min_layer_height");
+    const double max_height = first("max_layer_height");
+    double smallest = std::numeric_limits<double>::infinity();
+    double chosen = 0.0;
+    for (const Preset &preset : session.preset_bundle->prints.get_presets()) {
+        if (!preset.is_compatible || preset.is_default)
+            continue;
+        const auto *option = preset.config.option<ConfigOptionFloat>("layer_height");
+        if (!option || option->value <= 0.0 || !std::isfinite(option->value))
+            continue;
+        const double height = option->value;
+        if (height < min_height - 1e-6 || (max_height > 0.0 && height > max_height + 1e-6))
+            continue;
+        smallest = std::min(smallest, height);
+        if (height <= result.layer_height + 1e-6 && speed_at_height(height) >= result.end)
+            chosen = std::max(chosen, height);
+    }
+    if (chosen > 0.0) {
+        result.layer_height = chosen;
+        result.wall_speed_limit = speed_at_height(chosen);
+        result.adjustment = ORCA_TOWER_LOWER_LAYER_HEIGHT;
+    } else if (std::isfinite(smallest)) {
+        result.layer_height = smallest;
+        result.wall_speed_limit = speed_at_height(smallest);
+        result.end = std::max(start + step, std::floor(result.wall_speed_limit / step) * step);
+        result.adjustment = ORCA_TOWER_LOWER_END_SPEED;
+    }
+}
+
+static void prepare_tower_belt_support(DynamicPrintConfig &config, ModelObject &object)
+{
+    const auto *belt = config.option<ConfigOptionBool>("belt_printer");
+    if (!belt || !belt->value)
+        return;
+    FullPrintConfig printer;
+    printer.apply(config, true);
+    if (!BeltTransformPipeline::has_rotation(printer) ||
+        printer.belt_slice_rotation.value == BeltRotationAxis::Z)
+        return;
+
+    // Desktop's counter-rotation makes the test upright in slicing space.
+    // The manual tree wedge supports the floating base beneath the test.
+    object.instances.front()->rotate(BeltTransformPipeline::build_rotation_matrix(printer).transpose());
+    object.invalidate_bounding_box();
+    object.ensure_on_bed();
+    config.set_key_value("skirt_loops", new ConfigOptionInt(0));
+    object.config.set_key_value("enable_support", new ConfigOptionBool(true));
+    object.config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(stTree));
+    object.config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsTreeHybrid));
+    object.config.set_key_value("support_on_build_plate_only", new ConfigOptionBool(false));
+    object.config.set_key_value("support_base_pattern", new ConfigOptionEnum<SupportMaterialPattern>(smpRectilinear));
+}
+
+int orca_session_prepare_tower(orca_session_t *s, orca_tower_kind_t kind, double start, double end, double step,
+                               int resize, int auto_adjust, int accept_adjustment, orca_tower_result_t *result)
+{
+    static_assert(int(ORCA_TOWER_MAX_FLOW) == int(CalibMode::Calib_Vol_speed_Tower));
+    static_assert(int(ORCA_TOWER_VFA) == int(CalibMode::Calib_VFA_Tower));
+
+    if (!s || !result) return -1;
+    *result = {};
+    s->clear_error();
+    const bool vfa = kind == ORCA_TOWER_VFA;
+    if ((!vfa && kind != ORCA_TOWER_MAX_FLOW) || !std::isfinite(start) || !std::isfinite(end) ||
+        !std::isfinite(step) || start <= (vfa ? 10.0 : 0.0) || step <= 0.0 || end < start + step ||
+        end <= start || end >= std::numeric_limits<float>::max() ||
+        (vfa && (float(start + step) <= float(start) ||
+                 (double(float(end)) - float(start)) / float(step) >= std::numeric_limits<int>::max() - 1.0))) {
+        s->set_error(vfa ? _u8L("Enter a start speed above 10 mm/s, a positive step, and at least one step to the end speed.")
+                         : _u8L("Enter a positive start flow and step, and at least one step to the end flow."));
+        return -1;
+    }
+
+    try {
+        DynamicPrintConfig config = s->has_config ? s->config : DynamicPrintAndCLIConfig::full_print_config();
+        const auto *diameters = config.option<ConfigOptionFloats>("nozzle_diameter");
+        const double configured_nozzle = diameters && !diameters->values.empty() ? diameters->values.front() : 0.0;
+        const double nozzle = configured_nozzle > 0.0 && std::isfinite(configured_nozzle)
+            ? configured_nozzle : vfa_base_nozzle_diameter;
+        result->end = end;
+        result->layer_height = nozzle * 0.8;
+        if (vfa)
+            resolve_vfa_tower(*s, config, nozzle, start, step, resize != 0, auto_adjust != 0, *result);
+        if (!accept_adjustment && (result->adjustment == ORCA_TOWER_LOWER_END_SPEED ||
+                                   result->adjustment == ORCA_TOWER_SPEED_LIMITED))
+            return 1;
+
+        const double height = vfa
+            ? vfa_base_block_height * ((result->end - start) / step + 1) - EPSILON
+            : (result->end - start + 1) / step;
+        if (!std::isfinite(height) || height <= 0.0)
+            throw std::runtime_error(_u8L("The calibration range cannot be represented as a tower height."));
+
+        const fs::path path = fs::path(s->resources_path) / "calib" /
+            (vfa ? "vfa/vfa.drc" : "volumetric_speed/SpeedTestStructure.drc");
+        const std::string name = vfa ? _u8L("VFA test") : _u8L("Max volumetric speed test");
+        Model model;
+        if (s->resources_path.empty() || !load_drc(path.string().c_str(), &model, name.c_str()) ||
+            model.objects.size() != 1)
+            throw std::runtime_error(_u8L("Could not load the bundled calibration tower."));
+
+        model.add_default_instances();
+        ModelObject *object = model.objects.front();
+        object->ensure_on_bed();
+        BoundingBoxf bed;
+        const auto *area = config.option<ConfigOptionPoints>("printable_area");
+        if (area && !area->values.empty())
+            bed = BoundingBoxf(area->values);
+        if (!vfa && bed.defined) {
+            const double tower_width = object->bounding_box_exact().size().x();
+            const double usable_width = bed.size().x() - 10.0;
+            if (usable_width <= 0.0 || tower_width <= 0.0)
+                throw std::runtime_error(_u8L("The build plate is too narrow for the flow calibration tower."));
+            if (usable_width < tower_width)
+                object->scale(usable_width / tower_width, 1, 1);
+        }
+        if (height < object->bounding_box_exact().size().z()) {
+            const Vec3d plane = Vec3d(0, 0, height) - object->instances.front()->get_offset();
+            Cut cut(object, 0, Geometry::translation_transform(plane), ModelObjectCutAttribute::KeepLower);
+            const ModelObjectPtrs &pieces = cut.perform_with_plane();
+            if (pieces.size() != 1 || !pieces.front() || pieces.front()->facets_count() == 0)
+                throw std::runtime_error(_u8L("Could not trim the calibration tower."));
+            model.delete_object(size_t(0));
+            object = model.add_object(*pieces.front());
+        }
+        if (vfa && resize) {
+            const double xy = nozzle / vfa_base_nozzle_diameter;
+            const double z = vfa_layers_per_block * result->layer_height / vfa_base_block_height;
+            if (std::abs(xy - 1.0) > EPSILON || std::abs(z - 1.0) > EPSILON)
+                object->scale(xy, xy, z);
+            config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(result->layer_height));
+        }
+
+        config.set_key_value("spiral_mode", new ConfigOptionBool(true));
+        config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
+        config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+        config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+        config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+        auto &tower = object->config;
+        tower.set_key_value("enable_overhang_speed", new ConfigOptionBoolsNullable(1, false));
+        tower.set_key_value("wall_loops", new ConfigOptionInt(1));
+        tower.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+        tower.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+        tower.set_key_value("bottom_shell_layers", new ConfigOptionInt(vfa ? 1 : 0));
+        tower.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+        tower.set_key_value("precise_z_height", new ConfigOptionBool(false));
+        tower.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(vfa ? btOuterOnly : btOuterAndInner));
+        tower.set_key_value("brim_width", new ConfigOptionFloat(vfa ? 3.0 : 5.0));
+        tower.set_key_value("brim_object_gap", new ConfigOptionFloat(0));
+        if (!vfa || resize)
+            tower.set_key_value("layer_height", new ConfigOptionFloat(result->layer_height));
+        if (vfa)
+            config.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+
+        double mm3_per_mm = 1.0;
+        if (!vfa) {
+            const double width = nozzle * 1.75;
+            tower.set_key_value("outer_wall_line_width", new ConfigOptionFloatOrPercent(width, false));
+            if (auto *max_layers = config.option<ConfigOptionFloats>("max_layer_height"))
+                for (double &max_height : max_layers->values)
+                    max_height = std::max(max_height, result->layer_height);
+            if (auto *max_flow = config.option<ConfigOptionFloats>("filament_max_volumetric_speed");
+                max_flow && !max_flow->values.empty())
+                std::fill(max_flow->values.begin(), max_flow->values.end(), std::max(200.0, max_flow->values[0]));
+            config.set_key_value("spiral_starting_flow_ratio", new ConfigOptionFloat(1));
+            config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+            const auto *flow = config.option<ConfigOptionFloatsNullable>("filament_flow_ratio");
+            const double ratio = flow && !flow->values.empty() && std::isfinite(flow->values[0]) ? flow->values[0] : 1.0;
+            mm3_per_mm = Flow(width, result->layer_height, nozzle).mm3_per_mm() * ratio;
+            if (!std::isfinite(mm3_per_mm) || mm3_per_mm <= 0.0)
+                throw std::runtime_error(_u8L("The nozzle and filament settings do not define a positive extrusion flow."));
+        }
+        object->ensure_on_bed();
+        prepare_tower_belt_support(config, *object);
+        if (bed.defined) {
+            const Vec2d delta = bed.center() - object->bounding_box_exact().center().head<2>();
+            object->translate_instances(Vec3d(delta.x(), delta.y(), 0));
+        }
+
+        Calib_Params params;
+        params.mode = static_cast<CalibMode>(kind);
+        params.nozzle_based_resize = vfa ? resize != 0 : true;
+        params.vfa_layer_height = vfa && resize ? result->layer_height : 0.0;
+        params.start = result->engine_start = start / mm3_per_mm;
+        params.end = result->engine_end = result->end / mm3_per_mm;
+        params.step = result->engine_step = step / mm3_per_mm;
+        if (!std::isfinite(params.end) || params.end >= std::numeric_limits<float>::max())
+            throw std::runtime_error(_u8L("The calibration range exceeds the supported wall speed."));
+
+        s->model = std::move(model);
+        s->config = std::move(config);
+        s->has_model = s->has_config = true;
+        s->calib_params = std::move(params);
+        s->has_explode_baseline = false;
+        s->explode_baseline_offsets.clear();
+        s->explode_factor_current = 0.f;
+        s->explode_saved = false;
+        s->explode_origin_offsets.clear();
+        invalidate_object_slice(s);
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(ex.what());
+        return -2;
+    } catch (...) {
+        s->set_error(_u8L("Could not prepare the calibration tower."));
+        return -2;
+    }
 }
 
 int orca_object_option_supported(const char *key)

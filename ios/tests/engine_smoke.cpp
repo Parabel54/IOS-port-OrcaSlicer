@@ -9,11 +9,13 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -72,6 +74,114 @@ static int test_dense_mesh_import(const std::string &directory, const char *reso
     }
     std::printf("PASS: dense 3MF imported as a watertight 20 mm box with %d facets\n", facets);
     return 0;
+}
+
+static bool test_calibration_towers(const std::string &directory, const char *resources)
+{
+    using Session = std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>;
+    Session session(orca_session_create(resources), orca_session_destroy);
+    if (!session) return false;
+    auto *s = session.get();
+    const auto require = [s](bool success, const char *message) {
+        if (!success)
+            std::fprintf(stderr, "Calibration towers %s: %s\n", message, orca_session_last_error(s));
+        return success;
+    };
+    const char *options[][2] = {
+        {"use_relative_e_distances", "1"}, {"layer_change_gcode", "G92 E0"},
+        {"nozzle_diameter", "0.4"}, {"layer_height", "0.2"}, {"initial_layer_print_height", "0.2"},
+        {"filament_diameter", "1.75"}, {"filament_max_volumetric_speed", "2"},
+        {"filament_flow_ratio", "0.95"}, {"printable_area", "0x0,220x0,220x220,0x220"},
+        {"printable_height", "250"}
+    };
+    for (const auto &option : options)
+        if (!require(orca_session_set_option(s, option[0], option[1]) == 0, option[0]))
+            return false;
+    if (!require(orca_session_add_primitive(s, 0, 5, 5, 5) == 0 &&
+                 orca_session_set_object_option(s, 0, "wall_loops", "4") == 0, "existing plate fixture"))
+        return false;
+
+    orca_tower_result_t plan{};
+    char value[64]{};
+    float bounds[6]{};
+    const auto read_bounds = [s, &bounds] {
+        return orca_session_model_bounds(s, bounds, bounds + 1, bounds + 2, bounds + 3, bounds + 4, bounds + 5) == 0;
+    };
+    if (!require(orca_session_prepare_tower(s, ORCA_TOWER_MAX_FLOW, 5, 9, 0, 1, 1, 0, &plan) < 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_MAX_FLOW, 5, 5.1, 0.5, 1, 1, 0, &plan) < 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_VFA, 10, 30, 10, 1, 1, 0, &plan) < 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_VFA, 40, 40 + 1e-12, 1e-13, 1, 1, 0, &plan) < 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_VFA, 40, 60, 10, 1, 0, 0, &plan) == 1 &&
+                 plan.adjustment == ORCA_TOWER_SPEED_LIMITED && plan.wall_speed_limit < 60 &&
+                 read_bounds() && std::abs(bounds[5] - bounds[2] - 5) < 0.01f &&
+                 orca_session_get_object_option(s, 0, "wall_loops", value, sizeof(value)) == 0 &&
+                 std::string(value) == "4" && orca_session_get_calib_mode(s) == 0,
+                 "invalid and unconfirmed requests preserve the original model and settings") ||
+        !require(orca_session_prepare_tower(s, ORCA_TOWER_VFA, 40, 60, 10, 0, 1, 1, &plan) == 0 &&
+                 plan.adjustment == ORCA_TOWER_SPEED_LIMITED && plan.end == 60 &&
+                 std::abs(plan.layer_height - 0.2) < 1e-6 && orca_session_get_calib_mode(s) == 8,
+                 "confirmed clamping keeps the requested VFA sweep and preset height"))
+        return false;
+
+    auto slice_with_sweep = [&](const char *basename, double start_speed, double end_speed) {
+        const std::string output = directory + "/" + basename;
+        if (orca_session_slice_to_gcode(s, output.c_str()) != 0)
+            return false;
+        const orca_preview_segment_t *moves = nullptr;
+        size_t count = 0, total = 0;
+        std::unique_ptr<orca_preview_buffer_t, decltype(&orca_preview_buffer_destroy)> buffer(
+            orca_session_take_preview(s, &moves, &count, &total), orca_preview_buffer_destroy);
+        if (!buffer || !moves || count == 0 || total != count)
+            return false;
+
+        std::optional<unsigned int> lower_layer;
+        for (size_t i = 0; i < count; ++i) {
+            const auto &move = moves[i];
+            if (move.travel || std::strcmp(orca_preview_role_name(move.role), "Outer wall") != 0)
+                continue;
+            const double speed = move.feedrate / 60.0;
+            if (!lower_layer && std::abs(speed - start_speed) < 2.5)
+                lower_layer = move.layer_id;
+            if (lower_layer && move.layer_id > *lower_layer && std::abs(speed - end_speed) < 2.5)
+                return true;
+        }
+        return false;
+    };
+
+    // The desktop maximum flow tower uses 0.7 mm width, 0.32 mm layer
+    // height, and the filament ratio to convert mm³/s into wall speed.
+    const double bead_rate = (0.32 * (0.7 - 0.32) + std::acos(-1.0) * 0.16 * 0.16) * 0.95;
+    if (!require(orca_session_prepare_tower(s, ORCA_TOWER_MAX_FLOW, 5, 9, 1, 1, 1, 0, &plan) == 0 &&
+                 orca_session_object_count(s) == 1 && orca_session_get_calib_mode(s) == 7 &&
+                 std::abs(plan.layer_height - 0.32) < 1e-6 &&
+                 std::abs(plan.engine_start - 5 / bead_rate) < 1e-5 &&
+                 std::abs(plan.engine_step - 1 / bead_rate) < 1e-5 &&
+                 read_bounds() && std::abs(bounds[5] - bounds[2] - 5) < 0.1f &&
+                 orca_session_get_object_option(s, 0, "outer_wall_line_width", value, sizeof(value)) == 0 &&
+                 std::abs(std::strtod(value, nullptr) - 0.7) < 1e-6,
+                 "desktop flow cross-section and cropped tower geometry") ||
+        !require(slice_with_sweep("calibration-max-flow.gcode", plan.engine_start, plan.engine_end),
+                 "max-flow outer-wall speeds progress in exported G-code"))
+        return false;
+
+    if (!require(orca_session_set_option(s, "filament_max_volumetric_speed", "20") == 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_VFA, 30, 50, 10, 1, 1, 0, &plan) == 0 &&
+                 orca_session_get_calib_mode(s) == 8 && plan.adjustment == ORCA_TOWER_AS_REQUESTED &&
+                 plan.engine_start == 30 && plan.engine_end == 50 && plan.engine_step == 10 &&
+                 std::abs(plan.layer_height - 0.2) < 1e-6 &&
+                 read_bounds() && std::abs(bounds[5] - bounds[2] - 15) < 0.1f,
+                 "VFA uses three reference-height blocks") ||
+        !require(slice_with_sweep("calibration-vfa.gcode", plan.engine_start, plan.engine_end),
+                 "VFA outer-wall speed reaches the final band") ||
+        !require(orca_session_set_option(s, "nozzle_diameter", "0.6") == 0 &&
+                 orca_session_prepare_tower(s, ORCA_TOWER_VFA, 30, 50, 10, 1, 1, 0, &plan) == 0 &&
+                 std::abs(plan.layer_height - 0.3) < 1e-6 &&
+                 read_bounds() && std::abs(bounds[5] - bounds[2] - 22.5) < 0.1f,
+                 "VFA rescales the nozzle and layer height while preserving band count"))
+        return false;
+
+    std::printf("PASS: max-flow and VFA tower geometry, units, range validation and sliced wall speeds\n");
+    return true;
 }
 
 static bool test_model_exports(const std::string &directory, const char *resources)
@@ -370,7 +480,7 @@ int main(int argc, char **argv)
     if (argc != 3)
         return 2;
     const std::string directory = argv[1];
-    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]))
+    if (!test_model_exports(directory, argv[2]) || !test_collision_volume_preview(argv[2]) || !test_calibration_towers(directory, argv[2]))
         return 4;
     const std::string project = directory + "/cube.3mf";
     const std::string output = directory + "/cube.gcode";
