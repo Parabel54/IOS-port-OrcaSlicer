@@ -1,10 +1,35 @@
 # iOS renderer validation
 
 The fast validation workflow runs device SDK checks, simulator/UI-test source
-checks, Mac host fixtures and a standalone graphics harness on one acquired Mac.
+checks, Mac host fixtures and a standalone graphics harness on both the Intel
+build host and an Apple Silicon Xcode 27 runner.
 Host fixtures exercise storage, document coordination, protocol requests and
 post-processing with injected test data. They do not authenticate a real account
 or connect to a physical printer.
+
+## iOS 27, phone and tablet
+
+The Xcode 27 jobs verify the SDK family before choosing a matching installed
+runtime. The main phone target prefers iPhone 15. Read the recorded runtime
+and model in `simulator-target.txt` for the actual selection. The linked
+simulator job builds ARM64 libraries and installs the unsigned app, imports
+a large 3MF, runs engine fixtures and exercises the SwiftUI workspace. Its
+compact phone and 13-inch iPad checks require the expected sidebar behavior
+and content width. A passing SDK compile alone cannot verify those layouts.
+
+The faster `workspace-layout-ios27` artifact comes from the same SwiftUI
+workspace compiled without the slicer, using a test-only mesh and synthetic
+walls, infill and supports. The app signals readiness separately for Prepare,
+Preview and Device before each simulator capture. Keep the three images,
+source hash, runtime and geometry together. Review navigation, camera cube,
+controls, plate visibility and whether a support color can be distinguished.
+The linked app must still render toolpaths from a real slice.
+
+On physical iOS 27 hardware, check a large import, background the app while
+scrubbing Preview, resume, then close and reopen the app. The earlier
+SceneKit exit watchdog occurred on iOS 26.4. Test the same transitions with
+the intended installation method because simulator lifecycle checks cannot
+establish the behavior of a third-party container.
 
 ## Graphics harness
 
