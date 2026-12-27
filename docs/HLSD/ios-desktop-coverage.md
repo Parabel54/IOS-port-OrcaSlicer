@@ -65,7 +65,7 @@ On the current mobile branch, **Information → Object information** measures an
 
 ## File exports
 
-The Files menu's **Export models** submenu merges or separates objects into STL and Draco files. It includes transformed copies across plate snapshots, matching the desktop plate grid. The FFF mesh builder is shared with desktop, including its positive-parts warning on boolean failure. Generic 3MF keeps object/plate membership and uses the active plate's project settings. Printer connection settings are excluded. Exporting the active plate as an editable project remains a separate command.
+The Files menu's **Export models** submenu merges or separates objects into STL and Draco files. It includes transformed copies across plate snapshots, matching the desktop plate grid. The FFF mesh builder is shared with desktop, including its positive-parts warning on boolean failure. **Preferences → Draco export quality** applies the same position quantization to both Draco modes. Lossless is the default and quantized export accepts 8–30 bits. Generic 3MF keeps object/plate membership and uses the active plate's project settings. Printer connection settings are excluded. Exporting the active plate as an editable project remains a separate command.
 
 In Preview, **Export toolpaths as OBJ** writes a Wavefront mesh and MTL file together. The export uses the displayed belt coordinates, layer bounds, color mode, visible extrusion roles, tools, filaments and partial move. It excludes travel and annotations. Keep the two files together for material colors.
 

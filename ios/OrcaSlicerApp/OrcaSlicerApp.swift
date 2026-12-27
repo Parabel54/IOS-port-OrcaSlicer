@@ -183,6 +183,8 @@ struct OrcaRootView: View {
     @State private var showPrepareXRay = false
     @AppStorage("orca.showIMEXToolheads") private var showIMEXToolheads = true
     @AppStorage("orca.showCollisionVolumes") private var showCollisionVolumes = false
+    @AppStorage("orca.dracoExportBits") private var dracoExportBits = 0
+    private let dracoQuantizationBits = 8...30
     @State private var cameraViewPolicy = CameraViewPolicy()
     @State private var gizmoMode: GizmoMode = .select
     @State private var showPreferences = false
@@ -5287,6 +5289,10 @@ struct OrcaRootView: View {
         }
     }
 
+    private var selectedDracoBits: Int {
+        dracoQuantizationBits.contains(dracoExportBits) ? dracoExportBits : 0
+    }
+
     private var preferencesSheet: AnyView {
         AnyView(NavigationStack {
             List {
@@ -5335,6 +5341,18 @@ struct OrcaRootView: View {
                         .onChange(of: engine.compatibleOnly) { on in
                             engine.setCompatibleOnly(on)
                         }
+                }
+                Section {
+                    Picker("Draco export quality", selection: Binding(get: { selectedDracoBits }, set: { dracoExportBits = $0 })) {
+                        Text("Lossless").tag(0)
+                        ForEach(dracoQuantizationBits, id: \.self) { bits in
+                            Text("\(bits) bits").tag(bits)
+                        }
+                    }.pickerStyle(.navigationLink).accessibilityIdentifier("draco-export-quality")
+                } header: {
+                    Text("Export models")
+                } footer: {
+                    Text("Applies to both DRC exports. A lower bit depth can make smaller files and reduce geometric detail.")
                 }
                 Section("Paths") {
                     labeled("Data", "Documents/OrcaSlicer")
@@ -6620,8 +6638,9 @@ struct OrcaRootView: View {
     }
 
     private func exportModels(_ format: OrcaEngine.ModelExportFormat, from source: UIView?) {
+        let dracoBits = Int32(selectedDracoBits)
         Task { @MainActor in
-            guard let result = await engine.exportModels(format) else {
+            guard let result = await engine.exportModels(format, dracoBits: dracoBits) else {
                 operationError = engine.lastMessage
                 return
             }

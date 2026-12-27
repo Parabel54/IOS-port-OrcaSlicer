@@ -4791,12 +4791,25 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
                                const char *const *snapshots, int plate_count, int active_plate,
                                const char *destination)
 {
+    return orca_session_export_models_with_draco_bits(s, format, snapshots, plate_count, active_plate,
+                                                     destination, DRC_BITS_DEFAULT);
+}
+
+int orca_session_export_models_with_draco_bits(orca_session_t *s, orca_model_export_format_t format,
+                                               const char *const *snapshots, int plate_count, int active_plate,
+                                               const char *destination, int draco_bits)
+{
     if (!s || !destination || !*destination || plate_count < 1 ||
         active_plate < 0 || active_plate >= plate_count || (!snapshots && plate_count != 1))
         return -1;
     s->clear_error();
     if (format < ORCA_MODEL_EXPORT_STL || format > ORCA_MODEL_EXPORT_GENERIC_3MF) {
         s->set_error(_u8L("Unknown model export format"));
+        return -1;
+    }
+    const bool is_drc = format == ORCA_MODEL_EXPORT_DRC || format == ORCA_MODEL_EXPORT_DRCS;
+    if (is_drc && draco_bits != DRC_BITS_DEFAULT && (draco_bits < DRC_BITS_MIN || draco_bits > DRC_BITS_MAX)) {
+        s->set_error(_u8L("Choose lossless Draco export or a bit depth from 8 to 30."));
         return -1;
     }
 
@@ -4814,11 +4827,10 @@ int orca_session_export_models(orca_session_t *s, orca_model_export_format_t for
         const fs::path staged_file = stage / target.filename();
         const bool separate = format == ORCA_MODEL_EXPORT_STLS || format == ORCA_MODEL_EXPORT_DRCS;
         const bool is_3mf = format == ORCA_MODEL_EXPORT_GENERIC_3MF;
-        const bool is_drc = format == ORCA_MODEL_EXPORT_DRC || format == ORCA_MODEL_EXPORT_DRCS;
-        const auto write_mesh = [is_drc](const fs::path &path, TriangleMesh &mesh) {
+        const auto write_mesh = [is_drc, draco_bits](const fs::path &path, TriangleMesh &mesh) {
             const std::string filename = path.string();
             if (is_drc) {
-                if (!store_drc(filename.c_str(), &mesh, DRC_BITS_DEFAULT) || fs::file_size(path) <= 5)
+                if (!store_drc(filename.c_str(), &mesh, draco_bits) || fs::file_size(path) <= 5)
                     throw std::runtime_error(_u8L("Could not write the Draco mesh"));
             } else {
                 // The STL writer reports success even when the underlying write

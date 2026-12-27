@@ -812,6 +812,39 @@ static bool test_model_exports(const std::string &directory, const char *resourc
             return false;
     }
 
+    // An anisotropic cube makes the precision observable after decoding. With
+    // 8 bits Draco uses a shared 47/255 mm step, which changes its Z extent.
+    Session precision(orca_session_create(resources), orca_session_destroy);
+    constexpr float fixture_width = 47.f, fixture_height = 2.718f;
+    const float quantized_height = std::round(fixture_height * 255 / fixture_width) * fixture_width / 255;
+    const auto draco_export = [&](orca_model_export_format_t format, const fs::path &path, int bits) {
+        const int rc = orca_session_export_models_with_draco_bits(precision.get(), format, nullptr, 1, 0, path.c_str(), bits);
+        if (rc != 0 && (bits == 8 || bits == 30))
+            std::fprintf(stderr, "Draco export at %d bits: %s\n", bits, orca_session_last_error(precision.get()));
+        return rc;
+    };
+    const auto has_height = [&](const fs::path &path, float expected) {
+        float low = 0, high = 0;
+        return orca_session_load_model(reloaded.get(), path.c_str()) == 0 &&
+            orca_session_model_bounds(reloaded.get(), nullptr, nullptr, &low, nullptr, nullptr, &high) == 0 &&
+            std::abs((high - low) - expected) < 0.002f;
+    };
+    const fs::path lossless = outputs / "lossless.drc", coarse = outputs / "8-bit.drc";
+    const fs::path fine = outputs / "30-bit.drc", coarse_parts = outputs / "8-bit-parts";
+    const fs::path invalid_drc = outputs / "invalid.drc", invalid_drcs = outputs / "invalid-drcs";
+    if (!require(precision && orca_session_add_primitive(precision.get(), 0, fixture_width, 12.345f, fixture_height) == 0 &&
+                 orca_session_export_models(precision.get(), ORCA_MODEL_EXPORT_DRC, nullptr, 1, 0, lossless.c_str()) == 0 &&
+                 has_height(lossless, fixture_height), "legacy Draco export preserves full precision") ||
+        !require(draco_export(ORCA_MODEL_EXPORT_DRC, coarse, 8) == 0 && has_height(coarse, quantized_height) &&
+                 draco_export(ORCA_MODEL_EXPORT_DRCS, coarse_parts, 8) == 0 &&
+                 has_height(coarse_parts / "Cube.drc", quantized_height), "both Draco export modes quantize positions") ||
+        !require(draco_export(ORCA_MODEL_EXPORT_DRC, fine, 30) == 0 && has_height(fine, fixture_height),
+                 "maximum Draco bit depth preserves geometry within the test tolerance") ||
+        !require(draco_export(ORCA_MODEL_EXPORT_DRC, invalid_drc, 7) < 0 && !fs::exists(invalid_drc) &&
+                 draco_export(ORCA_MODEL_EXPORT_DRCS, invalid_drcs, 31) < 0 && !fs::exists(invalid_drcs),
+                 "reject out-of-range Draco bit depths before writing"))
+        return false;
+
     const fs::path generic = outputs / "generic.3mf";
     const fs::path invalid = outputs / "invalid";
     const std::string missing = (outputs / "missing.3mf").string();

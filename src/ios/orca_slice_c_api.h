@@ -593,6 +593,13 @@ ORCA_API int orca_session_export_models(orca_session_t *s, orca_model_export_for
                                         const char *const *snapshots, int plate_count, int active_plate,
                                         const char *destination);
 
+/** The same export with desktop Draco position quantization. DRC and DRCs
+ * accept 0 for lossless export or 8–30 for quantized export. Other formats
+ * ignore draco_bits. The original entry point uses the lossless default. */
+ORCA_API int orca_session_export_models_with_draco_bits(orca_session_t *s, orca_model_export_format_t format,
+                                                         const char *const *snapshots, int plate_count, int active_plate,
+                                                         const char *destination, int draco_bits);
+
 /**
  * Stats from last successful slice (from GCodeProcessorResult).
  * time_sec: estimated print time (normal mode)

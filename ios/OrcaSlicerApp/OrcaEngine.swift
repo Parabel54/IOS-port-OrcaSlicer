@@ -4119,7 +4119,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     @MainActor
-    func exportModels(_ format: ModelExportFormat) async -> (files: [URL], directory: URL, warning: String?)? {
+    func exportModels(_ format: ModelExportFormat, dracoBits: Int32 = 0) async -> (files: [URL], directory: URL, warning: String?)? {
         guard requireIdleSession() else { return nil }
         #if ORCA_LINKED
         guard let session, hasModelsToExport else {
@@ -4150,8 +4150,8 @@ final class OrcaEngine: ObservableObject {
                     let pointers: [UnsafePointer<CChar>?] = allocated.map { $0.map { UnsafePointer($0) } }
                     let worker = OpaquePointer(bitPattern: bits)
                     let code = pointers.withUnsafeBufferPointer { buffer in
-                        orca_session_export_models(worker, format.native, buffer.baseAddress,
-                                                   Int32(buffer.count), Int32(active), output.path)
+                        orca_session_export_models_with_draco_bits(worker, format.native, buffer.baseAddress,
+                                                                   Int32(buffer.count), Int32(active), output.path, dracoBits)
                     }
                     let message = orca_session_last_error(worker).map { String(cString: $0) }
                     guard code >= 0 else {
