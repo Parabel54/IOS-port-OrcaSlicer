@@ -5,6 +5,7 @@ cmake_minimum_required(VERSION 3.13)
 
 add_library(orca_ios_api STATIC
     orca_slice_c_api.cpp
+    sliced_3mf.cpp
     orca_slice_c_api.h
     nanosvg_impl.cpp
     rgb2hsv_stub.cpp

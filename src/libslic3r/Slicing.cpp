@@ -1,10 +1,19 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
 #include <limits>
+#include <vector>
+#include <utility>
+#include <math.h>
 
+#include "Point.hpp"
 #include "libslic3r.h"
 #include "Slicing.hpp"
 #include "SlicingAdaptive.hpp"
 #include "PrintConfig.hpp"
 #include "Model.hpp"
+#include "Config.hpp"
 
 // #define SLIC3R_DEBUG
 
@@ -136,9 +145,10 @@ SlicingParameters SlicingParameters::create_from_config(
         params.min_layer_height = std::max(params.min_layer_height, min_layer_height_from_nozzle(print_config, 0));
         params.max_layer_height = std::min(params.max_layer_height, max_layer_height_from_nozzle(print_config, 0));
     } else {
+        // Orca: object_extruders are 0-based, the extruder the limits are read from is 1-based like support_filament.
         for (unsigned int extruder_id : object_extruders) {
-            params.min_layer_height = std::max(params.min_layer_height, min_layer_height_from_nozzle(print_config, extruder_id));
-            params.max_layer_height = std::min(params.max_layer_height, max_layer_height_from_nozzle(print_config, extruder_id));
+            params.min_layer_height = std::max(params.min_layer_height, min_layer_height_from_nozzle(print_config, extruder_id + 1));
+            params.max_layer_height = std::min(params.max_layer_height, max_layer_height_from_nozzle(print_config, extruder_id + 1));
         }
     }
 
@@ -245,7 +255,7 @@ std::vector<coordf_t> layer_height_profile_from_ranges(
     // The height ranges are sorted lexicographically by low / high layer boundaries.
     for (t_layer_config_ranges::const_iterator it_range = layer_config_ranges.begin(); it_range != layer_config_ranges.end(); ++ it_range) {
         coordf_t lo = it_range->first.first;
-        coordf_t hi = std::min(it_range->first.second, slicing_params.object_print_z_height());
+        coordf_t hi = std::min(it_range->first.second, slicing_params.object_print_z_uncompensated_height());
         coordf_t height = it_range->second.option("layer_height")->getFloat();
         if (! ranges_non_overlapping.empty())
             // Trim current low with the last high.
@@ -592,7 +602,9 @@ void adjust_layer_height_profile(
     size_t idx = 0;
     while (idx < layer_height_profile.size() && layer_height_profile[idx] < lo)
         idx += 2;
-    idx -= 2;
+    // With a raft the editable band can start at the first profile point.
+    if (idx != 0)
+        idx -= 2;
 
     std::vector<double> profile_new;
     profile_new.reserve(layer_height_profile.size());
@@ -605,7 +617,7 @@ void adjust_layer_height_profile(
         coordf_t z1 = layer_height_profile[idx];
         coordf_t h1 = layer_height_profile[idx + 1];
         coordf_t height = h1;
-        if (next < layer_height_profile.size()) {
+        if (next < layer_height_profile.size() && layer_height_profile[next] > z1) {
             coordf_t z2 = layer_height_profile[next];
             coordf_t h2 = layer_height_profile[next + 1];
             height = lerp(h1, h2, (zz - z1) / (z2 - z1));
@@ -712,6 +724,9 @@ void adjust_layer_height_profile(
 
 bool adjust_layer_series_to_align_object_height(const SlicingParameters &slicing_params, std::vector<coordf_t>& layer_series)
 {
+    if (layer_series.empty())
+        return false;
+
     coordf_t object_height = slicing_params.object_print_z_height();
     if (is_approx(layer_series.back(), object_height))
         return true;

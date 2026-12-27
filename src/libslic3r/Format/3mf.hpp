@@ -1,6 +1,7 @@
 #ifndef slic3r_Format_3mf_hpp_
 #define slic3r_Format_3mf_hpp_
 #include <expat.h>
+#include <string>
 
 namespace Slic3r {
 // PrusaFileParser is used to check 3mf file is from Prusa
@@ -55,8 +56,15 @@ private:
     // Load the content of a 3mf file into the given model and preset bundle.
     extern bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version);
 
+    // Restore Orca options, layer profiles and shared instances from a project
+    // written by store_3mf. Other generators use the same import rules as load_3mf.
+    extern bool restore_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model);
+
     // Save the given model and the config data contained in the given Print into a 3mf file.
     // The model could be modified during the export process if meshes are not repaired or have no shared vertices
+    // Apply the same filter to project, object, part and height-range options.
+    using Skip3MFOption = bool (*)(const std::string &);
+    extern bool store_3mf_filtered(const char* path, Model* model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64, Skip3MFOption skip);
     extern bool store_3mf(const char* path, Model* model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data = nullptr, bool zip64 = true);
 
 } // namespace Slic3r

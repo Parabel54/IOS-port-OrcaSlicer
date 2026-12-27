@@ -1,0 +1,195 @@
+name: iOS engine and app
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'src/**'
+      - 'deps/**'
+      - 'deps_src/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'scripts/*ios*'
+      - 'scripts/bundle_engine_libs.sh'
+      - 'scripts/tests/test_ios_project.py'
+      - 'scripts/tests/test_ios_package.py'
+      - 'resources/**'
+      - 'sandboxes/orca_gcode_stamp_plugin_any.py'
+      - 'sandboxes/orca_dock_panel_plugin_any.py'
+      - 'sandboxes/orca_inset_plugin_any.py'
+      - 'sandboxes/orca_fuzzy_slices_plugin_any.py'
+      - 'sandboxes/orca_twistify_plugin_any.py'
+      - '.github/workflows/ios-engine.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    # Retain the legacy device group so its in-flight dependency build can
+    # finish. Simulator validation must not wait behind a device cross-build.
+    concurrency:
+      group: ios-engine-${{ github.event.pull_request.number || github.ref }}${{ matrix.sdk == 'iphonesimulator' && '-simulator' || '' }}${{ matrix.suffix }}
+      cancel-in-progress: false
+    # The iOS 27 simulator must link arm64 engine libraries on Apple Silicon.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ios-ccache-${{ matrix.sdk }}
+      ORCA_IOS_COMPILER_LAUNCHER: ccache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: iphoneos
+            arch: arm64
+            runner: macos-15-intel
+            suffix: ''
+          - sdk: iphonesimulator
+            arch: x86_64
+            runner: macos-15-intel
+            suffix: ''
+          - sdk: iphonesimulator
+            arch: arm64
+            runner: xcode-27
+            suffix: '-ios27'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Require iOS 27 simulator on the Apple Silicon job
+        if: matrix.runner == 'xcode-27'
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.* ]]
+          xcrun simctl list runtimes
+      - name: Check project generation
+        run: python3 -m unittest discover -s scripts/tests -p test_ios_project.py -v
+      - name: Check Swift and C interface
+        env:
+          ORCA_IOS_SKIP_HOST_FIXTURES: '1'
+        run: bash scripts/check_ios_swift.sh "${{ matrix.sdk }}"
+      - name: Identify Apple toolchain
+        id: toolchain
+        run: echo "id=$(xcodebuild -version | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - name: Restore compiled engine
+        id: engine-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build-ios-${{ matrix.sdk }}-${{ matrix.arch }}/engine_bundle
+          key: ios-engine-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sdk }}-${{ matrix.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('src/**', 'deps_src/**', 'deps/**', 'cmake/**', 'version.inc', 'CMakeLists.txt', 'scripts/build_ios_deps.sh', 'scripts/build_ios_engine_after_deps.sh', 'scripts/bundle_engine_libs.sh', '.github/workflows/ios-engine.yml') }}
+      - name: Install build tools
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          missing=()
+          for tool in cmake autoconf automake glibtoolize pkg-config; do
+            if ! command -v "$tool" >/dev/null; then
+              if [[ "$tool" == glibtoolize ]]; then missing+=(libtool); else missing+=("$tool"); fi
+            fi
+          done
+          if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
+          # Intel Homebrew builds the entire ccache dependency chain from
+          # source. Use the upstream universal binary, pinned by digest.
+          if ! command -v ccache >/dev/null; then
+            cd "$RUNNER_TEMP" || exit 1
+            curl --proto '=https' --fail --location --retry 3 --max-time 180 \
+              https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz -o ccache.tar.gz
+            echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  ccache.tar.gz" | shasum -a 256 -c -
+            tar -xzf ccache.tar.gz ccache-4.14.4-darwin/ccache
+            ./ccache-4.14.4-darwin/ccache --version
+            echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
+          fi
+      - name: Restore SDK dependencies
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/build-ios-${{ matrix.sdk }}-${{ matrix.arch }}
+          key: ios-deps-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sdk }}-${{ matrix.arch }}-${{ hashFiles('deps/**', 'cmake/**', 'scripts/build_ios_deps.sh') }}
+      - name: Build dependencies
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build_ios_deps.sh "${{ matrix.sdk }}" "${{ matrix.arch }}"
+      - name: Save SDK dependencies
+        if: steps.engine-cache.outputs.cache-hit != 'true' && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/build-ios-${{ matrix.sdk }}-${{ matrix.arch }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+      - name: Restore compiler cache
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        id: compiler-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ios-ccache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sdk }}-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: ios-ccache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sdk }}-${{ matrix.arch }}-
+      - name: Bound compiler cache
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: ccache --max-size 1G
+      - name: Build and bundle engine
+        id: build-engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build_ios_engine_after_deps.sh "${{ matrix.sdk }}" "${{ matrix.arch }}"
+      - name: Save compiled engine
+        if: steps.build-engine.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build-ios-${{ matrix.sdk }}-${{ matrix.arch }}/engine_bundle
+          key: ${{ steps.engine-cache.outputs.cache-primary-key }}
+      - name: Save compiler cache
+        if: always() && steps.compiler-cache.outcome == 'success' && steps.compiler-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+      - name: Stage verified iOS Python and bundled post-processing
+        run: python3 scripts/prepare_ios_plugins.py "${{ matrix.sdk }}" "${{ matrix.arch }}" ios/OrcaSlicerApp/Resources
+      - name: Require linked engine and current profiles
+        run: python3 ios/generate_xcodeproj.py --require-engine "${{ matrix.sdk }}" --simulator-arch "${{ matrix.arch }}" --with-bundled-plugins
+      - name: Compile unsigned app
+        run: |
+          xcodebuild -project ios/OrcaSlicer.xcodeproj -scheme OrcaSlicer \
+            -sdk "${{ matrix.sdk }}" -configuration Release \
+            -derivedDataPath build-ios-app ARCHS="${{ matrix.arch }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Exercise simulator engine
+        if: matrix.sdk == 'iphonesimulator'
+        run: bash scripts/test_ios_simulator.sh "${{ matrix.arch }}"
+      - name: Package unsigned app
+        env:
+          ORCA_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          IOS_SDK: ${{ matrix.sdk }}
+        run: |
+          mkdir -p build-artifacts
+          app="build-ios-app/Build/Products/Release-${IOS_SDK}/OrcaSlicer.app"
+          python3 scripts/audit_ios_app.py "$app" "$IOS_SDK" --arch "${{ matrix.arch }}" --require-plugins
+          if [[ "$IOS_SDK" == iphoneos ]]; then
+            package_dir="$RUNNER_TEMP/orca-unsigned-package"
+            mkdir -p "$package_dir/Payload"
+            ditto "$app" "$package_dir/Payload/OrcaSlicer.app"
+            package=build-artifacts/OrcaSlicer-iphoneos-unsigned.ipa
+            ditto -c -k --sequesterRsrc --keepParent "$package_dir/Payload" "$package"
+          else
+            package="build-artifacts/OrcaSlicer-${IOS_SDK}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$package"
+          fi
+          python3 scripts/check_ios_package.py "$package" "$app" "$IOS_SDK"
+      - name: Preserve unsigned app
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrcaSlicer-${{ matrix.sdk }}${{ matrix.suffix }}
+          path: build-artifacts/
+          if-no-files-found: error
+      - name: Check Mac host fixtures
+        if: success() || failure()
+        run: bash scripts/check_ios_swift.sh macosx
+      - name: Preserve build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs-${{ matrix.sdk }}${{ matrix.suffix }}
+          path: build_logs/
