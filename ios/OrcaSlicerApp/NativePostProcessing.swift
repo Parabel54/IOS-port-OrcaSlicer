@@ -86,6 +86,8 @@ enum NativePostProcessing {
 
     #if ORCA_BUNDLED_PLUGINS
     // No code is loaded from the account, model, presets or user storage.
+    static let insetEnabledKey = "orca.plugins.inset.enabled"
+    static let insetDistanceKey = "orca.plugins.inset.mm"
     static let stampEnabledKey = "orca.plugins.gcode-stamp.enabled"
     static let stampTextKey = "orca.plugins.gcode-stamp.text"
 

@@ -3338,7 +3338,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
     {
         const auto* sp = this->config().option<ConfigOptionStrings>("slicing_pipeline_plugin");
-        m_pipeline_plugin_active = s_slicing_pipeline_hook_fn && sp && !sp->values.empty();
+        m_pipeline_plugin_active = m_job_pipeline_hook || (s_slicing_pipeline_hook_fn && sp && !sp->values.empty());
     }
 
     name_tbb_thread_pool_threads_set_locale();

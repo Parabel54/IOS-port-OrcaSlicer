@@ -119,3 +119,64 @@ void orca_free_plugin_response(char *response)
 {
     free(response);
 }
+
+#include "../../src/ios/orca_layer_plugin.h"
+#include <math.h>
+
+static PyObject *layer_operation(PyObject *capsule, PyObject *args)
+{
+    struct orca_layer_plugin *view = PyCapsule_GetPointer(capsule, "orca.layer");
+    if (!view) return NULL;
+    const char *operation;
+    long long index = 0, value = 0;
+    PyObject *items = NULL;
+    if (!PyArg_ParseTuple(args, "s|LLO!", &operation, &index, &value, &PyList_Type, &items))
+        return NULL;
+    const Py_ssize_t count = items ? PyList_GET_SIZE(items) : 0;
+    if ((size_t)count > SIZE_MAX / sizeof(int64_t)) return PyErr_NoMemory();
+    int64_t *handles = count ? PyMem_Malloc((size_t)count * sizeof(int64_t)) : NULL;
+    if (count && !handles) return PyErr_NoMemory();
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        handles[i] = PyLong_AsLongLong(PyList_GET_ITEM(items, i));
+        if (PyErr_Occurred()) {
+            PyMem_Free(handles);
+            return NULL;
+        }
+    }
+    int64_t result = view->invoke(view->object, operation, index, value, handles, (size_t)count);
+    PyMem_Free(handles);
+    if (result < 0) {
+        PyErr_Format(PyExc_RuntimeError, "Layer operation failed: %s", operation);
+        return NULL;
+    }
+    return PyLong_FromLongLong(result);
+}
+
+int orca_run_bundled_inset(const char *library, double mm, const struct orca_layer_plugin *view,
+                           char *error, size_t capacity)
+{
+    static PyMethodDef method = {"_layer_operation", layer_operation, METH_VARARGS, NULL};
+    if (!error || !capacity) return -1;
+    if (!library || !view || !view->invoke || !isfinite(mm) || mm < 0.01 || mm > 10.0 ||
+        !isfinite(view->mm_per_unit) || view->mm_per_unit <= 0.0) {
+        snprintf(error, capacity, "Invalid layer plugin settings");
+        return -1;
+    }
+    if (!lock_runtime(library, error, capacity)) return -1;
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("orca");
+    PyObject *capsule = module ? PyCapsule_New((void *)view, "orca.layer", NULL) : NULL;
+    PyObject *call = capsule ? PyCFunction_New(&method, capsule) : NULL;
+    PyObject *result = call ? PyObject_CallMethod(module, "dispatch_inset", "Odd", call, view->mm_per_unit, mm) : NULL;
+    const int ok = result == Py_True;
+    if (!ok) report_python_error(error, capacity);
+    // Tracebacks or reference cycles must not extend the borrowed view's life.
+    if (capsule) PyCapsule_SetName(capsule, "orca.expired");
+    Py_XDECREF(result);
+    Py_XDECREF(call);
+    Py_XDECREF(capsule);
+    Py_XDECREF(module);
+    PyGILState_Release(state);
+    pthread_mutex_unlock(&plugin_lock);
+    return ok ? 0 : -1;
+}

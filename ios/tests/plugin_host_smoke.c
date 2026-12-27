@@ -1,4 +1,5 @@
 #include "PluginHost.h"
+#include "../../src/ios/orca_layer_plugin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +53,79 @@ static int test_dock_panel(const char *library)
                                       "\"panel_id\": 1, \"visible\": false, \"closed\": true");
 }
 
+struct test_layer {
+    int layer;
+    int region;
+    int offsets;
+    int sets;
+    int appends;
+    int merges;
+    int cancel;
+    int fail;
+};
+
+static int64_t operate(void *data, const char *op, int64_t index, int64_t value,
+                       const int64_t *ids, size_t count)
+{
+    struct test_layer *state = data;
+    if (!strcmp(op, "layers")) return 2;
+    if (!strcmp(op, "cancelled")) return state->cancel;
+    if (!strcmp(op, "layer")) {
+        state->layer = (int)index;
+        return 3;
+    }
+    if (!strcmp(op, "region")) {
+        state->region = (int)index;
+        state->offsets = 0;
+        return index == 0 ? 0 : 3;
+    }
+    if (!strcmp(op, "type")) return index == 0 ? 2 : 1;
+    if (!strcmp(op, "offset")) {
+        if (state->fail || value != -1250) return -1;
+        if (state->region == 1) state->offsets += index == 1 ? 2 : 1;
+        return state->offsets; // Region 2 collapses, so the plugin must leave it alone.
+    }
+    if (!strcmp(op, "set") && state->region == 1 && index == 2 && count == 1 && ids[0] == 0) {
+        ++state->sets;
+        return 0;
+    }
+    if (!strcmp(op, "append") && state->region == 1 && index == 1 && count == 3 &&
+        ids[0] == 1 && ids[1] == 2 && ids[2] == 3) {
+        ++state->appends;
+        return 0;
+    }
+    if (!strcmp(op, "merge") && state->merges == state->layer) {
+        ++state->merges;
+        return 0;
+    }
+    return -1;
+}
+
+static int test_inset(const char *library)
+{
+    struct test_layer state = {0};
+    const struct orca_layer_plugin layer = {&state, 0.0002, operate};
+    char error[512];
+    if (orca_run_bundled_inset(library, 0.25, &layer, error, sizeof(error)) ||
+        state.sets != 2 || state.appends != 2 || state.merges != 2) {
+        fprintf(stderr, "Inset registration, scale, type grouping or layer merge failed: %s\n", error);
+        return 0;
+    }
+    state.cancel = 1;
+    if (orca_run_bundled_inset(library, 0.25, &layer, error, sizeof(error)) || state.merges != 2) return 0;
+    state.cancel = 0;
+    state.fail = 1;
+    if (!orca_run_bundled_inset(library, 0.25, &layer, error, sizeof(error)) || !strstr(error, "offset")) return 0;
+    if (!orca_run_bundled_inset(library, -1, &layer, error, sizeof(error))) return 0;
+    puts("PASS: desktop Inset Every Slice, live scale, split polygons, multiple surface types, collapse, cancellation and failure");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     const char *library = argv[1], *file = argv[2], *target = argv[3];
-    if (!test_dock_panel(library)) return 1;
+    if (!test_dock_panel(library) || !test_inset(library)) return 1;
     char error[512], output[512] = {0};
     FILE *writer = fopen(file, "wb");
     if (!writer) return 2;

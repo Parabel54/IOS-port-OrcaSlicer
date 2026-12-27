@@ -1061,6 +1061,9 @@ public:
     using SlicingPipelineHookFn = std::function<void(Print&, const PrintObject*, SlicingPipelineStepPlugin)>;
     // Cross-layer injection (mirrors ConfigBase::set_resolve_capability_fn): the GUI/plugin
     // layer registers a dispatcher; libslic3r stays free of any plugin/Python dependency.
+    // A headless job may supply its own host without changing the GUI's
+    // process-wide dispatcher or another concurrent print.
+    void set_job_pipeline_hook(SlicingPipelineHookFn fn) { m_job_pipeline_hook = std::move(fn); }
     static void set_slicing_pipeline_hook_fn(SlicingPipelineHookFn fn) { s_slicing_pipeline_hook_fn = std::move(fn); }
 
     Print() = default;
@@ -1495,10 +1498,12 @@ private:
     Polygons            first_layer_islands() const;
 
     static SlicingPipelineHookFn s_slicing_pipeline_hook_fn;
+    SlicingPipelineHookFn m_job_pipeline_hook;
     bool m_pipeline_plugin_active { false };
     void run_pipeline_hook(SlicingPipelineStepPlugin step, const PrintObject* object) {
-        if (m_pipeline_plugin_active && s_slicing_pipeline_hook_fn)
-            s_slicing_pipeline_hook_fn(*this, object, step);
+        const auto &hook = m_job_pipeline_hook ? m_job_pipeline_hook : s_slicing_pipeline_hook_fn;
+        if (m_pipeline_plugin_active && hook)
+            hook(*this, object, step);
     }
 
     static void append_model_object_extruders(const ModelObject &mo, std::vector<unsigned int> &extruders);

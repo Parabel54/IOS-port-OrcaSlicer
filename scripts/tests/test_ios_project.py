@@ -97,7 +97,7 @@ class ProjectGenerationTests(unittest.TestCase):
         for name in ('Python.framework/Python', 'Python.framework/Headers/Python.h', 'Python.framework/Info.plist',
                      'OrcaPython/encodings/__init__.py', 'OrcaPython/LICENSE.txt',
                      'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py',
-                     'OrcaPython/orca_dock_panel_plugin_any.py'):
+                     'OrcaPython/orca_dock_panel_plugin_any.py', 'OrcaPython/orca_inset_plugin_any.py'):
             asset = self.root / 'ios/OrcaSlicerApp/Resources' / name
             asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(b'fixture')
@@ -303,6 +303,7 @@ class AppResourceAuditTests(unittest.TestCase):
                 (library / name).write_text('fixture')
             shutil.copy(SOURCE.parent / 'plugins/orca.py', library)
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_gcode_stamp_plugin_any.py', library)
+            shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_inset_plugin_any.py', library)
             platform = 'IOS'
             py_link = ' @rpath/Python.framework/Python (compatibility version 3.13.0)'
             def output(command, text):

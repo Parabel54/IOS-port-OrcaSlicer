@@ -1,4 +1,4 @@
-"""Orca API subset for the bundled G-code Stamp and Dock Panel Demo.
+"""Orca API subset for the bundled G-code Stamp, Dock Panel Demo and Inset Every Slice.
 
 Only reviewed modules inside the application bundle are on the search path.
 This implements registration and dispatch. It is not a Python sandbox.
@@ -49,6 +49,7 @@ class _Pipeline:
 
 
 class _Step:
+    posSlice = "posSlice"
     psGCodePostProcess = "psGCodePostProcess"
 
 
@@ -275,9 +276,78 @@ def dispatch(gcode_path, output_name, host, configuration, target_path=None):
         _stream_stamp(context, target_path, stamp._stamp_text(instance))
         return True
 
-    if not _registered:
-        raise RuntimeError("Missing slicing-pipeline capability")
-    for capability in _registered:
-        instance = _configured(capability, settings)
-        _require_success(instance.execute(context))
+    if stamp.GCodeStamp not in _registered:
+        raise RuntimeError("Missing G-code Stamp capability")
+    instance = _configured(stamp.GCodeStamp, settings)
+    _require_success(instance.execute(context))
     return True
+
+
+class _SlicePolygon:
+    def __init__(self, collection, index):
+        self.collection = collection
+        self.index = index
+
+    def offset(self, distance):
+        first = self.collection.end
+        self.collection.end = self.collection.call("offset", self.index, distance)
+        return list(range(first, self.collection.end))
+
+
+class _RegionSlices:
+    def __init__(self, call, index):
+        self.call = call
+        self.count = call("region", index)
+        self.end = 0
+
+    @property
+    def surfaces(self):
+        return [SimpleNamespace(surface_type=self.call("type", i), expolygon=_SlicePolygon(self, i))
+                for i in range(self.count)]
+
+    def set(self, polygons, surface_type):
+        self.call("set", surface_type, 0, polygons)
+
+    def append(self, polygons, surface_type):
+        self.call("append", surface_type, 0, polygons)
+
+
+class _SliceLayer:
+    def __init__(self, call, index):
+        self.call = call
+        self.count = call("layer", index)
+
+    def regions(self):
+        for index in range(self.count):
+            yield SimpleNamespace(slices=_RegionSlices(self.call, index))
+
+    def make_slices(self):
+        self.call("merge")
+
+
+def dispatch_inset(call, mm_per_unit, inset_mm):
+    """Run the packaged desktop posSlice plugin on the current PrintObject.
+
+    Walk layers and regions in order. The engine retains the polygons, and
+    owns each temporary set of offset results until entering the next region.
+    """
+    from orca_inset_plugin_any import InsetEverySlice
+    if InsetEverySlice not in _registered:
+        raise RuntimeError("Missing Inset Every Slice capability")
+    if not (0.01 <= inset_mm <= 10.0) or not (mm_per_unit > 0.0):
+        raise ValueError("Invalid inset or scale")
+
+    def layers():
+        for index in range(call("layers")):
+            yield _SliceLayer(call, index)
+
+    instance = InsetEverySlice()
+    instance._configuration = json.dumps({"inset_mm": inset_mm})
+    context = SimpleNamespace(step=_Step.posSlice, object=SimpleNamespace(layers=layers),
+                              cancelled=lambda: bool(call("cancelled")))
+    slicing.unscale = lambda coordinate: coordinate * mm_per_unit
+    try:
+        _require_success(instance.execute(context))
+        return True
+    finally:
+        del slicing.unscale

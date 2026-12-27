@@ -2104,6 +2104,8 @@ enum DesktopSettings {
 /// Native hook configuration writes the same post_process field desktop Orca uses.
 struct NativeProcessingPanel: View {
     #if ORCA_BUNDLED_PLUGINS
+    @AppStorage(NativePostProcessing.insetEnabledKey) private var insetEnabled = false
+    @AppStorage(NativePostProcessing.insetDistanceKey) private var insetMM = 1.0
     @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
     @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
     #endif
@@ -2139,6 +2141,18 @@ struct NativeProcessingPanel: View {
                 Link("Zmod source and documentation", destination: URL(string: "https://github.com/ghzserg/zmod_preprocess")!)
             }
             #if ORCA_BUNDLED_PLUGINS
+            Section("Layer geometry plugin") {
+                Toggle("Inset Every Slice", isOn: $insetEnabled)
+                    .accessibilityIdentifier("plugin-inset")
+                    .onChange(of: insetEnabled) { _ in engine.layerPluginChanged() }
+                if insetEnabled {
+                    Stepper(value: $insetMM, in: 0.01...10.0, step: 0.01) {
+                        Text("Inset \(insetMM, specifier: "%.2f") mm")
+                    }
+                    .onChange(of: insetMM) { _ in engine.layerPluginChanged() }
+                }
+                Text("Shrinks the sliced contours of every part before walls and infill. Thin features can disappear. This applies to all plates and presets on this device. Check Preview before printing.")
+            }
             Section("Bundled plugins") {
                 Toggle("G-code Stamp", isOn: $stampEnabled)
                     .accessibilityIdentifier("plugin-gcode-stamp")
@@ -2146,7 +2160,7 @@ struct NativeProcessingPanel: View {
                     TextField("Comment (optional)", text: $stampText)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                 }
-                Text("Orca’s Python example adds a comment after the first line. It runs after the scripts above on each new slice, up to 16 MiB of G-code. This setting applies across presets on this device.")
+                Text("Orca’s Python example adds a comment after the first line. It runs after the scripts above on each new slice. This setting applies across presets on this device.")
             }
             #endif
             Section("Desktop plugin compatibility") {

@@ -459,6 +459,18 @@ final class OrcaEngine: ObservableObject {
               addPrimitive(kind: 0, x: 12, y: 12, z: 12) else {
             return "FAIL: prepare batch plates · " + lastMessage
         }
+        #if ORCA_BUNDLED_PLUGINS
+        let defaults = UserDefaults.standard
+        let insetKey = NativePostProcessing.insetEnabledKey
+        let distanceKey = NativePostProcessing.insetDistanceKey
+        let previousInset = defaults.object(forKey: insetKey)
+        let previousDistance = defaults.object(forKey: distanceKey)
+        defaults.set(false, forKey: insetKey)
+        defer {
+            defaults.set(previousInset, forKey: insetKey)
+            defaults.set(previousDistance, forKey: distanceKey)
+        }
+        #endif
         let report = await slice(allPlates: true)
         guard slicedPlates.map(\.id) == [0, 2], slicedPlates[0].url != slicedPlates[1].url,
               slicedPlates[0].layers > 0, slicedPlates[1].layers > slicedPlates[0].layers,
@@ -468,6 +480,9 @@ final class OrcaEngine: ObservableObject {
               currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
             return "FAIL: batch outputs or active plate · " + report
         }
+        #if ORCA_BUNDLED_PLUGINS
+        let originalLengths = slicedPlates.map { $0.totals.meters }
+        #endif
         let firstPlate = slicedPlates[0].url
         guard await loadGCode(url: firstPlate), previewFromFile, slicedPlates.count == 2,
               let allPlates = await exportAllSlicedPlates(),
@@ -487,9 +502,20 @@ final class OrcaEngine: ObservableObject {
         guard !hasModel, gcodeURL == nil, previewArchive == nil else { return "FAIL: stale preview after Undo" }
         redo()
         guard hasModel, canUndo else { return "FAIL: cannot redo after archive preview" }
-        _ = await slice(allPlates: true)
-        guard slicedPlates.count == 2, gcodeGeometry != nil else { return "FAIL: cannot reslice after Redo" }
-        return "PASS: distinct batch plates, skipped empty plate, preview switch, exact sliced 3MF bytes, preserved edit history"
+        #if ORCA_BUNDLED_PLUGINS
+        defaults.set(1.0, forKey: distanceKey)
+        defaults.set(true, forKey: insetKey)
+        #endif
+        let secondReport = await slice(allPlates: true)
+        guard slicedPlates.count == 2, gcodeGeometry != nil else { return "FAIL: cannot reslice after Redo · " + secondReport }
+        #if ORCA_BUNDLED_PLUGINS
+        guard zip(originalLengths, slicedPlates).allSatisfy({ before, plate in
+            plate.totals.meters > 0 && plate.totals.meters < before
+        }), abs(modelVolumeMm3 - 1728) < 0.5 else {
+            return "FAIL: Inset Every Slice must reduce both cube toolpaths and preserve the source mesh"
+        }
+        #endif
+        return "PASS: distinct batch plates, skipped empty plate, preview switch, exact sliced 3MF bytes, preserved edit history and reslice"
     }
     #endif
 
@@ -604,6 +630,11 @@ final class OrcaEngine: ObservableObject {
         lastAvgLayerTimeSec = 0
         lastSupportMm3 = 0
         lastWipeTowerMm3 = 0
+    }
+
+    func layerPluginChanged() {
+        guard requireIdleSession() else { return }
+        if !previewFromFile { invalidateSlice() }
     }
 
     /// A memory warning must not turn a successful slice into an unsliced plate.
@@ -3142,6 +3173,20 @@ final class OrcaEngine: ObservableObject {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         var results: [SlicedPlate] = []
         do {
+            // Capture a single app-approved plugin setting for the whole job.
+            // No imported printer or project may select an interpreter module.
+            let inset: Double?
+            #if ORCA_BUNDLED_PLUGINS
+            if UserDefaults.standard.bool(forKey: NativePostProcessing.insetEnabledKey) {
+                let mm = UserDefaults.standard.object(forKey: NativePostProcessing.insetDistanceKey) as? Double ?? 1.0
+                guard (0.01...10.0).contains(mm) else {
+                    throw SliceError(message: String(localized: "Choose an inset between 0.01 and 10 mm."))
+                }
+                inset = mm
+            } else { inset = nil }
+            #else
+            inset = nil
+            #endif
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for index in queue {
                 try Task.checkCancellation()
@@ -3181,7 +3226,7 @@ final class OrcaEngine: ObservableObject {
                 do {
                     guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
                     result = .success(try await slicePlate(worker, index: index, out: out, previewPlate: active,
-                                                          defaultWidth: defaultWidth, densities: densities))
+                                                          defaultWidth: defaultWidth, densities: densities, inset: inset))
                 } catch {
                     result = .failure(error)
                 }
@@ -3223,7 +3268,7 @@ final class OrcaEngine: ObservableObject {
     #if ORCA_LINKED
     @MainActor
     private func slicePlate(_ s: OpaquePointer, index: Int, out: URL, previewPlate: Bool,
-                            defaultWidth: Float, densities: [Float]) async throws -> SlicedPlate {
+                            defaultWidth: Float, densities: [Float], inset: Double?) async throws -> SlicedPlate {
         // Progress bridge: C callback → main-thread published fields
         final class ProgressBox: @unchecked Sendable {
             weak var engine: OrcaEngine?
@@ -3255,8 +3300,21 @@ final class OrcaEngine: ObservableObject {
         // OpaquePointer is not Sendable; pass as bitPattern across Task.detached (Swift 6).
         let sessionBits = UInt(bitPattern: s)
         let outPath = out.path
+        #if ORCA_BUNDLED_PLUGINS
+        let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil)?.path
+        if inset != nil && library == nil {
+            throw SliceError(message: String(localized: "The bundled slicing plugin is missing."))
+        }
+        #endif
         let rc = await Task.detached {
             let sess = OpaquePointer(bitPattern: sessionBits)!
+            #if ORCA_BUNDLED_PLUGINS
+            if let inset, let library {
+                return outPath.withCString { dest in
+                    library.withCString { orca_session_slice_with_inset(sess, dest, $0, inset, orca_run_bundled_inset) }
+                }
+            }
+            #endif
             return outPath.withCString { orca_session_slice_to_gcode(sess, $0) }
         }.value
         sliceProgressTicket = nil

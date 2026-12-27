@@ -11,6 +11,9 @@
  */
 
 #include "orca_slice_c_api.h"
+#include "orca_layer_plugin.h"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Layer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -624,6 +627,91 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     s->preview_metadata = metadata.dump();
 }
 
+namespace {
+// A short-lived view of the object currently being sliced. Polygon handles
+// are indices into the current region's results, never addresses in Python.
+struct InsetLayerView {
+    Print &print;
+    PrintObject &object;
+    Layer *layer = nullptr;
+    LayerRegion *region = nullptr;
+    ExPolygons offsets;
+    std::vector<SurfaceType> types;
+    std::exception_ptr error;
+
+    InsetLayerView(Print &print, PrintObject &object) : print(print), object(object) {}
+
+    int64_t call(const std::string &op, int64_t index, int64_t value, const int64_t *ids, size_t count)
+    {
+        if (op == "cancelled") return print.canceled();
+        if (print.canceled()) throw CanceledException();
+        if (op == "layers") return int64_t(object.layer_count());
+        if (op == "layer" && index >= 0 && size_t(index) < object.layer_count()) {
+            layer = object.get_layer(int(index));
+            region = nullptr;
+            return int64_t(layer->regions().size());
+        }
+        if (!layer) return -1;
+        if (op == "merge") {
+            // Same postcondition as PluginHostSlicing.cpp's Layer.make_slices().
+            layer->make_slices();
+            layer->lslices_bboxes.clear();
+            layer->lslices_bboxes.reserve(layer->lslices.size());
+            for (const ExPolygon &island : layer->lslices)
+                layer->lslices_bboxes.emplace_back(get_extents(island));
+            return 0;
+        }
+        if (op == "region" && index >= 0 && size_t(index) < layer->regions().size()) {
+            region = layer->regions()[size_t(index)];
+            offsets.clear();
+            types.clear();
+            return int64_t(region->slices.surfaces.size());
+        }
+        if (!region) return -1;
+        if (op == "type" || op == "offset") {
+            const auto &surface = region->slices.surfaces.at(size_t(index));
+            if (op == "type") return int64_t(surface.surface_type);
+            if (value >= 0 || value < -int64_t(scale_(10.0))) return -1;
+            auto result = offset_ex(surface.expolygon, float(value));
+            for (auto &polygon : result) {
+                offsets.emplace_back(std::move(polygon));
+                types.push_back(surface.surface_type);
+            }
+            return int64_t(offsets.size());
+        }
+        if ((op == "set" || op == "append") && ids && count && count <= offsets.size()) {
+            ExPolygons polygons;
+            polygons.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                if (int64_t(types.at(size_t(ids[i]))) != index) return -1;
+                auto &polygon = offsets.at(size_t(ids[i]));
+                if (polygon.contour.empty()) return -1;
+                polygons.emplace_back(std::move(polygon));
+            }
+            const auto type = types.at(size_t(ids[0]));
+            if (op == "set") region->slices.set(std::move(polygons), type);
+            else region->slices.append(std::move(polygons), type);
+            return 0;
+        }
+        return -1;
+    }
+
+    static int64_t invoke(void *ctx, const char *op, int64_t index, int64_t value,
+                          const int64_t *ids, size_t count) noexcept
+    {
+        auto &view = *static_cast<InsetLayerView *>(ctx);
+        try {
+            if (view.error || !op) return -1;
+            return view.call(op, index, value, ids, count);
+        } catch (...) {
+            // Never unwind through CPython. Rethrow back inside Print::process.
+            view.error = std::current_exception();
+            return -1;
+        }
+    }
+};
+} // namespace
+
 extern "C" {
 
 orca_session_t *orca_session_create(const char *resources_path)
@@ -1066,6 +1154,12 @@ static std::unique_ptr<SlicedPlateExport> capture_sliced_plate(
 
 int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
 {
+    return orca_session_slice_with_inset(s, gcode_out_path, nullptr, 0.0, nullptr);
+}
+
+int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path, const char *library,
+                                  double mm, orca_inset_runner runner)
+{
     if (!s || !gcode_out_path)
         return -1;
     try {
@@ -1131,6 +1225,21 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
             print.cancel();
         if (print.canceled())
             throw CanceledException();
+        if (runner || library || mm != 0.0) {
+            if (!runner || !library || !*library || !std::isfinite(mm) || mm < 0.01 || mm > 10.0)
+                throw std::invalid_argument("Inset Every Slice: invalid plugin or inset distance");
+            print.set_job_pipeline_hook([=](Print &job, const PrintObject *object, SlicingPipelineStepPlugin step) {
+                if (step != SlicingPipelineStepPlugin::posSlice || !object) return;
+                InsetLayerView view(job, *const_cast<PrintObject *>(object));
+                orca_layer_plugin api{&view, SCALING_FACTOR, &InsetLayerView::invoke};
+                char error[512]{};
+                const int rc = runner(library, mm, &api, error, sizeof(error));
+                if (view.error) std::rethrow_exception(view.error);
+                if (job.canceled()) throw CanceledException();
+                if (rc != 0)
+                    throw std::runtime_error(std::string("Inset Every Slice: ") + (error[0] ? error : "plugin failed"));
+            });
+        }
         print.process();
         if (print.canceled())
             throw CanceledException();

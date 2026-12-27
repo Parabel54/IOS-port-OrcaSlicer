@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Desktop exercise of the embedded C host, isolated Python search path and
-# the original Stamp and Dock Panel plugins. Requires CPython 3.12+.
+# the original Stamp, Dock Panel and Inset Every Slice plugins. Requires CPython 3.12+.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"

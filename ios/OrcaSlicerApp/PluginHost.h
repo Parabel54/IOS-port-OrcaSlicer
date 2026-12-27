@@ -20,3 +20,9 @@ int orca_stream_bundled_gcode_stamp(const char *library, const char *source, con
 char *orca_dispatch_bundled_dock_panel(const char *library, const char *request_json,
                                       char *error, size_t capacity);
 void orca_free_plugin_response(char *response);
+
+// The engine supplies a borrowed view during its posSlice hook. The module
+// to execute is fixed in the reviewed bridge, never resolved from a project.
+struct orca_layer_plugin;
+int orca_run_bundled_inset(const char *library, double mm, const struct orca_layer_plugin *view,
+                           char *error, size_t capacity);

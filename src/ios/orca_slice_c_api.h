@@ -70,6 +70,14 @@ ORCA_API void orca_session_set_progress_callback(
  */
 ORCA_API int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path);
 
+// Optional, synchronous geometry plugin. This entry point is called only
+// for an explicit app selection, never based on a project-provided module.
+struct orca_layer_plugin;
+typedef int (*orca_inset_runner)(const char *library, double mm, const struct orca_layer_plugin *view,
+                                 char *error, size_t capacity);
+ORCA_API int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path, const char *library,
+                                           double mm, orca_inset_runner runner);
+
 /** Package the current locally sliced plate as an Orca .gcode.3mf archive.
  * Use the slice output path after host post-processing and a separate destination.
  * The caller serializes access and keeps the G-code file available during export.

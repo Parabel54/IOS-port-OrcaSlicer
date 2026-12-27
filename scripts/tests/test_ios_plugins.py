@@ -27,7 +27,7 @@ class PluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             runtime = Path(root) / 'OrcaPython'
             packager.stage_library(Path(sysconfig.get_path('stdlib')), runtime)
-            expected = {'orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py'}
+            expected = {'orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py'}
             self.assertEqual({p.name for p in runtime.glob('*_plugin_*.py')}, expected)
             for plugin in expected:
                 self.assertEqual((runtime / plugin).read_bytes(), (ROOT / 'sandboxes' / plugin).read_bytes())
