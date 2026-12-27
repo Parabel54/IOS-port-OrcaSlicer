@@ -20,6 +20,7 @@ struct PrinterConnectionsPanel: View {
     let apiKey: String
     let serialNumber: String?
     var queueSlug: String? = nil
+    var prusaLink: PrusaLinkConnectionOptions? = nil
     let onSelect: (PrinterConnection) -> Void
     @State private var name = ""
     @State private var remotePrinter: PrinterConnection?
@@ -52,6 +53,7 @@ struct PrinterConnectionsPanel: View {
                             Text(printer.name)
                             Text("\(printer.kind) · \(printer.connectionAddress)").font(.caption)
                             if let queue = printer.queueSlug { Text("Printer queue: \(queue)").font(.caption) }
+                            if let storage = printer.prusaLink?.storage { Text("Storage: \(storage)").font(.caption) }
                         }
                     }
                     Spacer()
@@ -67,7 +69,7 @@ struct PrinterConnectionsPanel: View {
                 .textFieldStyle(.roundedBorder)
             Button("Save current connection") {
                 connections.save(name: name, address: address, kind: kind, apiKey: apiKey,
-                                 serialNumber: serialNumber, queueSlug: queueSlug)
+                                 serialNumber: serialNumber, queueSlug: queueSlug, prusaLink: prusaLink)
             }
             if !connections.message.isEmpty {
                 Text(connections.message).font(.caption)

@@ -128,6 +128,25 @@ struct PrinterConnectionsSmoke {
         precondition(secondQueue.queueSlug == "bench_2" && remoteRepetierKey == repetierKey && otherQueueKey == "other-queue-key")
         let savedRepetier = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
         precondition(!savedRepetier.contains(repetierKey) && !savedRepetier.contains(otherQueueKey))
+        let prusaAddress = "http://prusa-fixture.test"
+        let prusaKind = PrusaLinkClient.kind
+        store.save(name: "Legacy PrusaLink", address: prusaAddress, kind: prusaKind, apiKey: "legacy-prusa-key")
+        let legacyPrusa = store.printers.last!
+        let oldOptions = try store.prusaLinkOptions(for: legacyPrusa)
+        precondition(legacyPrusa.prusaLink == nil && oldOptions.authentication == .apiKey("legacy-prusa-key") && oldOptions.storage == nil)
+        let digestCredentials = PrusaLinkDigestCredentials(username: "fixture-user", password: " fixture-password ")
+        let newOptions = PrusaLinkConnectionOptions(authentication: .digest(digestCredentials), storage: "/usb")
+        store.save(name: "Direct PrusaLink", address: prusaAddress, kind: prusaKind, apiKey: "", prusaLink: newOptions)
+        let modernPrusa = store.printers.last!
+        precondition(modernPrusa.id == legacyPrusa.id)
+        precondition(store.setRemoteRoute(for: modernPrusa, address: "https://proxy-fixture.test/prusa", enabled: true))
+        let restoredPrusa = PrinterConnections(defaults: defaults, credentials: credentials)
+        let remotePrusa = restoredPrusa.printers.last!
+        let restoredOptions = try restoredPrusa.prusaLinkOptions(for: remotePrusa)
+        precondition(restoredOptions.authentication == newOptions.authentication && restoredOptions.storage == "/usb")
+        precondition(remotePrusa.connectionAddress == "https://proxy-fixture.test/prusa")
+        let savedPrusa = String(decoding: defaults.data(forKey: "orca.ios.printer-connections.v1")!, as: UTF8.self)
+        precondition(!savedPrusa.contains(digestCredentials.username) && !savedPrusa.contains(digestCredentials.password))
         let withTCP = PrinterConnections(defaults: defaults, credentials: credentials)
         precondition(withTCP.printers == store.printers)
         let corrupt = Data("invalid json".utf8)
@@ -139,6 +158,7 @@ struct PrinterConnectionsSmoke {
         try await testDuet(address: remoteDuet.connectionAddress, password: duetKey)
         try await testRepetier(address: remoteRepetier.connectionAddress, apiKey: remoteRepetierKey)
         try await testPrintHostTransfers()
+        try await testPrusaLink(address: remotePrusa.connectionAddress, options: restoredOptions)
     }
 
     static func testDuet(address: String, password: String) async throws {
@@ -462,6 +482,112 @@ struct PrinterConnectionsSmoke {
             precondition(contents.contains("name=\"file\"; filename=\"\(source.lastPathComponent)\""))
         }
         print("PASS: failed transfers never start a prior file, and explicit starts address only the current upload")
+    }
+
+    static func testPrusaLink(address: String, options: PrusaLinkConnectionOptions) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PrinterFixtureProtocol.self]
+        let session = PrinterHostHTTP.makeSession(configuration: config)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            session.invalidateAndCancel()
+            PrinterFixtureProtocol.handler = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let filename = "Prusa + % #é.gcode"
+        let source = directory.appendingPathComponent(filename)
+        let contents = Data("; fixture\nG90\n".utf8)
+        try contents.write(to: source)
+
+        let key = "prusa-api-fixture"
+        let modern = try PrusaLinkClient(address: address, authentication: .apiKey(key), session: session)
+        let modernVersion = #"{"api":"0.1","text":"PrusaLink MK4","capabilities":{"upload-by-put":true}}"#
+        let storageList = #"{"storage_list":[{"name":"USB drive","path":"/usb","available":true,"free_space":"512000"},{"name":"SD card","path":"/sdcard","ro":true},{"path":"/offline","available":false},{"path":"/full","available":true,"free_space":0},{"path":"/../wrong","available":true}]}"#
+        var rawUploads: [String?] = []
+        var uploadStatus = 201
+        var canceled = false
+        PrinterFixtureProtocol.handler = { request in
+            let url = request.url!
+            precondition(url.host == "proxy-fixture.test" && url.query == nil && url.path.hasPrefix("/prusa/api/"))
+            precondition(request.value(forHTTPHeaderField: "X-Api-Key") == key)
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/prusa/api/version"): return (200, modernVersion)
+            case ("GET", "/prusa/api/v1/storage"): return (200, storageList)
+            case ("GET", "/prusa/api/v1/status"):
+                return (200, #"{"job":{"progress":25},"printer":{"state":"PRINTING","temp_nozzle":205,"target_nozzle":210,"temp_bed":62,"target_bed":65}}"#)
+            case ("GET", "/prusa/api/v1/job"): return (200, #"{"id":7}"#)
+            case ("DELETE", "/prusa/api/v1/job/7"):
+                canceled = true
+                return (204, "")
+            case ("PUT", "/prusa/api/v1/files/usb/\(filename)"):
+                precondition(url.absoluteString.contains("%25") && url.absoluteString.contains("%23"))
+                precondition(request.value(forHTTPHeaderField: "Content-Type") == "text/x.gcode")
+                precondition(request.value(forHTTPHeaderField: "Content-Length") == String(contents.count))
+                precondition(request.value(forHTTPHeaderField: "Overwrite") == "?1")
+                rawUploads.append(request.value(forHTTPHeaderField: "Print-After-Upload"))
+                return (uploadStatus, "")
+            default: preconditionFailure("Unexpected direct PrusaLink request \(request.httpMethod ?? "") \(url.path)")
+            }
+        }
+        let connection = try await modern.connect()
+        precondition(connection.usesPUT && connection.storage.count == 1 && connection.storage[0].path == "/usb")
+        let status = try await modern.status()
+        precondition(status.state == "PRINTING" && status.progress == 0.25 && status.nozzleTarget == 210 && status.bed == 62)
+        _ = try await modern.upload(source: source, storage: nil, start: false)
+        _ = try await modern.upload(source: source, storage: options.storage, start: true)
+        precondition(rawUploads == [nil, "?1"])
+        do { _ = try await modern.upload(source: source, storage: "/sdcard", start: true); preconditionFailure("Read-only storage was accepted") }
+        catch PrusaLinkError.storage {}
+        precondition(rawUploads.count == 2)
+        uploadStatus = 404
+        do { _ = try await modern.upload(source: source, storage: "/usb", start: true); preconditionFailure("PUT failure was ignored") }
+        catch PrusaLinkError.http(404) {}
+        precondition(rawUploads == [nil, "?1", "?1"])
+        try await modern.cancel()
+        precondition(canceled)
+
+        guard case .digest(let credentials) = options.authentication else { preconditionFailure("Digest credentials missing") }
+        let digest = PrinterHostDigest(endpoint: modern.endpoint, credentials: credentials)
+        func protectionSpace(host: String = "proxy-fixture.test", port: Int = 443, method: String = NSURLAuthenticationMethodHTTPDigest) -> URLProtectionSpace {
+            URLProtectionSpace(host: host, port: port, protocol: "https", realm: "printer-fixture", authenticationMethod: method)
+        }
+        let offered = digest.credential(for: protectionSpace(), previousFailures: 0)
+        precondition(offered?.user == credentials.username && offered?.password == credentials.password && offered?.persistence == URLCredential.Persistence.none)
+        precondition(digest.credential(for: protectionSpace(host: "wrong.test"), previousFailures: 0) == nil)
+        precondition(digest.credential(for: protectionSpace(port: 444), previousFailures: 0) == nil)
+        precondition(digest.credential(for: protectionSpace(method: NSURLAuthenticationMethodHTTPBasic), previousFailures: 0) == nil)
+        precondition(digest.credential(for: protectionSpace(), previousFailures: 1) == nil)
+
+        let compatible = try PrusaLinkClient(address: address, authentication: options.authentication, session: session)
+        var legacyUploads = 0
+        PrinterFixtureProtocol.handler = { request in
+            let url = request.url!
+            precondition(request.value(forHTTPHeaderField: "X-Api-Key") == nil && url.query == nil)
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/prusa/api/version"): return (200, #"{"api":"0.1","text":"OctoPrint 1.11"}"#)
+            case ("GET", "/prusa/api/v1/storage"), ("GET", "/prusa/api/v1/status"): return (404, "")
+            case ("GET", "/prusa/api/job"): return (200, #"{"state":"Printing","progress":{"completion":60},"job":{"file":{"name":"current.gcode"}}}"#)
+            case ("GET", "/prusa/api/printer"): return (200, #"{"temperature":{"tool0":{"actual":210}}}"#)
+            case ("POST", "/prusa/api/files/local"):
+                precondition(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+                precondition(request.value(forHTTPHeaderField: "Print-After-Upload") == nil)
+                legacyUploads += 1
+                return (201, "")
+            default: preconditionFailure("Unexpected legacy PrusaLink request \(url.path)")
+            }
+        }
+        let legacy = try await compatible.connect()
+        let legacyStatus = try await compatible.status()
+        precondition(!legacy.usesPUT && legacy.storage.first?.path == "/local")
+        precondition(legacyStatus.state == "Printing" && legacyStatus.progress == 0.6 && legacyStatus.filename == "current.gcode" && legacyStatus.nozzle == 210)
+        _ = try await compatible.upload(source: source, storage: nil, start: false)
+        _ = try await compatible.upload(source: source, storage: "/local", start: true)
+        precondition(legacyUploads == 2)
+        PrinterFixtureProtocol.handler = { _ in (401, "private fixture details") }
+        do { _ = try await compatible.upload(source: source, storage: nil, start: true); preconditionFailure("Failed credentials permitted an upload") }
+        catch PrusaLinkError.credentials {}
+        print("PASS: PrusaLink saved credential migration, Digest credential scope, direct PUT, filtered storage, job controls and legacy multipart")
     }
 
     static func queryItems(_ url: URL) -> [String: String] {

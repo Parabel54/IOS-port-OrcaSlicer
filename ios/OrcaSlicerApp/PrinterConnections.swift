@@ -10,6 +10,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
     var cloudPrinterID: String? = nil
     var serialNumber: String? = nil
     var queueSlug: String? = nil
+    var prusaLink: PrusaLinkPreferences? = nil
     var remoteAddress: String? = nil
     var useRemote: Bool? = nil
     var connectionAddress: String { useRemote == true ? (remoteAddress ?? address) : address }
@@ -50,6 +51,47 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
         default: return validatedURL(address)
         }
     }
+}
+
+enum PrusaLinkAuthMode: String, Codable, CaseIterable, Identifiable {
+    case apiKey, digest
+    var id: String { rawValue }
+}
+
+struct PrusaLinkPreferences: Codable, Equatable {
+    let mode: PrusaLinkAuthMode
+    let storage: String?
+}
+
+struct PrusaLinkDigestCredentials: Codable, Equatable {
+    let username: String
+    let password: String
+}
+
+enum PrusaLinkAuthentication: Equatable {
+    case apiKey(String)
+    case digest(PrusaLinkDigestCredentials)
+
+    var mode: PrusaLinkAuthMode {
+        if case .digest = self { return .digest }
+        return .apiKey
+    }
+
+    func keychainValue() throws -> String {
+        switch self {
+        case .apiKey(let key): return key.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .digest(let credential):
+            guard !credential.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !credential.password.isEmpty,
+                  credential.username.rangeOfCharacter(from: .controlCharacters) == nil,
+                  credential.password.rangeOfCharacter(from: .controlCharacters) == nil else { throw PrusaLinkError.credentials }
+            return try String(decoding: JSONEncoder().encode(credential), as: UTF8.self)
+        }
+    }
+}
+
+struct PrusaLinkConnectionOptions {
+    let authentication: PrusaLinkAuthentication
+    let storage: String?
 }
 
 // Only connection metadata lives in preferences. API keys stay in the device Keychain.
@@ -142,7 +184,7 @@ final class PrinterConnections: ObservableObject {
     }
 
     func save(name: String, address: String, kind: String, apiKey: String, serialNumber: String? = nil,
-              queueSlug: String? = nil) {
+              queueSlug: String? = nil, prusaLink: PrusaLinkConnectionOptions? = nil) {
         guard canSave else { return }
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -157,18 +199,21 @@ final class PrinterConnections: ObservableObject {
             let address = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let queue = kind == RepetierClient.kind ? queueSlug : nil
             if kind == RepetierClient.kind, !RepetierClient.validQueueSlug(queue ?? "") { throw RepetierError.queue }
+            let prusaOptions = kind == PrusaLinkClient.kind ? prusaLink : nil
             let existing = printers.firstIndex { $0.address == address && $0.kind == kind && $0.queueSlug == queue }
             let printer = PrinterConnection(id: existing.map { printers[$0].id } ?? UUID(),
                                             name: name, address: address, kind: kind,
                                             cloudPrinterID: existing.flatMap { printers[$0].cloudPrinterID },
                                             serialNumber: serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
                                             queueSlug: queue,
+                                            prusaLink: prusaOptions.map { PrusaLinkPreferences(mode: $0.authentication.mode, storage: $0.storage) },
                                             remoteAddress: existing.flatMap { printers[$0].remoteAddress },
                                             useRemote: existing.flatMap { printers[$0].useRemote })
             var updated = printers
             if let existing { updated[existing] = printer } else { updated.append(printer) }
             let data = try JSONEncoder().encode(updated)
-            let credential = kind == DuetClient.kind ? apiKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let credential = try prusaOptions?.authentication.keychainValue()
+                ?? (kind == DuetClient.kind ? apiKey : apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
             try credentials.write(printer.id, credential)
             defaults.set(data, forKey: storageKey)
             printers = updated
@@ -220,6 +265,20 @@ final class PrinterConnections: ObservableObject {
 
     func apiKey(for printer: PrinterConnection) throws -> String {
         try credentials.read(printer.id)
+    }
+
+    func prusaLinkOptions(for printer: PrinterConnection) throws -> PrusaLinkConnectionOptions {
+        let stored = try credentials.read(printer.id)
+        let authentication: PrusaLinkAuthentication
+        if printer.prusaLink?.mode == .digest {
+            guard let credential = try? JSONDecoder().decode(PrusaLinkDigestCredentials.self, from: Data(stored.utf8)) else {
+                throw ConnectionError.credential
+            }
+            authentication = .digest(credential)
+        } else {
+            authentication = .apiKey(stored)
+        }
+        return PrusaLinkConnectionOptions(authentication: authentication, storage: printer.prusaLink?.storage)
     }
 
     func remove(_ printer: PrinterConnection) {
@@ -514,20 +573,27 @@ enum PrinterHostHTTP {
 
     static let session = makeSession()
 
-    static func makeSession(configuration: URLSessionConfiguration = .ephemeral) -> URLSession {
+    static func makeSession(configuration: URLSessionConfiguration = .ephemeral, digest: PrinterHostDigest? = nil) -> URLSession {
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
-        return URLSession(configuration: configuration, delegate: PrinterHostNoRedirect(), delegateQueue: nil)
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: PrinterHostNoRedirect(digest: digest), delegateQueue: nil)
     }
 
-    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)]) throws -> UploadBody {
+    static func gcodeFileSize(_ source: URL) throws -> Int {
         let filename = source.lastPathComponent
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\\"/"))
         guard source.isFileURL, ["gcode", "gco", "g"].contains(source.pathExtension.lowercased()),
               filename.rangeOfCharacter(from: forbidden) == nil,
               let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let size = values.fileSize, size > 0,
-              let input = try? FileHandle(forReadingFrom: source) else { throw PrinterFileTransferError.invalidFile }
+              values.isRegularFile == true, let size = values.fileSize, size > 0 else { throw PrinterFileTransferError.invalidFile }
+        return size
+    }
+
+    static func prepareUpload(source: URL, fileField: String, fields: [(String, String)]) throws -> UploadBody {
+        let size = try gcodeFileSize(source)
+        let filename = source.lastPathComponent
+        guard let input = try? FileHandle(forReadingFrom: source) else { throw PrinterFileTransferError.invalidFile }
         defer { try? input.close() }
 
         let boundary = "OrcaGCode\(UUID().uuidString)"
@@ -554,10 +620,37 @@ enum PrinterHostHTTP {
     }
 }
 
+struct PrinterHostDigest {
+    let endpoint: URL
+    let credentials: PrusaLinkDigestCredentials
+
+    func credential(for space: URLProtectionSpace, previousFailures: Int) -> URLCredential? {
+        guard previousFailures == 0, !space.isProxy(), space.authenticationMethod == NSURLAuthenticationMethodHTTPDigest,
+              let host = endpoint.host?.lowercased(), host == space.host.lowercased(),
+              let scheme = endpoint.scheme?.lowercased(), scheme == space.protocol?.lowercased(),
+              (endpoint.port ?? (scheme == "https" ? 443 : 80)) == space.port else { return nil }
+        return URLCredential(user: credentials.username, password: credentials.password, persistence: .none)
+    }
+}
+
 private final class PrinterHostNoRedirect: NSObject, URLSessionTaskDelegate {
+    let digest: PrinterHostDigest?
+
+    init(digest: PrinterHostDigest?) { self.digest = digest }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if let credential = digest?.credential(for: challenge.protectionSpace, previousFailures: challenge.previousFailureCount) {
+            completionHandler(.useCredential, credential)
+        } else {
+            // Let the system validate TLS, but do not opt into another password scheme.
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }
 
@@ -802,5 +895,264 @@ struct PrinterFileTransfer {
         if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let error = reply["error"], !(error is NSNull) { throw PrinterFileTransferError.invalidResponse }
         return data
+    }
+}
+
+struct PrusaLinkStorage: Identifiable {
+    let path: String
+    let name: String
+    var id: String { path }
+}
+
+struct PrusaLinkStatus {
+    let state: String
+    let progress: Double
+    let filename: String?
+    let nozzle: Double?
+    let nozzleTarget: Double?
+    let bed: Double?
+    let bedTarget: Double?
+}
+
+enum PrusaLinkError: LocalizedError {
+    case credentials, invalidResponse, wrongServer, storage, noJob, unreachable, http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .credentials: return String(localized: "Check your PrusaLink credentials.")
+        case .invalidResponse: return String(localized: "The printer returned an invalid PrusaLink response.")
+        case .wrongServer: return String(localized: "The host did not identify itself as PrusaLink or OctoPrint.")
+        case .storage: return String(localized: "Choose an available PrusaLink storage location with free space.")
+        case .noJob: return String(localized: "PrusaLink has no active print to cancel.")
+        case .unreachable: return String(localized: "The PrusaLink request did not complete. Check the printer before retrying.")
+        case .http(let status): return String(localized: "PrusaLink returned HTTP status \(status).")
+        }
+    }
+}
+
+final class PrusaLinkClient {
+    static let kind = "PrusaLink"
+
+    struct Connection {
+        let version: String
+        let usesPUT: Bool
+        let storage: [PrusaLinkStorage]
+    }
+
+    private struct Version: Decodable {
+        struct Capabilities: Decodable {
+            let uploadByPUT: Bool?
+            enum CodingKeys: String, CodingKey { case uploadByPUT = "upload-by-put" }
+        }
+        let api: String
+        let text: String
+        let capabilities: Capabilities?
+    }
+
+    private struct StorageResponse: Decodable {
+        struct Item: Decodable {
+            let path: String
+            let name: String?
+            let available: Bool?
+            let readOnly: Bool?
+            let ro: Bool?
+            let freeSpace: Int64?
+
+            private enum CodingKeys: String, CodingKey {
+                case path, name, available, ro
+                case readOnly = "read_only"
+                case freeSpace = "free_space"
+            }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                path = try fields.decode(String.self, forKey: .path)
+                name = try fields.decodeIfPresent(String.self, forKey: .name)
+                available = try fields.decodeIfPresent(Bool.self, forKey: .available)
+                readOnly = try fields.decodeIfPresent(Bool.self, forKey: .readOnly)
+                ro = try fields.decodeIfPresent(Bool.self, forKey: .ro)
+                if let text = try? fields.decode(String.self, forKey: .freeSpace) {
+                    guard let size = Int64(text) else { throw PrusaLinkError.invalidResponse }
+                    freeSpace = size
+                } else {
+                    freeSpace = try fields.decodeIfPresent(Int64.self, forKey: .freeSpace)
+                }
+            }
+        }
+        let storageList: [Item]
+        enum CodingKeys: String, CodingKey { case storageList = "storage_list" }
+    }
+
+    let endpoint: URL
+    private let apiKey: String?
+    private let session: URLSession
+    private let ownsSession: Bool
+
+    init(address: String, authentication: PrusaLinkAuthentication, session: URLSession? = nil) throws {
+        guard let endpoint = PrinterConnection.validatedURL(address) else { throw ConnectionError.invalidAddress }
+        self.endpoint = endpoint
+        switch authentication {
+        case .apiKey:
+            let key = try authentication.keychainValue()
+            guard key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw PrusaLinkError.credentials }
+            apiKey = key.isEmpty ? nil : key
+            self.session = session ?? PrinterHostHTTP.session
+            ownsSession = false
+        case .digest(let credentials):
+            _ = try authentication.keychainValue()
+            apiKey = nil
+            self.session = session ?? PrinterHostHTTP.makeSession(digest: PrinterHostDigest(endpoint: endpoint, credentials: credentials))
+            ownsSession = session == nil
+        }
+    }
+
+    deinit { if ownsSession { session.finishTasksAndInvalidate() } }
+
+    func connect() async throws -> Connection {
+        let version = try decode(Version.self, await send(request("api/version")).data)
+        guard !version.api.isEmpty, version.text.hasPrefix("PrusaLink") || version.text.hasPrefix("OctoPrint") else {
+            throw PrusaLinkError.wrongServer
+        }
+        let storage: [PrusaLinkStorage]
+        do {
+            let items = try decode(StorageResponse.self, await send(request("api/v1/storage")).data).storageList
+            storage = items.compactMap { item in
+                guard let path = Self.storagePath(item.path), item.available != false,
+                      (item.readOnly ?? item.ro) != true, item.freeSpace.map({ $0 > 0 }) ?? true else { return nil }
+                return PrusaLinkStorage(path: path, name: item.name ?? path)
+            }
+        } catch let PrusaLinkError.http(code) where Self.missingEndpoint(code) {
+            storage = [PrusaLinkStorage(path: "/local", name: String(localized: "Local storage"))]
+        }
+        guard Set(storage.map(\.path)).count == storage.count else { throw PrusaLinkError.invalidResponse }
+        return Connection(version: version.text, usesPUT: version.capabilities?.uploadByPUT == true, storage: storage)
+    }
+
+    func upload(source: URL, storage requestedStorage: String?, start: Bool) async throws -> String {
+        let size = try PrinterHostHTTP.gcodeFileSize(source)
+        let connection = try await connect()
+        let storage = Self.preferredStorage(requestedStorage, from: connection.storage)
+        guard let storage else { throw PrusaLinkError.storage }
+        let filename = source.lastPathComponent
+        if connection.usesPUT {
+            var upload = request("api/v1/files\(storage.path)/\(filename)", method: "PUT", timeout: 120)
+            upload.setValue("text/x.gcode", forHTTPHeaderField: "Content-Type")
+            upload.setValue(String(size), forHTTPHeaderField: "Content-Length")
+            upload.setValue("?1", forHTTPHeaderField: "Overwrite")
+            // Older firmware treats the mere presence of Print-After-Upload as true.
+            if start { upload.setValue("?1", forHTTPHeaderField: "Print-After-Upload") }
+            _ = try await send(upload, file: source)
+        } else {
+            let body = try PrinterHostHTTP.prepareUpload(source: source, fileField: "file",
+                                                         fields: [("path", ""), ("print", start ? "true" : "false")])
+            defer { try? FileManager.default.removeItem(at: body.url) }
+            var upload = request("api/files\(storage.path)", method: "POST", timeout: 120)
+            upload.setValue("multipart/form-data; boundary=\(body.boundary)", forHTTPHeaderField: "Content-Type")
+            _ = try await send(upload, file: body.url)
+        }
+        return filename
+    }
+
+    static func preferredStorage(_ requested: String?, from choices: [PrusaLinkStorage]) -> PrusaLinkStorage? {
+        if let requested { return choices.first { $0.path == requested } }
+        if choices.count == 1 { return choices.first }
+        return choices.first { $0.path == "/local" }
+    }
+
+    func status() async throws -> PrusaLinkStatus {
+        let response: Data
+        do { response = try await send(request("api/v1/status")).data }
+        catch let PrusaLinkError.http(code) where Self.missingEndpoint(code) { return try await legacyStatus() }
+        let payload = try json(response)
+        guard let printer = payload["printer"] as? [String: Any], let state = printer["state"] as? String else {
+            throw PrusaLinkError.invalidResponse
+        }
+        let job = payload["job"] as? [String: Any]
+        let file = job?["file"] as? [String: Any]
+        return PrusaLinkStatus(state: state, progress: Self.progress(job?["progress"]), filename: file?["name"] as? String,
+                               nozzle: printer["temp_nozzle"] as? Double, nozzleTarget: printer["target_nozzle"] as? Double,
+                               bed: printer["temp_bed"] as? Double, bedTarget: printer["target_bed"] as? Double)
+    }
+
+    func cancel() async throws {
+        let current: (data: Data, status: Int)
+        do { current = try await send(request("api/v1/job")) }
+        catch let PrusaLinkError.http(code) where Self.missingEndpoint(code) {
+            var cancel = request("api/job", method: "POST")
+            cancel.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            cancel.httpBody = try JSONEncoder().encode(["command": "cancel"])
+            _ = try await send(cancel)
+            return
+        }
+        guard current.status != 204 else { throw PrusaLinkError.noJob }
+        guard let id = try json(current.data)["id"] as? Int, id >= 0 else { throw PrusaLinkError.invalidResponse }
+        _ = try await send(request("api/v1/job/\(id)", method: "DELETE"))
+    }
+
+    private func legacyStatus() async throws -> PrusaLinkStatus {
+        let response = try json(await send(request("api/job")).data)
+        guard let state = response["state"] as? String else { throw PrusaLinkError.invalidResponse }
+        let progress = response["progress"] as? [String: Any]
+        let job = response["job"] as? [String: Any]
+        let file = job?["file"] as? [String: Any]
+        let printer = try? json(await send(request("api/printer")).data)
+        let temperatures = printer?["temperature"] as? [String: Any]
+        let tool = temperatures?["tool0"] as? [String: Any]
+        let bed = temperatures?["bed"] as? [String: Any]
+        return PrusaLinkStatus(state: state, progress: Self.progress(progress?["completion"]), filename: file?["name"] as? String,
+                               nozzle: tool?["actual"] as? Double, nozzleTarget: tool?["target"] as? Double,
+                               bed: bed?["actual"] as? Double, bedTarget: bed?["target"] as? Double)
+    }
+
+    private static func storagePath(_ path: String) -> String? {
+        let names = path.split(separator: "/")
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard !names.isEmpty, names.allSatisfy({ name in
+            name != "." && name != ".." && name.unicodeScalars.allSatisfy { allowed.contains($0) }
+        }) else { return nil }
+        return "/" + names.joined(separator: "/")
+    }
+
+    private static func missingEndpoint(_ status: Int) -> Bool { [404, 405, 501].contains(status) }
+
+    private static func progress(_ value: Any?) -> Double { min(max((value as? Double ?? 0) / 100, 0), 1) }
+
+    private func request(_ path: String, method: String = "GET", timeout: TimeInterval = 8) -> URLRequest {
+        var request = URLRequest(url: endpoint.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: timeout)
+        request.httpMethod = method
+        request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key")
+        return request
+    }
+
+    private func send(_ request: URLRequest, file: URL? = nil) async throws -> (data: Data, status: Int) {
+        try Task.checkCancellation()
+        let data: Data
+        let response: URLResponse
+        do {
+            if let file { (data, response) = try await session.upload(for: request, fromFile: file) }
+            else { (data, response) = try await session.data(for: request) }
+        } catch let error as URLError where error.code == .cancelled { throw CancellationError() }
+        catch let error as URLError where [.userAuthenticationRequired, .userCancelledAuthentication].contains(error.code) {
+            throw PrusaLinkError.credentials
+        }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw PrusaLinkError.unreachable }
+        guard let http = response as? HTTPURLResponse else { throw PrusaLinkError.invalidResponse }
+        if http.statusCode == 401 || http.statusCode == 403 { throw PrusaLinkError.credentials }
+        guard (200...299).contains(http.statusCode) else { throw PrusaLinkError.http(http.statusCode) }
+        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let error = reply["error"], !(error is NSNull) { throw PrusaLinkError.invalidResponse }
+        return (data, http.statusCode)
+    }
+
+    private func json(_ data: Data) throws -> [String: Any] {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PrusaLinkError.invalidResponse }
+        return object
+    }
+
+    private func decode<Value: Decodable>(_ type: Value.Type, _ data: Data) throws -> Value {
+        do { return try JSONDecoder().decode(type, from: data) }
+        catch { throw PrusaLinkError.invalidResponse }
     }
 }

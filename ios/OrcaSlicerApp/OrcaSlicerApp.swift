@@ -654,6 +654,10 @@ struct OrcaRootView: View {
     @State private var hostType: PrinterHostType = .moonraker
     @State private var printerHost = "http://192.168.1.100"
     @State private var octoApiKey = ""
+    @State private var prusaLinkAuthMode: PrusaLinkAuthMode = .apiKey
+    @State private var prusaLinkUsername = ""
+    @State private var prusaLinkStorage: String?
+    @State private var prusaLinkStorageChoices: [PrusaLinkStorage] = []
     @State private var flashforgeSerial = ""
     @State private var flashforgeStatus: FlashforgeStatus?
     @State private var flashforgeUploadedJob: FlashforgeUploadedJob?
@@ -738,7 +742,8 @@ struct OrcaRootView: View {
                 PrinterConnectionsPanel(account: cloudAccount, engine: engine, connections: connections, address: printerHost,
                                         kind: hostType.rawValue, apiKey: hostType == .flashforgeTCP ? "" : octoApiKey,
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
-                                        queueSlug: hostType == .repetier ? repetierQueueSlug : nil) { printer in
+                                        queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
+                                        prusaLink: hostType == .prusalink ? PrusaLinkConnectionOptions(authentication: prusaLinkAuthentication, storage: prusaLinkStorage) : nil) { printer in
                     selectPrinterConnection(printer)
                 }
                 .disabled(isConnecting || isJobBusy)
@@ -808,6 +813,7 @@ struct OrcaRootView: View {
                             guard !isConnecting, !isJobBusy else { return }
                             resetPrinterConnection()
                             octoApiKey = ""
+                            prusaLinkUsername = ""
                             printerHost = p.urlString
                             if p.serviceType.contains("octoprint") {
                                 hostType = .octoprint
@@ -843,6 +849,8 @@ struct OrcaRootView: View {
                     guard type != hostType else { return }
                     resetPrinterConnection()
                     octoApiKey = ""
+                    prusaLinkAuthMode = .apiKey
+                    prusaLinkUsername = ""
                     flashforgeSerial = ""
                     hostType = type
                 })) {
@@ -862,6 +870,7 @@ struct OrcaRootView: View {
                         text: Binding(get: { printerHost }, set: { value in
                             resetPrinterConnection()
                             octoApiKey = ""
+                            prusaLinkUsername = ""
                             printerHost = value
                         })
                     )
@@ -874,9 +883,10 @@ struct OrcaRootView: View {
                         .padding(12)
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    if hostType == .prusalink { prusaLinkAuthFields }
                     if hostType != .flashforgeTCP, PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
-                            hostType.credentialLabel,
+                            hostType == .prusalink && prusaLinkAuthMode == .digest ? "PrusaLink password" : hostType.credentialLabel,
                             text: Binding(get: { octoApiKey }, set: { resetPrinterConnection(); octoApiKey = $0 })
                         )
                             .disabled(isConnecting || isJobBusy)
@@ -892,6 +902,7 @@ struct OrcaRootView: View {
 
                 if hostType == .flashforge { flashforgeConnectionOptions }
                 if hostType == .repetier { repetierQueueOptions }
+                if hostType == .prusalink { prusaLinkStoragePicker }
                 if hostType == .flashforgeTCP {
                     Text("Use this for Flashforge firmware with the desktop TCP protocol enabled. Upload and Start print are separate actions. For AD5X material mapping, live temperatures and Cancel, use Flashforge with its LAN access code. TCP can also use your saved Tailscale or WireGuard route.")
                         .font(.caption).foregroundStyle(OrcaTheme.muted)
@@ -1125,6 +1136,8 @@ struct OrcaRootView: View {
         statusPollTask?.cancel()
         statusPollTask = nil
         printerStatus = "Not connected"
+        prusaLinkStorage = nil
+        prusaLinkStorageChoices = []
         lastUploadedFilename = nil
         flashforgeUploadedJob = nil
         flashforgeTCPUploadedJob = nil
@@ -1148,11 +1161,20 @@ struct OrcaRootView: View {
         guard !isConnecting, !isJobBusy,
               let type = PrinterHostType(rawValue: printer.kind) else { return }
         do {
-            let key = try connections.apiKey(for: printer)
+            let options = type == .prusalink ? try connections.prusaLinkOptions(for: printer) : nil
+            let authentication = try options?.authentication ?? .apiKey(connections.apiKey(for: printer))
             resetPrinterConnection()
             hostType = type
             printerHost = printer.connectionAddress
-            octoApiKey = key
+            prusaLinkAuthMode = options?.authentication.mode ?? .apiKey
+            prusaLinkUsername = ""
+            prusaLinkStorage = options?.storage
+            switch authentication {
+            case .apiKey(let key): octoApiKey = key
+            case .digest(let credentials):
+                prusaLinkUsername = credentials.username
+                octoApiKey = credentials.password
+            }
             flashforgeSerial = printer.serialNumber ?? ""
             repetierQueueSlug = printer.queueSlug ?? ""
             printerStatus = "Selected \(printer.name)"
@@ -1173,14 +1195,16 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
-        case .octoprint, .prusalink: await connectOctoPrint() // PrusaLink speaks OctoPrint-compatible API
+        case .octoprint: await connectOctoPrint()
+        case .prusalink: await connectPrusaLink()
         }
     }
 
     private func uploadGCodeToHost() async {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
-        case .moonraker, .octoprint, .prusalink: await transferFileHostGCode(start: false)
+        case .moonraker, .octoprint: await transferFileHostGCode(start: false)
+        case .prusalink: await transferPrusaLinkGCode(start: false)
         case .duet: await uploadGCodeToDuet()
         case .repetier: await sendRepetierGCode(.store)
         case .flashforge: await uploadGCodeToFlashforge()
@@ -1191,7 +1215,8 @@ struct OrcaRootView: View {
     private func startHostPrint() async {
         guard !isConnecting, !isJobBusy else { return }
         switch hostType {
-        case .moonraker, .octoprint, .prusalink: await transferFileHostGCode(start: true)
+        case .moonraker, .octoprint: await transferFileHostGCode(start: true)
+        case .prusalink: await transferPrusaLinkGCode(start: true)
         case .duet: confirmHostStart = canStartPrint
         case .repetier:
             guard let source = engine.gcodeURL, let queue = selectedRepetierQueue,
@@ -1209,7 +1234,8 @@ struct OrcaRootView: View {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
         case .flashforgeTCP, .duet, .repetier: return
-        case .octoprint, .prusalink: await cancelOctoPrint()
+        case .octoprint: await cancelOctoPrint()
+        case .prusalink: await cancelPrusaLinkPrint()
         }
     }
 
@@ -1221,7 +1247,8 @@ struct OrcaRootView: View {
         case .repetier: await refreshRepetierQueues()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
-        case .octoprint, .prusalink: await refreshOctoPrintJobStatus()
+        case .octoprint: await refreshOctoPrintJobStatus()
+        case .prusalink: await refreshPrusaLinkStatus()
         }
     }
 
@@ -1591,6 +1618,127 @@ struct OrcaRootView: View {
         } catch { printerStatus = error.localizedDescription }
     }
 
+    private var prusaLinkAuthentication: PrusaLinkAuthentication {
+        if prusaLinkAuthMode == .digest {
+            return .digest(PrusaLinkDigestCredentials(username: prusaLinkUsername, password: octoApiKey))
+        }
+        return .apiKey(octoApiKey)
+    }
+
+    private var prusaLinkAuthFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("PrusaLink authentication", selection: Binding(get: { prusaLinkAuthMode }, set: { mode in
+                guard mode != prusaLinkAuthMode else { return }
+                resetPrinterConnection()
+                prusaLinkAuthMode = mode
+                prusaLinkUsername = ""
+                octoApiKey = ""
+            })) {
+                Text("API key").tag(PrusaLinkAuthMode.apiKey)
+                Text("Username and password").tag(PrusaLinkAuthMode.digest)
+            }.pickerStyle(.menu)
+            if prusaLinkAuthMode == .digest {
+                TextField("PrusaLink username", text: Binding(get: { prusaLinkUsername }, set: { username in
+                    resetPrinterConnection()
+                    prusaLinkUsername = username
+                }))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(OrcaTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }.disabled(isConnecting || isJobBusy)
+    }
+
+    @ViewBuilder
+    private var prusaLinkStoragePicker: some View {
+        if !prusaLinkStorageChoices.isEmpty {
+            Picker("Printer storage", selection: Binding(get: { prusaLinkStorage }, set: { storage in
+                prusaLinkStorage = storage
+                lastUploadedFilename = nil
+            })) {
+                Text("Choose storage").tag(Optional<String>.none)
+                if let selected = prusaLinkStorage, !prusaLinkStorageChoices.contains(where: { $0.path == selected }) {
+                    Text("Unavailable: \(selected)").tag(Optional(selected))
+                }
+                ForEach(prusaLinkStorageChoices) { storage in Text(storage.name).tag(Optional(storage.path)) }
+            }
+            .pickerStyle(.menu)
+            .disabled(isConnecting || isJobBusy)
+        }
+    }
+
+    private func connectPrusaLink() async {
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try PrusaLinkClient(address: printerHost, authentication: prusaLinkAuthentication)
+            let connection = try await client.connect()
+            try Task.checkCancellation()
+            prusaLinkStorageChoices = connection.storage
+            let preferred = PrusaLinkClient.preferredStorage(prusaLinkStorage, from: connection.storage)
+            prusaLinkStorage = preferred?.path ?? prusaLinkStorage
+            printerStatus = preferred == nil ? PrusaLinkError.storage.localizedDescription : connection.version
+            if let current = try? await client.status(), !Task.isCancelled { applyPrusaLinkStatus(current) }
+            startLiveTempPolling()
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func transferPrusaLinkGCode(start: Bool) async {
+        guard let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        lastUploadedFilename = nil
+        defer { isJobBusy = false }
+        do {
+            let client = try PrusaLinkClient(address: printerHost, authentication: prusaLinkAuthentication)
+            let filename = try await client.upload(source: source, storage: prusaLinkStorage, start: start)
+            try Task.checkCancellation()
+            engine.recordHostJob(host: client.endpoint.absoluteString, file: filename, hostType: PrusaLinkClient.kind)
+            if start {
+                jobState = String(localized: "Print start requested")
+                jobProgress = 0
+                jobMessage = filename
+                printerStatus = String(localized: "Print start requested for \(filename)")
+                startJobStatusPolling()
+            } else {
+                lastUploadedFilename = filename
+                printerStatus = String(localized: "Uploaded \(filename)")
+            }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func applyPrusaLinkStatus(_ current: PrusaLinkStatus) {
+        jobState = current.state
+        jobProgress = current.progress
+        jobMessage = current.filename ?? ""
+        liveNozzleActual = current.nozzle
+        liveNozzleTarget = current.nozzleTarget
+        liveBedActual = current.bed
+        liveBedTarget = current.bedTarget
+    }
+
+    private func refreshPrusaLinkStatus() async {
+        let address = printerHost
+        let authorization = prusaLinkAuthentication
+        do {
+            let current = try await PrusaLinkClient(address: address, authentication: authorization).status()
+            guard !Task.isCancelled, hostType == .prusalink, printerHost == address, prusaLinkAuthentication == authorization else { return }
+            applyPrusaLinkStatus(current)
+        } catch {
+            guard !Task.isCancelled, hostType == .prusalink, printerHost == address, prusaLinkAuthentication == authorization else { return }
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func cancelPrusaLinkPrint() async {
+        isJobBusy = true
+        defer { isJobBusy = false }
+        do {
+            try await PrusaLinkClient(address: printerHost, authentication: prusaLinkAuthentication).cancel()
+            printerStatus = String(localized: "Print cancel requested")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
     private func connectMoonraker() async {
         isConnecting = true
         defer { isConnecting = false }
@@ -1646,10 +1794,9 @@ struct OrcaRootView: View {
                     let ver = (json["server"] as? String)
                         ?? (json["api"] as? String)
                         ?? "ok"
-                    let label = hostType == .prusalink ? "PrusaLink" : "OctoPrint"
-                    printerStatus = "\(label) · \(ver)"
+                    printerStatus = "OctoPrint · \(ver)"
                 } else {
-                    printerStatus = hostType == .prusalink ? "PrusaLink connected" : "OctoPrint connected"
+                    printerStatus = "OctoPrint connected"
                 }
                 await refreshLiveTemps()
                 startLiveTempPolling()
@@ -1818,11 +1965,11 @@ struct OrcaRootView: View {
             for _ in 0..<120 { // ~10 min at 5s
                 if Task.isCancelled { return }
                 await refreshHostJobStatus()
-                await refreshLiveTemps()
+                if hostType != .prusalink { await refreshLiveTemps() }
                 let s = jobState.lowercased()
                 let done = [
                     "complete", "completed", "cancelled", "canceled",
-                    "error", "standby", "ready", "operational", "offline"
+                    "error", "standby", "ready", "operational", "offline", "idle"
                 ].contains(s)
                 if done { return }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -1838,8 +1985,10 @@ struct OrcaRootView: View {
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll
             await refreshMoonrakerTempsOnly()
-        case .octoprint, .prusalink:
+        case .octoprint:
             await refreshOctoPrintTemps()
+        case .prusalink:
+            await refreshPrusaLinkStatus()
         }
     }
 
