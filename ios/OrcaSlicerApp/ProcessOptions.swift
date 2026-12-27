@@ -412,11 +412,20 @@ struct ProcessSettingsBrowser: View {
                     if let onClose { Button("Done", action: onClose) }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if !objectScope && scope != 2 {
+                    if !objectScope {
                         Button("Save preset…") {
-                            saveName = scope == 1 ? engine.selectedFilament : engine.selectedProcess
+                            switch scope {
+                            case 2:
+                                let printer = engine.selectedPrinter
+                                saveName = engine.presetOrigins[2]?[printer] == 0 ?
+                                    String(localized: "\(printer) Copy") : printer
+                            case 1: saveName = engine.selectedFilament
+                            default: saveName = engine.selectedProcess
+                            }
                             savePreset = true
                         }
+                        .disabled(engine.sessionBusy || engine.sliceRunning || engine.presetsLoading ||
+                                  (scope == 2 && !engine.presetsLoaded))
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -462,10 +471,15 @@ struct ProcessSettingsBrowser: View {
             .alert("Save preset as", isPresented: $savePreset) {
                 TextField("Preset name", text: $saveName)
                 Button("Save") {
-                    let ok = scope == 1 ? engine.saveUserFilament(name: saveName) : engine.saveUserProcess(name: saveName)
+                    let ok: Bool
+                    switch scope {
+                    case 2: ok = engine.saveUserPrinter(name: saveName)
+                    case 1: ok = engine.saveUserFilament(name: saveName)
+                    default: ok = engine.saveUserProcess(name: saveName)
+                    }
                     let message = engine.lastMessage
                     reload()
-                    if !ok { applyError = message }
+                    if ok { onChanged?() } else { applyError = message }
                 }
                 Button("Cancel", role: .cancel) {}
             }

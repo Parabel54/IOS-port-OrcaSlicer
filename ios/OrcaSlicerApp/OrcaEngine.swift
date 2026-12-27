@@ -247,25 +247,28 @@ final class OrcaEngine: ObservableObject {
     /// branch only reads state established by the regular startup path.
     @MainActor
     func presetRelaunchSmokeTest(save: Bool) -> String {
-        let printer = "Flashforge AD5X 0.4 nozzle"
+        let printer = "Mobile relaunch AD5X"
         let process = "Mobile relaunch process"
         let filament = "Mobile relaunch filament"
         guard startupFinished, presetsLoaded, requireIdleSession() else { return "FAIL: presets not ready" }
         if save {
-            guard selectPrinter(printer),
+            guard selectPrinter("Flashforge AD5X 0.4 nozzle"),
+                  applyConfigOption(key: "printable_height", value: "217"),
+                  saveUserPrinter(name: printer),
                   applyConfigOption(key: "wall_loops", value: "5"),
                   saveUserProcess(name: process),
                   applyConfigOption(key: "filament_flow_ratio", value: "0.93"),
                   saveUserFilament(name: filament) else { return "FAIL: " + lastMessage }
         }
-        guard selectedPrinter == printer else { return "FAIL: printer selection" }
+        guard presetOrigins[2]?[printer] == 1, selectedPrinter == printer,
+              getOptionFirst("printable_height") == "217" else { return "FAIL: printer selection or printable height" }
         guard userProcessNames.contains(process), selectedProcess == process,
               getOptionFirst("wall_loops") == "5" else { return "FAIL: process selection or wall count" }
         guard userFilamentNames.contains(filament), selectedFilament == filament,
               let flow = getOptionFirst("filament_flow_ratio").flatMap(Double.init),
               abs(flow - 0.93) < 0.00001 else { return "FAIL: filament selection or flow ratio" }
-        return save ? "PASS: saved AD5X and personal process and filament" :
-            "PASS: AD5X, personal process, filament and edited values survived cold relaunch"
+        return save ? "PASS: saved personal printer, process and filament" :
+            "PASS: personal printer, process, filament and edited values survived cold relaunch"
     }
     #endif
 
@@ -697,6 +700,33 @@ final class OrcaEngine: ObservableObject {
         lastMessage = on
             ? "Compatible process/filament only"
             : "Showing all process/filament profiles"
+        #endif
+    }
+
+    /// Save the current printer settings in the native preset catalog.
+    @discardableResult
+    func saveUserPrinter(name: String) -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        guard let session, presetsLoaded else {
+            lastMessage = String(localized: "Load the printer catalog before saving a preset.")
+            return false
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rc = trimmed.withCString { orca_session_save_user_printer(session, $0) }
+        guard rc == 0 else {
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) }
+                ?? String(localized: "Could not save the printer preset.")
+            return false
+        }
+        refreshPresetLists()
+        readBedSize()
+        refreshCoverAndBedTexture()
+        persistSelection()
+        lastMessage = String(localized: "Saved printer preset “\(selectedPrinter)”.")
+        return true
+        #else
+        return false
         #endif
     }
 
@@ -4039,46 +4069,31 @@ final class OrcaEngine: ObservableObject {
         return docs.appendingPathComponent("OrcaSlicer", isDirectory: true)
     }
 
-    var userPresetsDirectoryURL: URL {
-        dataDirectoryURL.appendingPathComponent("user_presets", isDirectory: true)
-    }
-
-    /// Zip Documents/OrcaSlicer/user_presets into a shareable archive (store-only ZIP).
+    /// Export the user catalog as a portable preset ZIP.
     func exportPresetBundleZip() -> URL? {
-        let src = userPresetsDirectoryURL
-        let fm = FileManager.default
-        try? fm.createDirectory(at: src, withIntermediateDirectories: true)
-        // Collect files under user_presets
-        guard let enumerator = fm.enumerator(at: src, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
-            lastMessage = "Cannot read user_presets"
+        guard requireIdleSession() else { return nil }
+        #if ORCA_LINKED
+        guard let session, presetsLoaded else {
+            lastMessage = String(localized: "Load the preset catalog before exporting.")
             return nil
         }
-        var files: [(relative: String, url: URL)] = []
-        for case let url as URL in enumerator {
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-                let rel = url.path.replacingOccurrences(of: src.path + "/", with: "")
-                if rel != url.path {
-                    files.append((rel, url))
-                } else {
-                    files.append((url.lastPathComponent, url))
-                }
+        let name = "OrcaSlicer_user_presets_" + UUID().uuidString + ".zip"
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let count = out.path.withCString { orca_session_export_preset_bundle(session, $0) }
+        guard count > 0 else {
+            if count == 0 {
+                lastMessage = String(localized: "There are no user presets to export.")
+            } else {
+                lastMessage = orca_session_last_error(session).map { String(cString: $0) }
+                    ?? String(localized: "Could not export user presets.")
             }
-        }
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("OrcaSlicer_user_presets_\(stamp).zip")
-        do {
-            if fm.fileExists(atPath: out.path) { try fm.removeItem(at: out) }
-            try OrcaZipWriter.writeStoreZip(files: files, to: out)
-            lastMessage = files.isEmpty
-                ? "Exported empty preset bundle (no user presets yet)"
-                : "Exported preset bundle · \(files.count) file(s)"
-            return out
-        } catch {
-            lastMessage = "Zip failed: \(error.localizedDescription)"
             return nil
         }
+        lastMessage = String(localized: "Exported \(count) user presets.")
+        return out
+        #else
+        return nil
+        #endif
     }
 
     static func loadJobHistory() -> [JobHistoryEntry] {
@@ -4110,100 +4125,4 @@ final class OrcaEngine: ObservableObject {
         jobHistory = []
         UserDefaults.standard.removeObject(forKey: Self.prefsJobHistoryKey)
     }
-}
-
-// MARK: - Minimal store-only ZIP writer (no compression) for preset bundle export
-
-enum OrcaZipWriter {
-    static func writeStoreZip(files: [(relative: String, url: URL)], to dest: URL) throws {
-        var central: [UInt8] = []
-        var local: [UInt8] = []
-        var offsets: [UInt32] = []
-
-        for (rel, url) in files {
-            let nameData = Array(rel.replacingOccurrences(of: "\\", with: "/").utf8)
-            let fileData = try Data(contentsOf: url)
-            let crc = crc32(fileData)
-            let size = UInt32(fileData.count)
-            let localOffset = UInt32(local.count)
-
-            // Local file header
-            local += u32(0x04034b50) // signature
-            local += u16(20) // version needed
-            local += u16(0) // flags
-            local += u16(0) // method store
-            local += u16(0) // time
-            local += u16(0) // date
-            local += u32(crc)
-            local += u32(size)
-            local += u32(size)
-            local += u16(UInt16(nameData.count))
-            local += u16(0) // extra
-            local += nameData
-            local += [UInt8](fileData)
-
-            offsets.append(localOffset)
-
-            // Central directory header
-            central += u32(0x02014b50)
-            central += u16(20) // version made by
-            central += u16(20) // version needed
-            central += u16(0)
-            central += u16(0)
-            central += u16(0)
-            central += u16(0)
-            central += u32(crc)
-            central += u32(size)
-            central += u32(size)
-            central += u16(UInt16(nameData.count))
-            central += u16(0)
-            central += u16(0) // comment
-            central += u16(0) // disk
-            central += u16(0) // int attr
-            central += u32(0) // ext attr
-            central += u32(localOffset)
-            central += nameData
-        }
-
-        let centralOffset = UInt32(local.count)
-        let centralSize = UInt32(central.count)
-        var out = local + central
-        // End of central directory
-        out += u32(0x06054b50)
-        out += u16(0)
-        out += u16(0)
-        out += u16(UInt16(files.count))
-        out += u16(UInt16(files.count))
-        out += u32(centralSize)
-        out += u32(centralOffset)
-        out += u16(0)
-        try Data(out).write(to: dest)
-    }
-
-    private static func u16(_ v: UInt16) -> [UInt8] {
-        [UInt8(v & 0xff), UInt8((v >> 8) & 0xff)]
-    }
-    private static func u32(_ v: UInt32) -> [UInt8] {
-        [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)]
-    }
-
-    /// CRC-32 (ISO 3309 / PNG / ZIP)
-    private static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xffff_ffff
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xff)
-            crc = (crc >> 8) ^ crcTable[idx]
-        }
-        return crc ^ 0xffff_ffff
-    }
-
-    private static let crcTable: [UInt32] = {
-        (0..<256).map { i -> UInt32 in
-            var c = UInt32(i)
-            for _ in 0..<8 {
-                c = (c & 1) != 0 ? (0xedb88320 ^ (c >> 1)) : (c >> 1)
-            }
-            return c
-        }
-    }()
 }

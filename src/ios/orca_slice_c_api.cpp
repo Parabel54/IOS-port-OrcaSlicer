@@ -3081,10 +3081,13 @@ int orca_session_select_printer(orca_session_t *s, const char *name)
     if (!s || !name || !s->preset_bundle)
         return -1;
     try {
-        if (!s->preset_bundle->printers.select_preset_by_name(name, true)) {
+        auto &printers = s->preset_bundle->printers;
+        const Preset *requested = printers.find_preset(name, false, true);
+        if (!requested || !requested->is_visible || requested->name != name) {
             s->set_error(std::string("printer not found: ") + name);
             return -2;
         }
+        printers.select_preset_by_name(name, true);
         s->preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
         // Prefer printer's default process/filament when present
         {
@@ -3254,6 +3257,99 @@ void orca_session_set_compatible_only(orca_session_t *s, int enabled)
 int orca_session_get_compatible_only(orca_session_t *s)
 {
     return (s && s->filter_compatible_only) ? 1 : 0;
+}
+
+static bool is_printer_connection_option(const std::string &key)
+{
+    return key == "print_host" || key == "print_host_webui" || key == "flashforge_serial_number" ||
+           key.compare(0, 10, "printhost_") == 0;
+}
+
+int orca_session_save_user_printer(orca_session_t *s, const char *name)
+{
+    if (!s || !name || !s->presets_loaded || !s->preset_bundle || !s->has_config)
+        return -1;
+    s->clear_error();
+    try {
+        const std::string saved_name(name);
+        if (saved_name.find_first_not_of(" .") == std::string::npos ||
+            saved_name.find_first_of("<>[]:/\\|?*\"") != std::string::npos ||
+            saved_name.find(PresetCollection::get_suffix_modified()) != std::string::npos ||
+            std::any_of(saved_name.begin(), saved_name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+            s->set_error("Enter a valid printer preset name.");
+            return -2;
+        }
+
+        auto &bundle = *s->preset_bundle;
+        auto &printers = bundle.printers;
+        bundle.update_user_presets_directory(DEFAULT_USER_FOLDER_NAME);
+        const fs::path machine_dir = fs::path(printers.path_from_name(saved_name, false)).parent_path();
+        const Preset &current = printers.get_edited_preset();
+        const Preset *existing = printers.find_preset(saved_name, false, true);
+        if (existing) {
+            const fs::path parent = fs::path(existing->file).parent_path();
+            if (!existing->is_user() || existing->name != saved_name || current.name != saved_name ||
+                (parent != machine_dir && parent != machine_dir / "base")) {
+                s->set_error("A printer preset already uses this name.");
+                return -2;
+            }
+        }
+
+        Preset saved = existing ? *existing : Preset(Preset::TYPE_PRINTER, saved_name);
+        saved.config = current.config;
+        // The session holds merged settings with the active extruder variants resolved.
+        // Keep the printer's original variant tables for options the user did not edit.
+        const DynamicPrintConfig applied = bundle.full_config(true);
+        const auto &options = current.printer_technology() == ptFFF ?
+            Preset::printer_options() : Preset::sla_printer_options();
+        for (const auto &key : options) {
+            if (key == "inherits" || is_printer_connection_option(key))
+                continue;
+            const ConfigOption *value = s->config.option(key);
+            const ConfigOption *original = applied.option(key);
+            if (value && (!original || *value != *original))
+                saved.config.set_key_value(key, value->clone());
+        }
+        for (const auto &key : saved.config.keys()) {
+            if (is_printer_connection_option(key))
+                saved.config.erase(key);
+        }
+
+        if (!existing) {
+            const Preset *base = printers.get_preset_base(current);
+            // A system parent carries printer compatibility across installations.
+            // A new copy must not depend on another account's personal profile.
+            saved.inherits() = base && base->is_system ? base->name : std::string();
+            saved.base_id = base && base->is_system ? base->setting_id : std::string();
+            saved.file = printers.path_from_name(saved_name, saved.inherits().empty());
+            fs::path dir_entry(saved.file);
+            if (dir_entry.stem().string() != saved_name || fs::exists(dir_entry)) {
+                s->set_error("This printer preset name is unavailable.");
+                return -2;
+            }
+        }
+        saved.config.option<ConfigOptionString>("printer_settings_id", true)->value = saved_name;
+        saved.version = Semver::parse(SoftFever_VERSION).value_or(Semver());
+        if (!saved.setting_id.empty())
+            saved.sync_info = "update";
+        if (!saved.save(nullptr)) {
+            s->set_error("Could not write the printer preset.");
+            return -3;
+        }
+
+        Preset &registered = printers.load_preset(saved.file, saved_name, std::move(saved.config), false, saved.version);
+        registered.base_id = saved.base_id;
+        registered.sync_info = saved.sync_info;
+        registered.is_visible = true;
+        printers.select_preset_by_name(saved_name, true);
+        bundle.update_compatible(PresetSelectCompatibleType::Never);
+        s->config.option<ConfigOptionString>("printer_settings_id", true)->value = saved_name;
+        s->refresh_name_caches();
+        return 0;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("save_user_printer: ") + ex.what());
+        return -3;
+    }
 }
 
 int orca_session_save_user_process(orca_session_t *s, const char *name)
@@ -3522,31 +3618,33 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
                     throw std::runtime_error("Invalid cloud preset name or type");
                 const std::string inherits = content.value("inherits", std::string());
                 if (!inherits.empty() && !collection->find_preset2(inherits, true)) { ++it; continue; }
-                if (Preset *existing = collection->find_preset(name, false)) {
-                    if (it->value("adopt_local", false) && existing->is_user() && existing->user_id.empty()) {
-                        existing->setting_id = id;
-                        existing->user_id = user_id;
-                        existing->updated_time = 0;
-                    }
-                    if (existing->is_default || existing->is_system ||
-                        existing->setting_id != id || existing->user_id != user_id)
-                        throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
-                }
+                const Preset *existing = collection->find_preset(name, false, true);
+                const bool adopting = existing && it->value("adopt_local", false) &&
+                    existing->is_user() && existing->user_id.empty();
+                if (existing && (!existing->is_user() || existing->name != name ||
+                                 (!adopting && (existing->setting_id != id || existing->user_id != user_id))))
+                    throw std::runtime_error("Cloud preset conflicts with a local preset: " + name);
                 std::map<std::string, std::string> values;
-                for (auto item = content.begin(); item != content.end(); ++item)
-                    values[item.key()] = item.value().is_string() ? item.value().get<std::string>() : item.value().dump();
+                for (auto item = content.begin(); item != content.end(); ++item) {
+                    if (!is_printer_connection_option(item.key()))
+                        values[item.key()] = item.value().is_string() ? item.value().get<std::string>() : item.value().dump();
+                }
                 values["setting_id"] = id;
                 values["user_id"] = user_id;
                 values["updated_time"] = std::to_string(it->value("updated_time", int64_t(0)));
                 collection->load_user_preset(name, values, substitutions,
                     ForwardCompatibilitySubstitutionRule::EnableSilent, PresetOrigin(PresetOrigin::Kind::User));
-                Preset *preset = collection->find_preset(name, false);
+                Preset *preset = collection->find_preset(name, false, true);
+                if (adopting && preset && preset->setting_id == id && preset->user_id.empty())
+                    preset->user_id = user_id;
                 if (!preset || preset->setting_id != id || preset->user_id != user_id)
                     throw std::runtime_error("Could not load cloud preset: " + name);
                 if (preset->file.empty())
                     preset->file = collection->path_from_name(name, inherits.empty());
                 if (!preset->save(nullptr))
                     throw std::runtime_error("Could not save cloud preset: " + name);
+                if (collection->get_selected_preset_name() == name)
+                    collection->select_preset_by_name(name, true);
                 ++loaded;
                 it = pending.erase(it);
                 progressed = true;
@@ -3564,56 +3662,68 @@ int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const
     }
 }
 
+static nlohmann::json user_profiles_for_export(orca_session_t *s)
+{
+    nlohmann::json records = nlohmann::json::array();
+    auto add_collection = [&](PresetCollection &collection, const char *type) {
+        for (const Preset &preset : collection) {
+            if (!preset.is_user() || preset.is_default || preset.is_system || preset.is_project_embedded)
+                continue;
+            std::ostringstream encoded;
+            preset.config.save_to_json(encoded, get_preset_bare_name(preset.name), "User", preset.version.to_string());
+            auto content = nlohmann::json::parse(encoded.str());
+            content["type"] = type;
+            if (!preset.filament_id.empty())
+                content["filament_id"] = preset.filament_id;
+            for (auto item = content.begin(); item != content.end();) {
+                if (is_printer_connection_option(item.key())) item = content.erase(item);
+                else ++item;
+            }
+            records.push_back({{"id", preset.setting_id}, {"name", get_preset_bare_name(preset.name)},
+                {"user_id", preset.user_id}, {"updated_time", preset.updated_time}, {"content", content}});
+        }
+    };
+    add_collection(s->preset_bundle->printers, "printer");
+    add_collection(s->preset_bundle->filaments, "filament");
+    add_collection(s->preset_bundle->prints, "print");
+    auto add_legacy = [&](const fs::path &directory, PresetCollection &collection, const char *type) {
+        if (!fs::is_directory(directory)) return;
+        for (fs::directory_iterator it(directory), end; it != end; ++it) {
+            if (!fs::is_regular_file(it->path()) || it->path().extension() != ".json") continue;
+            DynamicPrintConfig config;
+            ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+            std::map<std::string, std::string> values;
+            std::string reason;
+            if (config.load_from_json(it->path().string(), substitutions, true, values, reason) != 0)
+                throw std::runtime_error("Could not export local preset: " + it->path().stem().string());
+            Preset::remove_invalid_keys(config, collection.default_preset_for(config).config);
+            config.set_key_value("inherits", new ConfigOptionString(""));
+            const std::string name = it->path().stem().string();
+            std::ostringstream encoded;
+            config.save_to_json(encoded, name, "User", SoftFever_VERSION);
+            auto content = nlohmann::json::parse(encoded.str());
+            content["type"] = type;
+            const Preset *existing = collection.find_preset(name, false);
+            // Legacy saved edits take precedence over the catalog version.
+            records.erase(std::remove_if(records.begin(), records.end(), [&](const auto &record) {
+                return record["name"] == name && record["content"]["type"] == type;
+            }), records.end());
+            records.push_back({{"id", existing ? existing->setting_id : ""}, {"name", name},
+                {"user_id", existing ? existing->user_id : ""}, {"updated_time", existing ? existing->updated_time : 0}, {"content", content}});
+        }
+    };
+    add_legacy(s->user_process_dir(), s->preset_bundle->prints, "print");
+    add_legacy(s->user_filament_dir(), s->preset_bundle->filaments, "filament");
+    return records;
+}
+
 int orca_session_export_user_profiles(orca_session_t *s, const char *path)
 {
     if (!s || !path || !s->preset_bundle || !s->presets_loaded)
         return -1;
     s->clear_error();
     try {
-        nlohmann::json records = nlohmann::json::array();
-        auto add_collection = [&](PresetCollection &collection, const char *type) {
-            for (const Preset &preset : collection) {
-                if (!preset.is_user() || preset.is_default || preset.is_system || preset.is_project_embedded)
-                    continue;
-                std::ostringstream encoded;
-                preset.config.save_to_json(encoded, get_preset_bare_name(preset.name), "User", preset.version.to_string());
-                auto content = nlohmann::json::parse(encoded.str());
-                content["type"] = type;
-                records.push_back({{"id", preset.setting_id}, {"name", get_preset_bare_name(preset.name)},
-                    {"user_id", preset.user_id}, {"updated_time", preset.updated_time}, {"content", content}});
-            }
-        };
-        add_collection(s->preset_bundle->printers, "printer");
-        add_collection(s->preset_bundle->filaments, "filament");
-        add_collection(s->preset_bundle->prints, "print");
-        auto add_legacy = [&](const fs::path &directory, PresetCollection &collection, const char *type) {
-            if (!fs::is_directory(directory)) return;
-            for (fs::directory_iterator it(directory), end; it != end; ++it) {
-                if (!fs::is_regular_file(it->path()) || it->path().extension() != ".json") continue;
-                DynamicPrintConfig config;
-                ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
-                std::map<std::string, std::string> values;
-                std::string reason;
-                if (config.load_from_json(it->path().string(), substitutions, true, values, reason) != 0)
-                    throw std::runtime_error("Could not export local preset: " + it->path().stem().string());
-                Preset::remove_invalid_keys(config, collection.default_preset_for(config).config);
-                config.set_key_value("inherits", new ConfigOptionString(""));
-                const std::string name = it->path().stem().string();
-                std::ostringstream encoded;
-                config.save_to_json(encoded, name, "User", SoftFever_VERSION);
-                auto content = nlohmann::json::parse(encoded.str());
-                content["type"] = type;
-                const Preset *existing = collection.find_preset(name, false);
-                // Legacy saved edits take precedence over the catalog version.
-                records.erase(std::remove_if(records.begin(), records.end(), [&](const auto &record) {
-                    return record["name"] == name && record["content"]["type"] == type;
-                }), records.end());
-                records.push_back({{"id", existing ? existing->setting_id : ""}, {"name", name},
-                    {"user_id", existing ? existing->user_id : ""}, {"updated_time", existing ? existing->updated_time : 0}, {"content", content}});
-            }
-        };
-        add_legacy(s->user_process_dir(), s->preset_bundle->prints, "print");
-        add_legacy(s->user_filament_dir(), s->preset_bundle->filaments, "filament");
+        const auto records = user_profiles_for_export(s);
         std::ofstream output(path);
         output << records.dump(2);
         if (!output.good()) throw std::runtime_error("Could not write user profile export");
@@ -3621,6 +3731,82 @@ int orca_session_export_user_profiles(orca_session_t *s, const char *path)
     } catch (const std::exception &ex) {
         s->set_error(std::string("export user profiles: ") + ex.what());
         return -3;
+    }
+}
+
+int orca_session_export_preset_bundle(orca_session_t *s, const char *path)
+{
+    if (!s || !path || !*path || !s->preset_bundle || !s->presets_loaded)
+        return -1;
+    s->clear_error();
+    try {
+        auto records = user_profiles_for_export(s);
+        if (records.empty())
+            return 0;
+
+        using ProfileKey = std::pair<std::string, std::string>;
+        std::set<ProfileKey> remaining;
+        for (const auto &record : records)
+            remaining.emplace(record["content"]["type"], record["name"]);
+
+        auto &bundle = *s->preset_bundle;
+        for (auto &record : records) {
+            auto &content = record["content"];
+            const std::string type = content["type"];
+            const std::string name = record["name"];
+            const auto &collection = type == "printer" ? static_cast<const PresetCollection &>(bundle.printers) :
+                type == "filament" ? bundle.filaments : bundle.prints;
+            const std::string inherits = content.value("inherits", std::string());
+            const Preset *parent = inherits.empty() ? nullptr : collection.find_preset(inherits, false);
+            if (!inherits.empty() && !remaining.count({type, inherits}) && (!parent || !parent->is_system))
+                content["inherits"] = "";
+            // The desktop ZIP importer identifies profile scope from its settings ID.
+            if (type == "printer") content["printer_settings_id"] = name;
+            else if (type == "filament") content["filament_settings_id"] = nlohmann::json::array({name});
+            else content["print_settings_id"] = name;
+        }
+
+        struct Archive {
+            fs::path temporary;
+            MZ_Archive writer;
+            bool open{false};
+            ~Archive() {
+                if (open) close_zip_writer(&writer.arch);
+                boost::system::error_code ec;
+                fs::remove(temporary, ec);
+            }
+        } zip{fs::path(path).parent_path() / fs::unique_path("orca-presets-%%%%%%%%.tmp"), MZ_Archive()};
+        zip.open = open_zip_writer(&zip.writer.arch, zip.temporary.string());
+        if (!zip.open)
+            throw std::runtime_error("Could not create the preset archive");
+        int count = 0;
+        while (!remaining.empty()) {
+            const int previous = count;
+            for (const auto &record : records) {
+                const auto &content = record["content"];
+                const std::string type = content["type"];
+                const ProfileKey key(type, record["name"]);
+                if (!remaining.count(key) || remaining.count({type, content.value("inherits", std::string())}))
+                    continue;
+                const std::string filename = type + "/" + std::to_string(count + 1) + ".json";
+                const std::string body = content.dump(2);
+                if (!mz_zip_writer_add_mem(&zip.writer.arch, filename.c_str(), body.data(), body.size(), MZ_DEFAULT_COMPRESSION))
+                    throw std::runtime_error("Could not write a preset to the archive");
+                remaining.erase(key);
+                ++count;
+            }
+            if (count == previous)
+                throw std::runtime_error("Preset archive contains cyclic inheritance");
+        }
+        const bool finalized = mz_zip_writer_finalize_archive(&zip.writer.arch);
+        zip.open = false;
+        if (!close_zip_writer(&zip.writer.arch) || !finalized)
+            throw std::runtime_error("Could not finish the preset archive");
+        fs::rename(zip.temporary, path);
+        return count;
+    } catch (const std::exception &ex) {
+        s->set_error(std::string("export preset archive: ") + ex.what());
+        return -2;
     }
 }
 

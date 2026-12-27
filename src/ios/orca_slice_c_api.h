@@ -497,6 +497,10 @@ ORCA_API int orca_session_apply_presets(orca_session_t *s);
 ORCA_API void orca_session_set_compatible_only(orca_session_t *s, int enabled);
 ORCA_API int orca_session_get_compatible_only(orca_session_t *s);
 
+/** Save and select a printer preset in the native user catalog. The current
+ * user printer may be updated in place, retaining its cloud identity. */
+ORCA_API int orca_session_save_user_printer(orca_session_t *s, const char *name);
+
 /**
  * Save current session process-related config as a user process preset JSON
  * under data_dir/user_presets/process/{name}.json. Survives app relaunch.
@@ -543,6 +547,8 @@ ORCA_API int orca_session_import_preset_catalog(orca_session_t *s, const char *p
 ORCA_API int orca_session_import_cloud_presets(orca_session_t *s, const char *path, const char *user_id);
 /** Export user printer, filament and process presets as cloud profile records. */
 ORCA_API int orca_session_export_user_profiles(orca_session_t *s, const char *path);
+/** Write an importable ZIP of user preset JSON files. Returns the number exported. */
+ORCA_API int orca_session_export_preset_bundle(orca_session_t *s, const char *path);
 
 /**
  * Clone object into an Nx × Ny grid with spacing_mm between origins, then arrange.

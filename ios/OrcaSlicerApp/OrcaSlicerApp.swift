@@ -3437,13 +3437,7 @@ struct OrcaRootView: View {
                     .foregroundStyle(OrcaTheme.accent)
                     .listRowBackground(OrcaTheme.panel)
                     Button("Export user presets (zip)") {
-                        if let url = engine.exportPresetBundleZip() {
-                            presetBundleShareURL = url
-                            status = engine.lastMessage
-                            exportUserPresetsZip() // also present system share sheet
-                        } else {
-                            status = engine.lastMessage
-                        }
+                        exportUserPresetsZip()
                     }
                     .foregroundStyle(OrcaTheme.accent)
                     .listRowBackground(OrcaTheme.panel)
@@ -4296,30 +4290,11 @@ struct OrcaRootView: View {
     }
 
     private func exportUserPresetsZip(from source: UIView? = nil) {
-        // Prefer store-only ZIP of Documents/OrcaSlicer/user_presets (portable bundle)
-        if let zipURL = engine.exportPresetBundleZip() {
-            presetBundleShareURL = zipURL
-            status = engine.lastMessage
-            NativeProjectMenu.share(zipURL, from: source)
-            return
-        }
-        // Fallback: NSFileCoordinator package zip of the directory
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let userPresets = docs.appendingPathComponent("OrcaSlicer/user_presets", isDirectory: true)
-        let zipURL = FileManager.default.temporaryDirectory.appendingPathComponent("orca_user_presets.zip")
-        try? FileManager.default.removeItem(at: zipURL)
-        let coordinator = NSFileCoordinator()
-        var err: NSError?
-        coordinator.coordinate(readingItemAt: userPresets, options: .forUploading, error: &err) { temp in
-            try? FileManager.default.copyItem(at: temp, to: zipURL)
-        }
-        if FileManager.default.fileExists(atPath: zipURL.path) {
-            presetBundleShareURL = zipURL
-            status = "Preset bundle ready: \(zipURL.lastPathComponent)"
-            NativeProjectMenu.share(zipURL, from: source)
-        } else {
-            status = err?.localizedDescription ?? engine.lastMessage
-        }
+        let zipURL = engine.exportPresetBundleZip()
+        status = engine.lastMessage
+        guard let zipURL else { return }
+        presetBundleShareURL = zipURL
+        NativeProjectMenu.share(zipURL, from: source)
     }
 
     private func testDocumentPickerWhenReady() {

@@ -1556,6 +1556,38 @@ int main(int argc, char **argv)
         !require(orca_session_preset_origin(session.get(), 1, "iOS cloud PLA") == 2, "cloud filament ownership") ||
         !require(orca_session_preset_origin(session.get(), 0, "iOS cloud process") == 2, "cloud process ownership") ||
         !require(orca_session_preset_origin(session.get(), 2, "iOS imported printer") == 1, "local printer ownership")) return 16;
+    if (!require(orca_session_apply_presets(session.get()) == 0 &&
+                 orca_session_set_option(session.get(), "printable_height", "217") == 0 &&
+                 orca_session_set_option(session.get(), "printhost_apikey", "preset-test-private-key") == 0 &&
+                 orca_session_save_user_printer(session.get(), "iOS cloud printer") == 0 &&
+                 orca_session_preset_origin(session.get(), 2, "iOS cloud printer") == 2,
+                 "save changes to a cloud printer under its existing identity") ||
+        !require(orca_session_save_user_printer(session.get(), "iOS imported printer") != 0 &&
+                 orca_session_save_user_printer(session.get(), "../invalid") != 0 &&
+                 std::string(orca_session_selected_printer(session.get())) == "iOS cloud printer",
+                 "invalid or occupied save names preserve the active printer") ||
+        !require(orca_session_save_user_printer(session.get(), "Saved Mobile Printer") == 0 &&
+                 orca_session_preset_origin(session.get(), 2, "Saved Mobile Printer") == 1 &&
+                 std::string(orca_session_selected_printer(session.get())) == "Saved Mobile Printer" &&
+                 std::string(orca_session_selected_process(session.get())) == "iOS cloud process" &&
+                 std::string(orca_session_selected_filament(session.get())) == "iOS cloud PLA",
+                 "printer Save As makes a local preset and keeps other selections") ||
+        !require(orca_session_export_user_profiles(session.get(), (directory + "/saved-user-profiles.json").c_str()) >= 6,
+                 "saved printer is available for Orca Cloud upload")) return 17;
+    {
+        std::ifstream file(data_dir + "/user/default/machine/base/Saved Mobile Printer.json");
+        const std::string saved((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::ifstream profiles(directory + "/saved-user-profiles.json");
+        const std::string exported((std::istreambuf_iterator<char>(profiles)), std::istreambuf_iterator<char>());
+        if (!require(saved.find("\"printable_height\": \"217\"") != std::string::npos &&
+                     saved.find("\"layer_height\"") == std::string::npos &&
+                     saved.find("\"nozzle_temperature\"") == std::string::npos &&
+                     saved.find("printhost_apikey") == std::string::npos &&
+                     exported.find("Saved Mobile Printer") != std::string::npos &&
+                     exported.find("00000000-0000-4000-8000-000000000001") != std::string::npos &&
+                     exported.find("preset-test-private-key") == std::string::npos,
+                     "native printer save is scoped and the synchronized record omits credentials")) return 17;
+    }
     // A filament snapshot must never overwrite process settings, including after
     // recreating the session and reading old on-disk user presets.
     if (!require(orca_session_set_option(session.get(), "layer_height", "0.12") == 0 &&
@@ -1567,6 +1599,19 @@ int main(int argc, char **argv)
     if (!require(orca_session_export_config(session.get(),
                  (data_dir + "/user_presets/filament/Legacy Full Filament.json").c_str()) == 0,
                  "write legacy full-snapshot filament fixture")) return 17;
+    const std::string preset_zip = directory + "/user-preset-backup.zip";
+    const int backed_up = orca_session_export_preset_bundle(session.get(), preset_zip.c_str());
+    if (!require(backed_up >= 9, "portable backup includes native and legacy user presets")) return 17;
+    const std::string uploaded_printer = directory + "/uploaded-printer.json";
+    {
+        std::ofstream output(uploaded_printer);
+        output << R"([{"id":"00000000-0000-4000-8000-000000000004","updated_time":43,"adopt_local":true,
+                        "content":{"name":"Saved Mobile Printer","type":"printer","version":"2.5.1",
+                                   "printable_height":"217","printer_settings_id":"Saved Mobile Printer"}}])";
+    }
+    if (!require(orca_session_import_cloud_presets(session.get(), uploaded_printer.c_str(), "fixture-owner") == 1 &&
+                 orca_session_preset_origin(session.get(), 2, "Saved Mobile Printer") == 2,
+                 "confirmed upload adopts the selected local printer into the cloud catalog")) return 17;
     {
         std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
             variants(orca_session_create(argv[2]), orca_session_destroy);
@@ -1582,11 +1627,15 @@ int main(int argc, char **argv)
         reopened(orca_session_create(argv[2]), orca_session_destroy);
     if (!require(orca_session_set_data_dir(reopened.get(), data_dir.c_str()) == 0 &&
                  orca_session_load_all_presets(reopened.get()) == 0 &&
+                 orca_session_preset_origin(reopened.get(), 2, "Saved Mobile Printer") == 2 &&
+                 orca_session_select_printer(reopened.get(), "Saved Mobile Printer") == 0 &&
                  orca_session_select_process(reopened.get(), "Mobile_ Fine") == 0 &&
                  orca_session_select_filament(reopened.get(), "Legacy Full Filament") == 0 &&
-                 orca_session_apply_presets(reopened.get()) == 0, "restore saved process and filament in fresh session")) return 17;
+                 orca_session_apply_presets(reopened.get()) == 0, "restore saved printer, process and filament in fresh session")) return 17;
     char restored_value[4096] = {};
-    if (!require(orca_session_get_option(reopened.get(), "layer_height", restored_value, sizeof(restored_value)) == 0 &&
+    if (!require(orca_session_get_option(reopened.get(), "printable_height", restored_value, sizeof(restored_value)) == 0 &&
+                 std::string(restored_value) == "217", "saved printer height survives a fresh session") ||
+        !require(orca_session_get_option(reopened.get(), "layer_height", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value) == "0.12", "filament restore preserves process height") ||
         !require(orca_session_get_option(reopened.get(), "nozzle_temperature", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value) == "235", "process restore preserves filament temperature") ||
@@ -1829,7 +1878,15 @@ int main(int argc, char **argv)
     }
     std::printf("PASS: custom gradient endpoints, retained curves, mode transitions and invalid-creation isolation\n");
     std::printf("PASS: component replacement, virtual variants, rejected references, count transitions and painting identity\n");
-    std::printf("PASS: independent process/filament persistence, canonical names and native filament addition\n");
+    diagnostic_session = reopened.get();
+    if (!require(orca_session_import_preset_catalog(reopened.get(), preset_zip.c_str()) == backed_up &&
+                 orca_session_select_printer(reopened.get(), "Saved Mobile Printer") == 0 &&
+                 orca_session_select_process(reopened.get(), "Mobile_ Fine") == 0 &&
+                 orca_session_select_filament(reopened.get(), "Mobile_ PLA") == 0 &&
+                 orca_session_apply_presets(reopened.get()) == 0 &&
+                 orca_session_get_option(reopened.get(), "printable_height", restored_value, sizeof(restored_value)) == 0 &&
+                 std::string(restored_value) == "217", "reimport exported printer, process and filament settings")) return 17;
+    std::printf("PASS: independent printer/process/filament persistence and portable preset ZIP\n");
     std::printf("PASS: primitives, centered axis scaling, flush matrix repair and processed preview height\n");
     std::printf("PASS: native preset bundle, cloud printer/filament catalog, selection and profile export\n");
     std::printf("PASS: 3MF import, slicing, G-code export, processed preview, validation, cancellation and recovery\n");
