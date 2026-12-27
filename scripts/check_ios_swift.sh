@@ -116,6 +116,12 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
   "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/tests/ultimaker_smoke.swift" -o "$TEST_DIR/ultimaker"
+"$TEST_DIR/ultimaker" "$ROOT/ios/tests/ultimaker_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/tests/obico_smoke.swift" -o "$TEST_DIR/obico"
 "$TEST_DIR/obico" "$ROOT/ios/tests/obico_server.py"
 

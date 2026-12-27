@@ -1086,6 +1086,7 @@ struct OrcaRootView: View {
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
         case crealityPrint = "Creality Print"
+        case ultimaker = "UltiMaker"
         case elegooLink = "ElegooLink"
         case elegooLinkCC2 = "ElegooLink (CC2)"
         case mks = "MKS"
@@ -1107,6 +1108,7 @@ struct OrcaRootView: View {
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
             case .crealityPrint: return "Creality Print host"
+            case .ultimaker: return "UltiMaker printer address"
             case .elegooLink: return "Elegoo SDCP printer host"
             case .elegooLinkCC2: return "Elegoo Centauri Carbon 2 host"
             case .mks: return "MKS host"
@@ -1129,6 +1131,7 @@ struct OrcaRootView: View {
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
             case .crealityPrint: return "creality.local"
+            case .ultimaker: return "ultimaker.local"
             case .elegooLink, .elegooLinkCC2: return "elegoo.local"
             case .mks: return "mks.local"
             case .esp3d: return "esp3d.local"
@@ -1170,6 +1173,10 @@ struct OrcaRootView: View {
     @State private var serialHostUploadedJob: SerialPrintHostUploadedJob?
     @State private var serialHostConfirmedJobID: UUID?
     @State private var crealityPrintUploadedJob: CrealityPrintUploadedJob?
+    @State private var ultimakerCredentials: PrusaLinkDigestCredentials?
+    @State private var ultimakerApproved = false
+    @State private var ultimakerIdle = false
+    @State private var ultimakerPrintPlan: UltiMakerPrintPlan?
     @State private var elegooUploadedJob: ElegooLinkUploadedJob?
     @State private var elegooOptions = ElegooLinkStartOptions()
     @State private var elegooConfirmation: (jobID: UUID, options: ElegooLinkStartOptions)?
@@ -1291,7 +1298,7 @@ struct OrcaRootView: View {
                 }
 
                 PrinterConnectionsPanel(account: cloudAccount, engine: engine, connections: connections, address: printerHost,
-                                        kind: hostType.rawValue, apiKey: hostType.hasCredential ? octoApiKey : "",
+                                        kind: hostType.rawValue, apiKey: savedPrinterCredential,
                                         serialNumber: hostType == .flashforge ? flashforgeSerial : nil,
                                         queueSlug: hostType == .repetier ? repetierQueueSlug : nil,
                                         obicoPrinterID: hostType == .obico ? obicoPrinterID : nil,
@@ -1445,7 +1452,7 @@ struct OrcaRootView: View {
                         .background(OrcaTheme.elevated)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if hostType == .prusalink { prusaLinkAuthFields }
-                    if hostType.hasCredential, hostType != .printerOS, hostType != .simplyPrint,
+                    if hostType.hasCredential, hostType != .printerOS, hostType != .simplyPrint, hostType != .ultimaker,
                        PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil {
                         SecureField(
                             hostType == .prusalink && prusaLinkAuthMode == .digest ? "PrusaLink password" : hostType.credentialLabel,
@@ -1462,6 +1469,7 @@ struct OrcaRootView: View {
                     }
                 }
 
+                if hostType == .ultimaker { ultimakerPairingControls }
                 if hostType == .flashforge { flashforgeConnectionOptions }
                 if hostType == .elegooLink { elegooStartOptions }
                 if hostType == .elegooLinkCC2 {
@@ -1565,7 +1573,9 @@ struct OrcaRootView: View {
                                 Task { await startConfirmedHostPrint() }
                             }
                         } message: {
-                            if let request = repetierPrintRequest {
+                            if let plan = ultimakerPrintPlan {
+                                Text("Send and print \(plan.source.lastPathComponent) on \(plan.endpoint.absoluteString)? The UltiMaker can start printing as soon as it receives the file.")
+                            } else if let request = repetierPrintRequest {
                                 Text("Send \(request.source.lastPathComponent) to \(request.queue.displayLabel) on \(request.endpoint.absoluteString)?")
                             } else if let request = obicoPrintRequest {
                                 Text("Send and print \(request.destination) on \(request.printer.displayLabel) at \(request.endpoint.absoluteString)?")
@@ -1686,6 +1696,9 @@ struct OrcaRootView: View {
     }
 
     private var canStartPrint: Bool {
+        if hostType == .ultimaker {
+            return ultimakerApproved && ultimakerIdle && engine.gcodeURL != nil
+        }
         if hostType == .flashair || hostType == .elegooLinkCC2 { return false }
         if hostType == .simplyPrint {
             guard let job = simplyPrintUploadedJob else { return false }
@@ -1727,7 +1740,7 @@ struct OrcaRootView: View {
     }
 
     private var canUploadGCode: Bool {
-        guard engine.gcodeURL != nil else { return false }
+        guard engine.gcodeURL != nil, hostType != .ultimaker else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
         if hostType == .obico { return selectedObicoPrinter != nil }
         if hostType == .simplyPrint {
@@ -1791,6 +1804,10 @@ struct OrcaRootView: View {
         serialHostConfirmedJobID = nil
         crealityPrintUploadedJob = nil
         crealityPrintStartPlan = nil
+        ultimakerCredentials = nil
+        ultimakerApproved = false
+        ultimakerIdle = false
+        ultimakerPrintPlan = nil
         elegooUploadedJob = nil
         elegooConfirmation = nil
         elegooOptions = ElegooLinkStartOptions()
@@ -1835,6 +1852,7 @@ struct OrcaRootView: View {
         do {
             let options = type == .prusalink ? try connections.prusaLinkOptions(for: printer) : nil
             let authentication = try options?.authentication ?? .apiKey(connections.apiKey(for: printer))
+            let ultimaker = type == .ultimaker ? try UltiMakerClient.decodeCredentials(connections.apiKey(for: printer)) : nil
             resetPrinterConnection()
             hostType = type
             printerHost = printer.connectionAddress
@@ -1842,7 +1860,13 @@ struct OrcaRootView: View {
             prusaLinkUsername = ""
             prusaLinkStorage = options?.storage
             switch authentication {
-            case .apiKey(let key): octoApiKey = key
+            case .apiKey(let key):
+                if let ultimaker {
+                    ultimakerCredentials = ultimaker
+                    octoApiKey = ""
+                } else {
+                    octoApiKey = key
+                }
             case .digest(let credentials):
                 prusaLinkUsername = credentials.username
                 octoApiKey = credentials.password
@@ -1873,6 +1897,7 @@ struct OrcaRootView: View {
         case .simplyPrint: await connectSimplyPrint()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
+        case .ultimaker: await verifyUltiMaker()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await connectFlashforge()
@@ -1894,6 +1919,7 @@ struct OrcaRootView: View {
         case .simplyPrint: await uploadGCodeToSimplyPrint()
         case .astrobox, .flashair: await transferStorageHostGCode()
         case .crealityPrint: await uploadGCodeToCrealityPrint()
+        case .ultimaker: return
         case .elegooLink, .elegooLinkCC2: await uploadGCodeToElegoo()
         case .mks, .esp3d: await uploadGCodeToSerialHost()
         case .flashforge: await uploadGCodeToFlashforge()
@@ -1930,6 +1956,7 @@ struct OrcaRootView: View {
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
         case .crealityPrint: await prepareCrealityPrintStart()
+        case .ultimaker: prepareUltiMakerStart()
         case .simplyPrint:
             guard canStartPrint, let job = simplyPrintUploadedJob else { return }
             simplyPrintConfirmedJobID = job.id
@@ -1957,7 +1984,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .ultimaker, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1974,6 +2001,7 @@ struct OrcaRootView: View {
         case .simplyPrint: await connectSimplyPrint()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
+        case .ultimaker: await verifyUltiMaker()
         case .elegooLink, .elegooLinkCC2: await connectElegooLink()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await refreshFlashforgeStatus()
@@ -2280,7 +2308,9 @@ struct OrcaRootView: View {
     }
 
     private func startConfirmedHostPrint() async {
-        if hostType == .duet {
+        if hostType == .ultimaker {
+            await sendConfirmedUltiMakerPrint()
+        } else if hostType == .duet {
             await startDuetJob(.print)
         } else if hostType == .repetier, let request = repetierPrintRequest {
             repetierPrintRequest = nil
@@ -2330,6 +2360,7 @@ struct OrcaRootView: View {
     }
 
     private var hostStartLabel: LocalizedStringKey {
+        if hostType == .ultimaker { return "Send and print" }
         switch hostType {
         case .printerOS: return "Open Quick Print"
         case .simplyPrint: return "Import in SimplyPrint"
@@ -2338,6 +2369,7 @@ struct OrcaRootView: View {
     }
 
     private var hostStartConfirmationTitle: LocalizedStringKey {
+        if hostType == .ultimaker { return "Send and print on UltiMaker?" }
         switch hostType {
         case .printerOS: return "Open Quick Print?"
         case .simplyPrint: return "Import in SimplyPrint?"
@@ -2985,6 +3017,108 @@ struct OrcaRootView: View {
         } catch { printerStatus = error.localizedDescription }
     }
 
+    private var savedPrinterCredential: String {
+        if hostType == .ultimaker {
+            guard ultimakerApproved, let credentials = ultimakerCredentials else { return "" }
+            return (try? UltiMakerClient.encodeCredentials(credentials)) ?? ""
+        }
+        return hostType.hasCredential ? octoApiKey : ""
+    }
+
+    private var ultimakerPairingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if ultimakerApproved {
+                Text("UltiMaker authorization verified. Save the connection to keep it in Keychain.")
+                    .font(.caption).foregroundStyle(OrcaTheme.muted)
+            } else if ultimakerCredentials != nil {
+                Text("Approve OrcaSlicer on the printer’s screen, then tap Check approval.")
+                    .font(.caption).foregroundStyle(OrcaTheme.muted)
+                Button("Check approval") { Task { await verifyUltiMaker() } }
+                    .buttonStyle(.bordered)
+            } else {
+                Text("Pair with an UltiMaker 3, 3 Extended, or S5 on your network.")
+                    .font(.caption).foregroundStyle(OrcaTheme.muted)
+            }
+            Button("Request pairing") { Task { await requestUltiMakerPairing() } }
+                .buttonStyle(.bordered)
+                .disabled(PrinterConnection.validatedAddress(printerHost, kind: UltiMakerClient.kind) == nil)
+        }
+        .disabled(isConnecting || isJobBusy)
+    }
+
+    private func requestUltiMakerPairing() async {
+        guard hostType == .ultimaker, !isConnecting, !isJobBusy else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try UltiMakerClient(address: printerHost)
+            let credentials = try await client.requestPairing()
+            ultimakerApproved = false
+            ultimakerIdle = false
+            ultimakerCredentials = credentials
+            printerStatus = String(localized: "Waiting for approval on the printer.")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func verifyUltiMaker() async {
+        guard hostType == .ultimaker, !isConnecting, !isJobBusy else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            let client = try UltiMakerClient(address: printerHost, credentials: ultimakerCredentials)
+            let variant = try await client.verify()
+            let status = try await client.printerStatus()
+            ultimakerApproved = true
+            ultimakerIdle = status == "idle"
+            // Status is constrained to the firmware states supported by the client.
+            printerStatus = String(localized: "Connected to \(variant.rawValue)")
+            jobState = status.capitalized
+        } catch {
+            ultimakerApproved = false
+            ultimakerIdle = false
+            printerStatus = error.localizedDescription
+        }
+    }
+
+    private func prepareUltiMakerStart() {
+        guard canStartPrint, let source = engine.gcodeURL,
+              let endpoint = PrinterConnection.validatedAddress(printerHost, kind: UltiMakerClient.kind) else { return }
+        do {
+            let estimate = engine.lastSliceTimeSec
+            let seconds = !engine.previewFromFile && estimate >= 1 && estimate <= 31_536_000
+                ? Int(estimate.rounded()) : nil
+            ultimakerPrintPlan = try UltiMakerPrintPlan(source: source, endpoint: endpoint, estimatedSeconds: seconds)
+            confirmHostStart = true
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func sendConfirmedUltiMakerPrint() async {
+        guard !isConnecting, !isJobBusy, hostType == .ultimaker, ultimakerApproved, ultimakerIdle,
+              let plan = ultimakerPrintPlan, plan.source == engine.gcodeURL,
+              PrinterConnection.validatedAddress(printerHost, kind: UltiMakerClient.kind) == plan.endpoint,
+              let credentials = ultimakerCredentials else {
+            ultimakerPrintPlan = nil
+            return
+        }
+        ultimakerPrintPlan = nil
+        ultimakerIdle = false
+        confirmHostStart = false
+        isJobBusy = true
+        defer { isJobBusy = false }
+        do {
+            let address = printerHost
+            let filename = try await Task.detached(priority: .userInitiated) {
+                let client = try UltiMakerClient(address: address, credentials: credentials)
+                return try await client.sendAndPrint(plan)
+            }.value
+            engine.recordHostJob(host: plan.endpoint.absoluteString, file: filename, hostType: UltiMakerClient.kind)
+            printerStatus = String(localized: "Print job sent to UltiMaker.")
+            jobState = String(localized: "Print requested")
+            jobProgress = 0
+            jobMessage = filename
+        } catch { printerStatus = error.localizedDescription }
+    }
+
     private var prusaLinkAuthentication: PrusaLinkAuthentication {
         if prusaLinkAuthMode == .digest {
             return .digest(PrusaLinkDigestCredentials(username: prusaLinkUsername, password: octoApiKey))
@@ -3347,7 +3481,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .ultimaker, .elegooLink, .elegooLinkCC2, .printerOS, .simplyPrint: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll

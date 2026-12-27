@@ -58,7 +58,7 @@ struct PrinterConnection: Codable, Identifiable, Equatable {
 
     private static let bareAddressKinds: Set<String> = [
         DuetClient.kind, RepetierClient.kind, AstroBoxClient.kind, FlashAirClient.kind,
-        CrealityPrintClient.kind, ElegooLinkMode.sdcp.rawValue, ElegooLinkMode.cc2.rawValue,
+        CrealityPrintClient.kind, ElegooLinkMode.sdcp.rawValue, ElegooLinkMode.cc2.rawValue, UltiMakerClient.kind,
         SerialPrintHostKind.mks.rawValue, SerialPrintHostKind.esp3d.rawValue
     ]
 
@@ -92,7 +92,7 @@ struct PrusaLinkPreferences: Codable, Equatable {
     let storage: String?
 }
 
-struct PrusaLinkDigestCredentials: Codable, Equatable {
+struct PrusaLinkDigestCredentials: Codable, Equatable, Sendable {
     let username: String
     let password: String
 }
@@ -235,6 +235,7 @@ final class PrinterConnections: ObservableObject {
             let key: String
             switch kind {
             case ObicoClient.kind: key = try ObicoClient.validatedToken(apiKey)
+            case UltiMakerClient.kind: key = try UltiMakerClient.encodeCredentials(UltiMakerClient.decodeCredentials(apiKey))
             case SimplyPrintClient.kind:
                 guard simplyPrintID != nil else { throw SimplyPrintError.credentials }
                 key = try SimplyPrintCredential.decode(apiKey).keychainValue()
@@ -744,7 +745,8 @@ enum PrinterHostHTTP {
     }
 
     static func prepareUpload(source: URL, fileField: String, fields: [(String, String)],
-                              filename: String? = nil, bytes: Range<Int>? = nil) throws -> UploadBody {
+                              filename: String? = nil, bytes: Range<Int>? = nil, prefix: Data? = nil,
+                              directory: URL? = nil) throws -> UploadBody {
         let size = try gcodeFileSize(source)
         let range = bytes ?? 0..<size
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= size else {
@@ -756,16 +758,20 @@ enum PrinterHostHTTP {
         if range.lowerBound > 0 { try input.seek(toOffset: UInt64(range.lowerBound)) }
 
         let boundary = "OrcaGCode\(UUID().uuidString)"
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("orca-upload-\(UUID().uuidString)")
+        let file = (directory ?? FileManager.default.temporaryDirectory).appendingPathComponent("orca-upload-\(UUID().uuidString)")
         var finished = false
         defer { if !finished { try? FileManager.default.removeItem(at: file) } }
-        guard FileManager.default.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        let attributes: [FileAttributeKey: Any]? = directory == nil ? nil : [.posixPermissions: 0o600]
+        guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: attributes) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         let output = try FileHandle(forWritingTo: file)
         defer { try? output.close() }
         for (key, value) in fields {
             try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
         }
         try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8))
+        if let prefix { try output.write(contentsOf: prefix) }
         var written = 0
         while written < range.count {
             try Task.checkCancellation()
@@ -2474,5 +2480,248 @@ actor SimplyPrintClient {
         body += "--\(boundary)--\r\n"
         request.httpBody = Data(body.utf8)
         return request
+    }
+}
+
+enum UltiMakerError: LocalizedError {
+    case credentials, waitingForApproval, denied, unsupportedPrinter, invalidReply, notIdle
+    case incompatibleGCode, changedFile, uncertainPrint
+
+    var errorDescription: String? {
+        switch self {
+        case .credentials: String(localized: "Pair with the UltiMaker before connecting.")
+        case .waitingForApproval: String(localized: "Approve OrcaSlicer on the printer’s screen, then check approval again.")
+        case .denied: String(localized: "The printer did not authorize these credentials. Pair again and approve on the printer.")
+        case .unsupportedPrinter: String(localized: "This host did not identify as an UltiMaker 3, 3 Extended, or S5.")
+        case .invalidReply: String(localized: "The UltiMaker did not return the expected response.")
+        case .notIdle: String(localized: "The UltiMaker must be idle before receiving a print job.")
+        case .incompatibleGCode: String(localized: "Slice for the connected UltiMaker with a complete Griffin header and print-time estimate.")
+        case .changedFile: String(localized: "The current G-code changed. Review the file again before sending.")
+        case .uncertainPrint: String(localized: "The printer did not confirm the job. Check the printer before sending again.")
+        }
+    }
+}
+
+enum UltiMakerVariant: String, Equatable, Sendable {
+    case um3 = "Ultimaker 3"
+    case extended = "Ultimaker 3 Extended"
+    case s5 = "Ultimaker S5"
+
+    init?(printerName: String) {
+        let name = printerName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if name == "ultimaker 3 extended" { self = .extended }
+        else if name == "ultimaker 3" { self = .um3 }
+        else if name == "ultimaker s5" { self = .s5 }
+        else { return nil }
+    }
+}
+
+struct UltiMakerPrintPlan: Equatable, Sendable {
+    let source: URL
+    let endpoint: URL
+    let version: PrinterHostHTTP.FileVersion
+    let estimatedSeconds: Int?
+
+    init(source: URL, endpoint: URL, estimatedSeconds: Int?) throws {
+        self.source = source
+        self.endpoint = endpoint
+        version = try PrinterHostHTTP.FileVersion(source)
+        self.estimatedSeconds = estimatedSeconds
+    }
+}
+
+final class UltiMakerClient {
+    static let kind = "UltiMaker"
+    let endpoint: URL
+    private let credentials: PrusaLinkDigestCredentials?
+    private let authorizationSession: URLSession
+    private let session: URLSession
+    private let ownsSession: Bool
+
+    init(address: String, credentials: PrusaLinkDigestCredentials? = nil, session: URLSession? = nil) throws {
+        guard let endpoint = PrinterConnection.validatedAddress(address, kind: Self.kind) else { throw ConnectionError.invalidAddress }
+        if let credentials { _ = try Self.encodeCredentials(credentials) }
+        self.endpoint = endpoint
+        self.credentials = credentials
+        authorizationSession = session ?? PrinterHostHTTP.session
+        ownsSession = session == nil && credentials != nil
+        self.session = session ?? credentials.map {
+            PrinterHostHTTP.makeSession(digest: PrinterHostDigest(endpoint: endpoint, credentials: $0))
+        } ?? PrinterHostHTTP.session
+    }
+
+    deinit {
+        if ownsSession { session.invalidateAndCancel() }
+    }
+
+    private struct PairingReply: Decodable { let id: String; let key: String }
+    private struct MessageReply: Decodable { let message: String }
+
+    static func encodeCredentials(_ credentials: PrusaLinkDigestCredentials) throws -> String {
+        let id = credentials.username.utf8
+        let secret = credentials.password
+        guard (1...128).contains(id.count), id.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }), (1...1024).contains(secret.utf8.count), secret.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw UltiMakerError.credentials
+        }
+        return try PrusaLinkAuthentication.digest(credentials).keychainValue()
+    }
+
+    static func decodeCredentials(_ value: String) throws -> PrusaLinkDigestCredentials {
+        guard value.utf8.count <= 4096,
+              let decoded = try? JSONDecoder().decode(PrusaLinkDigestCredentials.self, from: Data(value.utf8)) else {
+            throw UltiMakerError.credentials
+        }
+        _ = try encodeCredentials(decoded)
+        return decoded
+    }
+
+    func requestPairing() async throws -> PrusaLinkDigestCredentials {
+        // Firmware takes form fields and asks the user at the physical printer.
+        let boundary = "OrcaPair\(UUID().uuidString)"
+        let fields = ["application", "user", "OrcaSlicer"]
+        let body = fields.map {
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"\($0)\"\r\n\r\nOrcaSlicer\r\n"
+        }.joined() + "--\(boundary)--\r\n"
+        var request = request("auth", "request")
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(body.utf8)
+        let data = try await PrinterHostHTTP.performTransfer(request, session: authorizationSession)
+        guard data.count <= 8192, let reply = try? JSONDecoder().decode(PairingReply.self, from: data) else {
+            throw UltiMakerError.invalidReply
+        }
+        let credential = PrusaLinkDigestCredentials(username: reply.id, password: reply.key)
+        _ = try Self.encodeCredentials(credential)
+        return credential
+    }
+
+    func verify() async throws -> UltiMakerVariant {
+        guard let credentials else { throw UltiMakerError.credentials }
+        let approval = try await message(request("auth", "check", credentials.username))
+        switch approval {
+        case "unknown", "waiting": throw UltiMakerError.waitingForApproval
+        case "authorized": break
+        case "unauthorized": throw UltiMakerError.denied
+        default: throw UltiMakerError.invalidReply
+        }
+        guard try await message(request("auth", "verify")) == "ok" else { throw UltiMakerError.denied }
+        let variant = try await message(request("system", "variant"))
+        guard let supported = UltiMakerVariant(printerName: variant) else { throw UltiMakerError.unsupportedPrinter }
+        return supported
+    }
+
+    func printerStatus() async throws -> String {
+        guard credentials != nil else { throw UltiMakerError.credentials }
+        let status = try await message(request("printer", "status"))
+        guard ["idle", "printing", "paused", "preparing", "maintenance", "booting", "error"].contains(status) else {
+            throw UltiMakerError.invalidReply
+        }
+        return status
+    }
+
+    func sendAndPrint(_ plan: UltiMakerPrintPlan) async throws -> String {
+        guard plan.endpoint == endpoint, try PrinterHostHTTP.FileVersion(plan.source) == plan.version else {
+            throw UltiMakerError.changedFile
+        }
+        let variant = try await verify()
+        let griffin = try Self.prepareGriffin(plan, variant: variant)
+        guard try await printerStatus() == "idle" else { throw UltiMakerError.notIdle }
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("orca-ultimaker-\(UUID().uuidString)",
+                                                                                      isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let body = try PrinterHostHTTP.prepareUpload(source: plan.source, fileField: "file",
+            fields: [("jobname", plan.source.lastPathComponent)], bytes: griffin.rest,
+            prefix: griffin.header, directory: temporary)
+        guard try PrinterHostHTTP.FileVersion(plan.source) == plan.version else { throw UltiMakerError.changedFile }
+
+        var request = request("print_job")
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue("multipart/form-data; boundary=\(body.boundary)", forHTTPHeaderField: "Content-Type")
+        do {
+            let reply = try await PrinterHostHTTP.performTransfer(request, session: session, file: body.url)
+            if let object = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any],
+               let value = object["err"], !(value is NSNull), String(describing: value) != "0" {
+                throw UltiMakerError.invalidReply
+            }
+        } catch is CancellationError {
+            throw UltiMakerError.uncertainPrint
+        } catch PrinterFileTransferError.unreachable {
+            throw UltiMakerError.uncertainPrint
+        }
+        return body.filename
+    }
+
+    private func request(_ path: String...) -> URLRequest {
+        let base = endpoint.path.hasSuffix("/api/v1") || endpoint.path.hasSuffix("/api/v1/")
+            ? endpoint : endpoint.appendingPathComponent("api").appendingPathComponent("v1")
+        return URLRequest(url: path.reduce(base) { $0.appendingPathComponent($1) }, timeoutInterval: 8)
+    }
+
+    private func message(_ request: URLRequest) async throws -> String {
+        let data = try await PrinterHostHTTP.performTransfer(request, session: session)
+        guard data.count <= 8192 else { throw UltiMakerError.invalidReply }
+        let decoder = JSONDecoder()
+        if let text = try? decoder.decode(String.self, from: data) { return text }
+        if let reply = try? decoder.decode(MessageReply.self, from: data) { return reply.message }
+        throw UltiMakerError.invalidReply
+    }
+
+    static func prepareGriffin(_ plan: UltiMakerPrintPlan, variant: UltiMakerVariant) throws -> (header: Data, rest: Range<Int>) {
+        let source = try FileHandle(forReadingFrom: plan.source)
+        defer { try? source.close() }
+        guard let prefix = try source.read(upToCount: 128 * 1024),
+              let opening = prefix.range(of: Data(";START_OF_HEADER".utf8)),
+              opening.lowerBound == 0 || prefix[opening.lowerBound - 1] == 10,
+              let closing = prefix.range(of: Data(";END_OF_HEADER".utf8), in: opening.upperBound..<prefix.count),
+              prefix[closing.lowerBound - 1] == 10 else { throw UltiMakerError.incompatibleGCode }
+        var end = closing.upperBound
+        if end < prefix.count && prefix[end] == 13 { end += 1 }
+        guard end < prefix.count, prefix[end] == 10, end + 1 < plan.version.size,
+              let header = String(data: prefix[opening.lowerBound..<closing.upperBound], encoding: .utf8) else {
+            throw UltiMakerError.incompatibleGCode
+        }
+        let lines = header.split(whereSeparator: \.isNewline)
+        let targetKey = ";TARGET_MACHINE.NAME:"
+        let target = lines.first { $0.hasPrefix(targetKey) }
+        guard lines.first == ";START_OF_HEADER", lines.last == ";END_OF_HEADER", lines.contains(";FLAVOR:Griffin"),
+              let target, UltiMakerVariant(printerName: String(target.dropFirst(targetKey.count))) == variant,
+              lines.filter({ $0.hasPrefix(";PRINT.TIME:") }).count == 1 else { throw UltiMakerError.incompatibleGCode }
+
+        let tailSize = min(plan.version.size, 1024 * 1024)
+        try source.seek(toOffset: UInt64(plan.version.size - tailSize))
+        let tail = String(decoding: try source.read(upToCount: tailSize) ?? Data(), as: UTF8.self)
+        let printTime = lines.first { $0.hasPrefix(";PRINT.TIME:") }.flatMap { Int($0.dropFirst(";PRINT.TIME:".count)) }
+        let generatedByOrca = lines.contains { $0 == ";GENERATOR.NAME:OrcaSlicer" }
+        guard let seconds = duration(in: tail) ?? plan.estimatedSeconds ?? (generatedByOrca ? nil : printTime),
+              seconds > 0, seconds <= 31_536_000 else { throw UltiMakerError.incompatibleGCode }
+
+        let converted = lines.map { line in
+            if line.hasPrefix(";PRINT.TIME:") { return ";PRINT.TIME:\(seconds)" }
+            if line.hasPrefix("; generated by OrcaSlicer") { return line.replacingOccurrences(of: ":", with: "-") }
+            return String(line)
+        }
+        // Griffin header readers expect one colon per metadata line.
+        guard converted.allSatisfy({ $0.utf8.filter { $0 == 58 }.count <= 1 }) else {
+            throw UltiMakerError.incompatibleGCode
+        }
+        return (Data((converted.joined(separator: "\n") + "\n").utf8), (end + 1)..<plan.version.size)
+    }
+
+    private static func duration(in text: String) -> Int? {
+        let key = "; estimated printing time (normal mode) ="
+        guard let estimate = text.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix(key) }) else { return nil }
+        var seconds = 0
+        for part in estimate.dropFirst(key.count).split(whereSeparator: \.isWhitespace) {
+            guard let unit = part.last, let value = Int(part.dropLast()), (0...31_536_000).contains(value),
+                  let factor = ["d": 86400, "h": 3600, "m": 60, "s": 1][String(unit)],
+                  value <= (31_536_000 - seconds) / factor else { return nil }
+            seconds += value * factor
+        }
+        return seconds > 0 ? seconds : nil
     }
 }
