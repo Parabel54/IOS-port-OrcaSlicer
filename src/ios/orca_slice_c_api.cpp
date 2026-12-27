@@ -77,6 +77,7 @@
 // Generated into build dir as libslic3r_version.h (include path via libslic3r target)
 #include "libslic3r_version.h"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/InstanceLock.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/ModelArrange.hpp"
@@ -100,6 +101,7 @@
 #include <functional>
 #include <algorithm>
 #include <limits>
+#include <tuple>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/convert.hpp>
 
@@ -163,6 +165,8 @@ struct orca_session {
 
     // Official system preset catalog
     std::unique_ptr<PresetBundle> preset_bundle;
+    std::vector<LegacyUserFilamentPreset> filament_migration_preview;
+    std::string filament_migration_json;
     bool        presets_loaded{false};
     std::vector<std::string> printer_names;
     std::vector<std::string> process_names;
@@ -3989,6 +3993,7 @@ int orca_session_load_all_presets(orca_session_t *s)
             return -4;
         }
 
+        s->filament_migration_preview.clear();
         s->preset_bundle = std::make_unique<PresetBundle>();
         s->preset_bundle->setup_directories();
 
@@ -4611,6 +4616,98 @@ int orca_session_import_preset_catalog(orca_session_t *s, const char *path)
     } catch (const std::exception &ex) {
         s->set_error(std::string("import preset catalog: ") + ex.what());
         return -3;
+    }
+}
+
+static std::vector<LegacyUserFilamentPreset> local_filament_migration_candidates(orca_session &session)
+{
+    // The official backup covers user/, while legacy iOS full-config overlays
+    // in user_presets/ have no inherited compatibility to migrate.
+    const fs::path user = fs::path(session.data_dir_path) / PRESET_USER_DIR;
+    if (fs::is_symlink(fs::symlink_status(user)))
+        throw std::runtime_error("The local user presets folder is a symbolic link");
+    const fs::path folder = user / DEFAULT_USER_FOLDER_NAME / PRESET_FILAMENT_NAME;
+    if (fs::is_symlink(fs::symlink_status(folder.parent_path())) || fs::is_symlink(fs::symlink_status(folder)))
+        throw std::runtime_error("The local filament presets folder is a symbolic link");
+    if (!fs::is_directory(folder))
+        return {};
+
+    // The desktop scanner reads each eligible preset file, so reject links
+    // before it reads local catalog contents.
+    for (const fs::directory_entry &entry : fs::directory_iterator(folder))
+        if (fs::is_symlink(entry.symlink_status()))
+            throw std::runtime_error("The local filament presets folder contains a symbolic link");
+
+    auto candidates = session.preset_bundle->legacy_user_filament_presets();
+    const auto &filaments = session.preset_bundle->filaments;
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const LegacyUserFilamentPreset &candidate) {
+        const Preset *preset = filaments.find_preset(candidate.preset);
+        return !preset || !preset->user_id.empty() || !preset->setting_id.empty()
+            || fs::path(candidate.file).parent_path().lexically_normal() != folder.lexically_normal();
+    }), candidates.end());
+    return candidates;
+}
+
+static bool same_filament_migration(const LegacyUserFilamentPreset &first, const LegacyUserFilamentPreset &second)
+{
+    return std::tie(first.preset, first.parent, first.inherits, first.file, first.printers, first.compatible_printers)
+        == std::tie(second.preset, second.parent, second.inherits, second.file, second.printers, second.compatible_printers);
+}
+
+const char *orca_session_filament_preset_migration(orca_session_t *s, int apply)
+{
+    if (!s || !s->presets_loaded || !s->preset_bundle)
+        return nullptr;
+    s->clear_error();
+    // A session owns this directory, but libslic3r uses process-wide paths.
+    if (s->data_dir_path.empty() || s->data_dir_path != data_dir() || s->resources_path != resources_dir()) {
+        s->filament_migration_preview.clear();
+        s->set_error("The active preset catalog changed.");
+        return nullptr;
+    }
+    const auto report = [&](const nlohmann::json &value) {
+        s->filament_migration_json = value.dump();
+        return s->filament_migration_json.c_str();
+    };
+    try {
+        const fs::path mapping = fs::path(s->resources_path) / "info" / "legacy_compatible_printers.json";
+        if (!fs::is_regular_file(mapping))
+            throw std::runtime_error("The bundled filament compatibility table is missing");
+        if (!apply) {
+            s->filament_migration_preview = local_filament_migration_candidates(*s);
+            auto items = nlohmann::json::array();
+            for (const LegacyUserFilamentPreset &candidate : s->filament_migration_preview)
+                items.push_back({{"name", candidate.preset}, {"parent", candidate.parent}, {"printers", candidate.printers}});
+            return report({{"state", "review"}, {"presets", std::move(items)}});
+        }
+
+        // A reviewed plan is single-use. Check it again under the same
+        // user-preset lock held until the backup and all writes finish.
+        auto approved = std::move(s->filament_migration_preview);
+        s->filament_migration_preview.clear();
+        if (approved.empty())
+            return report({{"state", "stale"}});
+        InstanceLock lock(user_presets_lock_path());
+        if (!lock.locked())
+            return report({{"state", "busy"}});
+        const auto current = local_filament_migration_candidates(*s);
+        if (!std::equal(approved.begin(), approved.end(), current.begin(), current.end(), same_filament_migration))
+            return report({{"state", "stale"}});
+
+        const fs::path backup_zip = fs::path(s->data_dir_path) /
+            fs::unique_path("filament_preset_migration_%%%%%%%%-%%%%%%%%_backup.zip");
+        const auto result = s->preset_bundle->migrate_legacy_user_filament_presets(current, backup_zip.string(), false);
+        if (result.backup.empty())
+            return report({{"state", "backupFailed"}});
+        if (!result.locked)
+            return report({{"state", "busy"}, {"backup", backup_zip.filename().string()}});
+        s->preset_bundle->update_compatible(PresetSelectCompatibleType::Never);
+        s->refresh_name_caches();
+        return report({{"state", "finished"}, {"backup", backup_zip.filename().string()}, {"failed", result.failed}});
+    } catch (const std::exception &error) {
+        s->filament_migration_preview.clear();
+        s->set_error(error.what());
+        return nullptr;
     }
 }
 

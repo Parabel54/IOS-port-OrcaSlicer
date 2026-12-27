@@ -386,7 +386,7 @@ public:
 
     bool backup_user_folder() const;
     // Writes the user preset folder into a zip archive at zip_path, its entries under "user/".
-    bool backup_user_folder_to_zip(const std::string &zip_path) const;
+    bool backup_user_folder_to_zip(const std::string &zip_path, bool follow_symlinks = true) const;
 
     // User filament presets made against an older release that no longer show on printers their parent
     // listed then (resources/info/legacy_compatible_printers.json).
@@ -399,7 +399,9 @@ public:
         std::string              backup;
         std::vector<std::string> failed;
     };
-    LegacyUserFilamentPresetMigration migrate_legacy_user_filament_presets(const std::vector<LegacyUserFilamentPreset> &legacy_presets);
+    LegacyUserFilamentPresetMigration migrate_legacy_user_filament_presets(
+        const std::vector<LegacyUserFilamentPreset> &legacy_presets,
+        const std::string &backup_zip = {}, bool follow_symlinks = true);
 
     //BBS: project embedded preset logic
     PresetsConfigSubstitutions load_project_embedded_presets(std::vector<Preset*> project_presets, ForwardCompatibilitySubstitutionRule substitution_rule);

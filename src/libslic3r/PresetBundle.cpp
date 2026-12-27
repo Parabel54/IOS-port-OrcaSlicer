@@ -1272,16 +1272,21 @@ bool PresetBundle::backup_user_folder() const
     }
 }
 
-bool PresetBundle::backup_user_folder_to_zip(const std::string &zip_path) const
+bool PresetBundle::backup_user_folder_to_zip(const std::string &zip_path, bool follow_symlinks) const
 {
     const fs::path user_dir = fs::path(data_dir()) / PRESET_USER_DIR;
     BOOST_LOG_TRIVIAL(info) << "Backing up user folder to: " << zip_path;
     try {
+        if (!follow_symlinks && fs::is_symlink(fs::symlink_status(user_dir)))
+            return false;
         Zipper zipper(zip_path);
         // Directories get their own entries, which extract_archive_confined() needs to recreate them.
         zipper.add_entry(std::string(PRESET_USER_DIR) + "/", nullptr, 0);
         // The loader follows symlinked folders, and migration writes the presets in them.
-        for (const fs::directory_entry &entry : fs::recursive_directory_iterator(user_dir, fs::directory_options::follow_directory_symlink)) {
+        const auto options = follow_symlinks ? fs::directory_options::follow_directory_symlink : fs::directory_options::none;
+        for (const fs::directory_entry &entry : fs::recursive_directory_iterator(user_dir, options)) {
+            if (!follow_symlinks && fs::is_symlink(entry.symlink_status()))
+                throw Slic3r::RuntimeError("can not back up linked user preset: " + entry.path().string());
             const std::string name = (fs::path(PRESET_USER_DIR) / entry.path().lexically_relative(user_dir)).generic_string();
             if (fs::is_directory(entry.status())) {
                 zipper.add_entry(name + "/", nullptr, 0);
@@ -1310,14 +1315,16 @@ std::vector<LegacyUserFilamentPreset> PresetBundle::legacy_user_filament_presets
     return filaments.legacy_user_filament_presets(legacy_compatible_printers());
 }
 
-PresetBundle::LegacyUserFilamentPresetMigration PresetBundle::migrate_legacy_user_filament_presets(const std::vector<LegacyUserFilamentPreset> &legacy_presets)
+PresetBundle::LegacyUserFilamentPresetMigration PresetBundle::migrate_legacy_user_filament_presets(
+    const std::vector<LegacyUserFilamentPreset> &legacy_presets, const std::string &backup_zip, bool follow_symlinks)
 {
     LegacyUserFilamentPresetMigration     result;
     std::vector<LegacyUserFilamentPreset> written;
-    const std::string zip_path = data_dir() + "/filament_preset_migration_" +
-                                 Utils::time2str(Utils::TimeZone::utc, Utils::TimeFormat::iso8601Z) + "_backup.zip";
+    const std::string zip_path = backup_zip.empty() ?
+        data_dir() + "/filament_preset_migration_" +
+            Utils::time2str(Utils::TimeZone::utc, Utils::TimeFormat::iso8601Z) + "_backup.zip" : backup_zip;
     // Before the lock: zipping a large folder takes longer than a guard may be held.
-    if (!backup_user_folder_to_zip(zip_path))
+    if (!backup_user_folder_to_zip(zip_path, follow_symlinks))
         return result;
     result.backup = zip_path;
     {

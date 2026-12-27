@@ -5516,6 +5516,57 @@ final class OrcaEngine: ObservableObject {
         return docs.appendingPathComponent("OrcaSlicer", isDirectory: true)
     }
 
+    struct FilamentMigrationReport: Decodable {
+        struct Preset: Decodable, Identifiable {
+            let name: String
+            let parent: String
+            let printers: [String]
+
+            var id: String { name }
+        }
+
+        enum Outcome: String, Decodable {
+            case review, stale, busy, backupFailed, finished
+        }
+
+        let state: Outcome
+        let presets: [Preset]?
+        let backup: String?
+        let failed: [String]?
+    }
+
+    @MainActor
+    func migrateLegacyFilamentPresets(apply: Bool) async -> FilamentMigrationReport? {
+        guard requireIdleSession() else { return nil }
+        #if ORCA_LINKED
+        guard let session, presetsLoaded else {
+            lastMessage = String(localized: "Load the preset catalog before migrating filaments.")
+            return nil
+        }
+        sessionBusy = true
+        sessionBusyMessage = apply ? String(localized: "Migrating filament presets…") : String(localized: "Checking filament presets…")
+        defer { sessionBusy = false }
+        let bits = UInt(bitPattern: session)
+        let result = await Task.detached(priority: .userInitiated) {
+            let session = OpaquePointer(bitPattern: bits)!
+            return orca_session_filament_preset_migration(session, apply ? 1 : 0).map { String(cString: $0) }
+        }.value
+        guard let result, let report = try? JSONDecoder().decode(FilamentMigrationReport.self, from: Data(result.utf8)) else {
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+                ?? String(localized: "Could not read the filament migration result.")
+            return nil
+        }
+        if report.state == .finished {
+            optionReadCache.removeAll()
+            refreshPresetLists()
+        }
+        return report
+        #else
+        lastMessage = String(localized: "The preset engine is unavailable in this build.")
+        return nil
+        #endif
+    }
+
     /// Export the user catalog as a portable preset ZIP.
     func exportPresetBundleZip() -> URL? {
         guard requireIdleSession() else { return nil }

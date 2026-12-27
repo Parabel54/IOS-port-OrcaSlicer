@@ -240,7 +240,7 @@ private final class PortBuildNoRedirect: NSObject, URLSessionTaskDelegate, @unch
 import SwiftUI
 
 enum DesktopHelpMode: Int, Identifiable {
-    case tips, updates, configuration
+    case tips, updates, configuration, migrateFilaments
 
     var id: Int { rawValue }
 
@@ -249,13 +249,14 @@ enum DesktopHelpMode: Int, Identifiable {
         case .tips: return "Tip of the Day"
         case .updates: return "Check for Updates"
         case .configuration: return "Configuration Folder"
+        case .migrateFilaments: return "Migrate Filament Presets"
         }
     }
 }
 
 struct DesktopHelpPanel: View {
     let mode: DesktopHelpMode
-    let dataDirectory: URL
+    @ObservedObject var engine: OrcaEngine
     @Environment(\.dismiss) private var dismiss
     @State private var showFolder = false
 
@@ -266,11 +267,16 @@ struct DesktopHelpPanel: View {
                 case .tips: DesktopTipPanel()
                 case .updates: PortBuildUpdatePanel()
                 case .configuration: configuration
+                case .migrateFilaments: FilamentMigrationPanel(engine: engine)
                 }
             }
             .navigationTitle(mode.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }.disabled(mode == .migrateFilaments && engine.sessionBusy)
+                }
+            }
         }
     }
 
@@ -279,7 +285,7 @@ struct DesktopHelpPanel: View {
             Section("Files") {
                 Text("On My iPhone or iPad → OrcaSlicer → OrcaSlicer")
                 Button("Browse configuration folder…") { showFolder = true }
-                    .disabled(!FileManager.default.fileExists(atPath: dataDirectory.path))
+                    .disabled(!FileManager.default.fileExists(atPath: engine.dataDirectoryURL.path))
             }
             Section {
                 Text("Use Files to copy the configuration folder for a backup or browse its contents.")
@@ -288,7 +294,85 @@ struct DesktopHelpPanel: View {
         }
         .sheet(isPresented: $showFolder) {
             NativeDocumentPicker(multipleModels: false, onPick: { _ in }, onDismiss: { showFolder = false },
-                                 openingDirectory: dataDirectory)
+                                 openingDirectory: engine.dataDirectoryURL)
+        }
+    }
+}
+
+private struct FilamentMigrationPanel: View {
+    @ObservedObject var engine: OrcaEngine
+    @State private var report: OrcaEngine.FilamentMigrationReport?
+    @State private var failure: String?
+    @State private var working = false
+    @State private var confirm = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Restore printer compatibility that local filament presets inherited before the OrcaSlicer 2.5 profile changes.")
+                Button("Review presets") { run(apply: false) }
+                    .disabled(working || engine.sessionBusy)
+                if working { ProgressView(engine.sessionBusyMessage) }
+                if let failure { Text(failure).foregroundStyle(.secondary) }
+            }
+
+            if let report {
+                switch report.state {
+                case .review:
+                    if let presets = report.presets, !presets.isEmpty {
+                        ForEach(presets) { preset in
+                            Section(preset.name) {
+                                LabeledContent("Based on", value: preset.parent)
+                                ForEach(preset.printers, id: \.self) { Text($0) }
+                            }
+                        }
+                        Button("Back Up and Migrate…") { confirm = true }.disabled(working || engine.sessionBusy)
+                    } else {
+                        Text("No local filament presets need migration.")
+                    }
+                case .stale:
+                    Text("The preset catalog changed. Review the current presets before migrating.")
+                case .busy:
+                    Text("The user presets folder is busy. Review the presets again and retry.")
+                    backup(report)
+                case .backupFailed:
+                    Text("The backup could not be saved. No presets were migrated.")
+                case .finished:
+                    if let failed = report.failed, !failed.isEmpty {
+                        Section("Presets that could not be migrated") {
+                            ForEach(failed, id: \.self) { Text($0) }
+                        }
+                    } else {
+                        Text("Filament presets migrated. You can select them again from the filament list.")
+                    }
+                    backup(report)
+                }
+            }
+        }
+        .interactiveDismissDisabled(working)
+        .confirmationDialog("Migrate the reviewed filament presets?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Back Up and Migrate") { run(apply: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("OrcaSlicer will save a ZIP backup of the user presets folder before applying the listed changes.")
+        }
+    }
+
+    @ViewBuilder
+    private func backup(_ report: OrcaEngine.FilamentMigrationReport) -> some View {
+        if let backup = report.backup {
+            Section("Backup in the configuration folder") { Text(backup).textSelection(.enabled) }
+        }
+    }
+
+    private func run(apply: Bool) {
+        working = true
+        report = nil
+        failure = nil
+        Task { @MainActor in
+            report = await engine.migrateLegacyFilamentPresets(apply: apply)
+            if report == nil { failure = engine.lastMessage }
+            working = false
         }
     }
 }

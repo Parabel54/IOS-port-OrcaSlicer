@@ -455,7 +455,7 @@ struct OrcaRootView: View {
                 .preferredColorScheme(.dark)
         }
         .sheet(item: $desktopHelp) { mode in
-            DesktopHelpPanel(mode: mode, dataDirectory: engine.dataDirectoryURL)
+            DesktopHelpPanel(mode: mode, engine: engine)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAbout) {
@@ -755,6 +755,7 @@ struct OrcaRootView: View {
         add("shortcuts", String(localized: "Keyboard shortcuts"), String(localized: "Help")) { showShortcuts = true }
         add("diagnostics", String(localized: "Open Network Test"), String(localized: "Help"), "printer VPN route") { networkHelp = .networkTest }
         add("troubleshoot", String(localized: "Troubleshoot Center"), String(localized: "Help"), "support report") { networkHelp = .troubleshoot }
+        add("migrate-filaments", String(localized: "Migrate Filament Presets"), String(localized: "Help"), "compatibility backup") { desktopHelp = .migrateFilaments }
         add("tips", String(localized: "Show Tip of the Day"), String(localized: "Help")) { desktopHelp = .tips }
         add("updates", String(localized: "Check for Updates"), String(localized: "Help"), "build version") { desktopHelp = .updates }
         add("configuration", String(localized: "Show Configuration Folder"), String(localized: "Help"), "Files paths data") { desktopHelp = .configuration }
@@ -832,6 +833,7 @@ struct OrcaRootView: View {
                     Button("Troubleshoot Center…") { networkHelp = .troubleshoot }
                     Button("Open Network Test…") { networkHelp = .networkTest }
                     Button("Show Configuration Folder…") { desktopHelp = .configuration }
+                    Button("Migrate Filament Presets…") { desktopHelp = .migrateFilaments }
                     Button("Show Tip of the Day…") { desktopHelp = .tips }
                     Button("Check for Updates…") { desktopHelp = .updates }
                     Button("About OrcaSlicer…") { showAbout = true }

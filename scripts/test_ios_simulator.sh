@@ -177,6 +177,9 @@ ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
 # Run the dense import separately so its allocations are released before later tests.
 ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --dense-mesh \
   2>&1 | tee "$TEST_DIR/dense-mesh.log"
+ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --filament-migration \
+  > "$TEST_DIR/filament-migration.log" 2>&1 || { cat "$TEST_DIR/filament-migration.log"; exit 1; }
+cat "$TEST_DIR/filament-migration.log"
 ios_test_run 180 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" \
   2>&1 | tee "$TEST_DIR/result.log"
 

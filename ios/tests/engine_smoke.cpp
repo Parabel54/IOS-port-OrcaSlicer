@@ -589,12 +589,122 @@ static bool test_collision_volume_preview(const char *resources)
     return true;
 }
 
+static int test_filament_migration(const std::string &directory, const char *resources)
+{
+    namespace fs = std::filesystem;
+    const fs::path data = fs::path(directory) / "filament-migration";
+    const fs::path user = data / "user";
+    const fs::path folder = user / "default/filament";
+    fs::create_directories(folder);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
+    } cleanup{data};
+
+    std::unique_ptr<orca_session_t, decltype(&orca_session_destroy)>
+        session(orca_session_create(resources), orca_session_destroy);
+    if (!session)
+        return 3;
+    const auto require = [&](bool condition, const char *label) {
+        if (!condition)
+            std::fprintf(stderr, "Filament migration: %s (%s)\n", label, orca_session_last_error(session.get()));
+        return condition;
+    };
+    const auto write = [](const fs::path &path, const std::string &text) {
+        std::ofstream stream(path, std::ios::binary);
+        stream << text;
+        return bool(stream);
+    };
+    const auto read = [](const fs::path &path) {
+        std::ifstream stream(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    const auto preset = [](const char *name, const char *options = "") {
+        return std::string(R"({"type":"filament","from":"User","version":"1.0.0.0","inherits":"Creality Generic PETG @K1-all","name":")")
+            + name + '"' + options + '}';
+    };
+
+    const fs::path local = folder / "iOS legacy PETG.json";
+    const fs::path owned = folder / "iOS owned PETG.json";
+    const fs::path manual = folder / "iOS explicit PETG.json";
+    const std::string original = preset("iOS legacy PETG");
+    const std::string owned_original = preset("iOS owned PETG");
+    const std::string manual_original = preset("iOS explicit PETG", R"(,"compatible_printers":[])");
+    if (!require(write(local, original) && write(manual, manual_original) &&
+                 write(owned, owned_original) &&
+                 write(folder / "iOS owned PETG.info", "user_id = fixture-owner\nsetting_id = fixture-id\n"),
+                 "seed local, cloud-owned and explicitly configured presets") ||
+        !require(orca_session_set_data_dir(session.get(), data.c_str()) == 0 &&
+                 orca_session_load_all_presets(session.get()) == 0, "load official catalog"))
+        return 4;
+
+    const auto migrate = [&](bool apply) {
+        const char *response = orca_session_filament_preset_migration(session.get(), apply ? 1 : 0);
+        return response ? std::string(response) : std::string();
+    };
+    const auto find = [](const std::string &data, const char *fragment) { return data.find(fragment) != std::string::npos; };
+    if (!require(find(migrate(true), R"("state":"stale")"), "applying requires a review"))
+        return 4;
+
+    const auto review = migrate(false);
+    if (!require(find(review, "iOS legacy PETG") && find(review, "Generic PETG @Creality K1-all") &&
+                 find(review, "Creality K1C 0.4 nozzle") && !find(review, "iOS explicit PETG") &&
+                 !find(review, "iOS owned PETG"), "review reports only eligible local changes") ||
+        !require(read(local) == original, "review leaves the preset intact"))
+        return 4;
+
+    const std::string external_edit = preset("iOS legacy PETG", R"(,"compatible_printers":["Creality K1C 0.8 nozzle"])");
+    if (!require(write(local, external_edit) && find(migrate(true), R"("state":"stale")") &&
+                 read(local) == external_edit, "catalog changes invalidate consent"))
+        return 4;
+
+    fs::create_directory_symlink(data, user / "linked-folder");
+    if (!require(write(local, original) && find(migrate(false), "iOS legacy PETG") &&
+                 find(migrate(true), R"("state":"backupFailed")") && read(local) == original,
+                 "linked folder makes the backup fail safely"))
+        return 4;
+    fs::remove(user / "linked-folder");
+
+    if (!require(find(migrate(false), "iOS legacy PETG"), "review again after backup failure"))
+        return 4;
+    const std::string result = migrate(true);
+    fs::path backup;
+    for (const fs::directory_entry &entry : fs::directory_iterator(data))
+        if (entry.path().extension() == ".zip")
+            backup = entry.path();
+    const std::string migrated = read(local);
+    if (!require(find(result, R"("state":"finished")") && find(result, R"("failed":[])") &&
+                 !backup.empty() && result.find(backup.filename().string()) != std::string::npos,
+                 "save backup and report success") ||
+        !require(find(migrated, "Creality K1C 0.4 nozzle") && find(migrated, "Creality K1C 0.6 nozzle") &&
+                 find(migrated, "Creality Generic PETG @K1-all"), "preserve inherited name and add the missing printers") ||
+        !require(read(owned) == owned_original && read(manual) == manual_original, "keep unrelated presets intact"))
+        return 4;
+
+    mz_zip_archive archive{};
+    if (!require(mz_zip_reader_init_file(&archive, backup.c_str(), 0), "open backup"))
+        return 4;
+    size_t count = 0;
+    std::unique_ptr<void, decltype(&mz_free)> bytes(
+        mz_zip_reader_extract_file_to_heap(&archive, "user/default/filament/iOS legacy PETG.json", &count, 0), mz_free);
+    mz_zip_reader_end(&archive);
+    if (!require(bytes && std::string(static_cast<const char *>(bytes.get()), count) == original,
+                 "backup contains the exact pre-migration preset") ||
+        !require(find(migrate(false), R"("presets":[])"), "migration is idempotent"))
+        return 4;
+
+    std::puts("PASS: reviewed local filament migration, stale plan rejection, backup verification and protected presets");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     // Preserve completed fixture results even if a later test stalls or aborts.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc == 4 && std::string(argv[3]) == "--dense-mesh")
         return test_dense_mesh_import(argv[1], argv[2]);
+    if (argc == 4 && std::string(argv[3]) == "--filament-migration")
+        return test_filament_migration(argv[1], argv[2]);
     std::printf("RUN: native mobile ABI integration fixtures\n");
     if (argc != 3)
         return 2;

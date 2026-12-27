@@ -669,6 +669,11 @@ ORCA_API int orca_session_import_user_preset(
 /** Import native JSON or an Orca/ZIP preset bundle into the official catalog.
  * Returns the number imported, or a negative error. Does not select or apply it. */
 ORCA_API int orca_session_import_preset_catalog(orca_session_t *s, const char *path);
+/** Preview local legacy filament changes with apply=0, then apply that exact
+ * plan with apply=1. Successful writes require a local backup and preset lock.
+ * Returned JSON is valid until the next migration call or session destruction.
+ * A null result gives a diagnostic in orca_session_last_error. */
+ORCA_API const char *orca_session_filament_preset_migration(orca_session_t *s, int apply);
 /** Apply cloud profile records using official preset inheritance and identity.
  * path contains a JSON array of {id,name,updated_time,content}.
  * Returns the number imported or a negative error. A partial import returns a
