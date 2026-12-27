@@ -6,8 +6,10 @@ SDK="${1:-iphonesimulator}"
 case "$SDK" in
   iphoneos) SWIFT_TARGET=arm64-apple-ios16.0 ;;
   iphonesimulator) SWIFT_TARGET=arm64-apple-ios16.0-simulator ;;
-  *) echo "Expected iphoneos or iphonesimulator" >&2; exit 2 ;;
+  macosx) ;;
+  *) echo "Expected iphoneos, iphonesimulator or macosx" >&2; exit 2 ;;
 esac
+check_apple_sources() {
 SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
 xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   -D ORCA_LINKED -D ORCA_BUNDLED_PLUGINS -sdk "$SDK_PATH" -target "$SWIFT_TARGET" \
@@ -50,9 +52,14 @@ if [[ "$SDK" == iphonesimulator ]]; then
     "$ROOT/ios/tests/WorkspaceUITests.swift"
 fi
 
-# The combined SDK workflow already runs these host-only fixtures once. Direct
-# calls and the full native target builds keep the complete validation default.
-if [[ "${ORCA_IOS_SKIP_HOST_FIXTURES:-0}" == 1 ]]; then exit 0; fi
+}
+
+# On CI the SDKs and host fixtures run independently to keep all failures
+# observable. A direct SDK invocation continues to run the complete suite.
+if [[ "$SDK" != macosx ]]; then
+    check_apple_sources
+    if [[ "${ORCA_IOS_SKIP_HOST_FIXTURES:-0}" == 1 ]]; then exit 0; fi
+fi
 
 bash "$ROOT/scripts/test_ios_sliced_archive.sh"
 

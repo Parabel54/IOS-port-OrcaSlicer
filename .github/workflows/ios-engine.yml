@@ -16,6 +16,7 @@ on:
       - 'resources/**'
       - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'sandboxes/orca_dock_panel_plugin_any.py'
+      - 'sandboxes/orca_inset_plugin_any.py'
       - '.github/workflows/ios-engine.yml'
 permissions:
   contents: read

@@ -4,10 +4,14 @@ on:
     paths:
       - 'ios/**'
       - 'src/ios/orca_slice_c_api.h'
+      - 'src/ios/orca_layer_plugin.h'
+      - 'scripts/audit_ios_app.py'
+      - 'resources/data/hints.ini'
       - 'scripts/check_ios_swift.sh'
       - 'scripts/prepare_ios_plugins.py'
       - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'sandboxes/orca_dock_panel_plugin_any.py'
+      - 'sandboxes/orca_inset_plugin_any.py'
       - 'scripts/test_ios_preview.sh'
       - 'scripts/check_ios_preview_receipt.py'
       - 'scripts/ios_simulator_helpers.sh'
@@ -23,18 +27,42 @@ jobs:
     # Reuse one acquired Mac. Separate steps retain each SDK's result while
     # avoiding repeated runner queues and duplicated Mac host fixtures.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Check project generation and preset layout
         run: python3 -m unittest discover -s scripts/tests -p 'test_ios*.py' -v
-      - name: Check iPhone SDK and Mac host fixtures
-        run: bash scripts/check_ios_swift.sh iphoneos
+      - name: Check iPhone SDK
+        if: success() || failure()
+        env:
+          ORCA_IOS_SKIP_HOST_FIXTURES: '1'
+        shell: bash
+        run: bash scripts/check_ios_swift.sh iphoneos 2>&1 | tee "$RUNNER_TEMP/iphoneos.log"
       - name: Check simulator SDK and UI test sources
         if: success() || failure()
         env:
           ORCA_IOS_SKIP_HOST_FIXTURES: '1'
-        run: bash scripts/check_ios_swift.sh iphonesimulator
+        shell: bash
+        run: bash scripts/check_ios_swift.sh iphonesimulator 2>&1 | tee "$RUNNER_TEMP/iphonesimulator.log"
+      - name: Collect SDK diagnostics before simulator startup
+        if: failure()
+        shell: bash
+        run: |
+          git rev-parse HEAD > "$RUNNER_TEMP/sdk-diagnostics.txt"
+          for sdk in iphoneos iphonesimulator; do
+            echo "$sdk" >> "$RUNNER_TEMP/sdk-diagnostics.txt"
+            grep -E '(error:|fatal error:)' "$RUNNER_TEMP/$sdk.log" >> "$RUNNER_TEMP/sdk-diagnostics.txt" || true
+          done
+      - name: Preserve compiler errors
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-diagnostics
+          path: ${{ runner.temp }}/sdk-diagnostics.txt
+          if-no-files-found: warn
+      - name: Check Mac host fixtures
+        if: success() || failure()
+        run: bash scripts/check_ios_swift.sh macosx
       - name: Exercise camera and progressive toolpath rendering
         # This standalone simulator app does not depend on Mac host tests.
         # Keep both results when a fixture fails. Neither failure is waived.
