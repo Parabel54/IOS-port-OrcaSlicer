@@ -61,13 +61,13 @@ On the current mobile branch, **Information → Object information** measures an
 
 ## Slice and print actions
 
-Desktop `MainFrame` offers Slice all and Slice plate. The iOS `sliceNow` command processes the active plate, and the user can switch plates between slices. The desktop print dropdown uses the stable keys below. Its legacy `eUploadGcode` value has no selectable entry. [Desktop action registry](../../src/slic3r/GUI/MainFrame.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
+Desktop `MainFrame` offers Slice all and Slice plate. In Prepare, Slice plate processes the active plate. Slice all processes each nonempty plate in sequence, retaining the active plate and its Undo history. Preview controls list the results with layer counts, durations, and individual and group G-code sharing. Switching output files leaves the editing plate in place. The desktop print dropdown uses the stable keys below. Its legacy `eUploadGcode` value has no selectable entry. [Desktop action registry](../../src/slic3r/GUI/MainFrame.cpp) · [iOS workspace](../../ios/OrcaSlicerApp/OrcaSlicerApp.swift)
 
 | Desktop key | iOS entry point and limits |
 | --- | --- |
-| `print_all` | Missing multi-plate slicing and print operation. |
+| `print_all` | Slice all produces independent G-code files. One-click printing of an entire batch is missing. |
 | `print_plate` | Device can upload and start the current G-code through an available host. The desktop printer-agent print flow with vendor device and material selection is missing. |
-| `export_sliced_file` | Missing sliced `.gcode.3mf` packaging. Files can save an editable project 3MF. |
+| `export_sliced_file` | Preview and Files export a sliced .gcode.3mf using the desktop writer with finalized G-code, settings, checksum and statistics. This path omits rendered thumbnails and first-layer bounding-box JSON. Opening a sliced archive in Files routes to Preview with a plate chooser. The reader limits any individual toolpath to 1 GiB and the archive directory to 16 MiB and 16,384 entries. The mobile selector accepts up to 1,024 plates. |
 | `export_all_sliced_file` | Missing all-plates `.gcode.3mf` packaging. |
 | `export_gcode` | Preview shares the current G-code file. The session exports it using the native slicer and configured supported post-processing hooks. |
 | `send_gcode` | Device uses `uploadGCodeToHost` and `startHostPrint` for the selected address and protocol. The desktop host queue dialog workflow is missing. |

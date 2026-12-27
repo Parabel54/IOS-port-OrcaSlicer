@@ -130,9 +130,10 @@ class DesktopInventoryTests(unittest.TestCase):
     def check_mobile_hosts(self, app, baseline=False):
         rows = inventory_rows('Printer hosts')
         routes = {name for row in rows for name in inline_code(row[3])}
-        # The pinned historical checkout predates Repetier, AstroBox, and FlashAir. Do not infer
-        # picker availability from hardware acceptance or prose in the table.
-        expected = routes - {'repetier', 'astrobox', 'flashair'} if baseline else routes
+        # The historical picker stays fixed as new adapters reach the current app.
+        historical = {'moonraker', 'octoprint', 'prusalink', 'duet', 'flashforge', 'flashforgeTCP'}
+        self.assertTrue(historical.issubset(routes))
+        expected = historical if baseline else routes
         current = swift_raw_cases(app, 'enum PrinterHostType:')
         self.assertEqual(current, expected)
         for entry in ('connectPrinterHost', 'uploadGCodeToHost', 'startHostPrint', 'refreshHostJobStatus'):
@@ -152,7 +153,10 @@ class DesktopInventoryTests(unittest.TestCase):
     def test_mobile_toolbar_actions_reach_model_commands(self):
         app = read_tree(MOBILE)
         for entry, commands in (
-            ('private var plateTabsRow:', ('engine.addPlate(', 'engine.selectPlate(', 'engine.removeCurrentPlate(')),
+            ('private var plateTabsRow:', ('engine.addPlate(', 'engine.selectPlate(', 'engine.removeCurrentPlate(', 'sliceAll()')),
+            ('private func startSlice(', ('engine.slice(allPlates:',)),
+            ('private func exportSlicedProject(', ('engine.exportSlicedProject()',)),
+            ('private var slicedPlateFiles:', ('engine.loadSlicedArchive(', 'engine.loadGCode(')),
             ('private var plateToolsRow:', ('engine.autoOrient(', 'engine.arrange(', 'engine.explode(')),
             ('private var modelLibrary:', ('engine.addPrimitive(', 'engine.addText(', 'await engine.arrange(spacing:')),
             ('private struct MeshToolsPanel:', ('run(.copies(', 'run(.split(toObjects: true',

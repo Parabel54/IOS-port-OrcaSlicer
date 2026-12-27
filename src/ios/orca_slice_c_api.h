@@ -77,6 +77,22 @@ ORCA_API int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_ou
  */
 ORCA_API int orca_session_export_sliced_3mf(orca_session_t *s, const char *gcode_path, const char *output_path);
 
+/** Enumerate the positive plate IDs in a sliced 3MF in ascending order.
+ * Copies up to capacity IDs to plate_ids and returns the total number of IDs.
+ * Pass NULL and 0 to obtain the count. A ZIP with no matching plates returns 0.
+ *
+ * Both sliced 3MF functions use these negative error codes:
+ * -1 invalid argument, -2 unreadable, malformed or unsupported archive,
+ * -3 plate missing, -4 archive limit exceeded, -5 insufficient disk space,
+ * -6 destination exists, -7 destination I/O failure.
+ */
+ORCA_API int orca_sliced_3mf_read(const char *archive_path, int *plate_ids, int capacity);
+
+/** Extract a single Metadata/plate_N.gcode entry into a new file.
+ * Returns 0 on success. The destination is published only after validation.
+ */
+ORCA_API int orca_sliced_3mf_extract(const char *archive_path, int plate_id, const char *output_path);
+
 /**
  * Request cancellation of the active slice. Safe from another thread or the
  * progress callback. Other session calls must be serialized by the caller;

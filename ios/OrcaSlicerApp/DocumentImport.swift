@@ -33,6 +33,9 @@ struct DocumentImportStore {
     ]
     static let settingsExtensions: Set<String> = ["json", "orca_printer", "orca_filament", "orca_bundle", "zip"]
     static let toolpathExtensions: Set<String> = ["gcode", "gco", "g"]
+    static func isSlicedArchive(_ url: URL) -> Bool {
+        url.lastPathComponent.lowercased().hasSuffix(".gcode.3mf")
+    }
     static let models = DocumentImportStore(directory: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("OrcaSlicer/Imports", isDirectory: true))
     static let temporary = DocumentImportStore(directory: FileManager.default.temporaryDirectory
@@ -99,6 +102,7 @@ final class DocumentInbox: ObservableObject {
             do {
                 let extensionName = url.pathExtension.lowercased()
                 let isSettings = DocumentImportStore.settingsExtensions.contains(extensionName)
+                let isToolpath = DocumentImportStore.toolpathExtensions.contains(extensionName) || DocumentImportStore.isSlicedArchive(url)
                 guard DocumentImportStore.modelExtensions.contains(extensionName) || isSettings ||
                         DocumentImportStore.toolpathExtensions.contains(extensionName) else {
                     errorMessage = String(localized: "Choose a model, G-code, JSON settings file, or Orca preset bundle.")
@@ -110,8 +114,8 @@ final class DocumentInbox: ObservableObject {
                 }
                 let resolved: DocumentImportKind
                 switch kind {
-                case .automatic where DocumentImportStore.toolpathExtensions.contains(extensionName): resolved = .toolpath
-                case .model where DocumentImportStore.toolpathExtensions.contains(extensionName): resolved = .toolpath
+                case .automatic where isToolpath: resolved = .toolpath
+                case .model where isToolpath: resolved = .toolpath
                 case .automatic: resolved = isSettings ? .settings(preset: nil) : .model(append: false)
                 case .model where isSettings: resolved = .settings(preset: nil)
                 default: resolved = kind

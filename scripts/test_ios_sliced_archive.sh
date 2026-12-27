@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Test the production toolpath archive reader with Orca's ZIP64 implementation.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$ROOT"
+"${CC:-clang}" -c deps_src/miniz/miniz.c -o "$work/miniz.o"
+"${CXX:-clang++}" -std=c++17 -Wall -Wextra -Werror -pedantic-errors -Isrc/ios \
+    -isystem deps_src -isystem deps_src/miniz src/ios/sliced_3mf.cpp \
+    ios/tests/sliced_3mf_smoke.cpp "$work/miniz.o" -o "$work/reader"
+"$work/reader" "$work"

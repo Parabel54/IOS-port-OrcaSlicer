@@ -285,12 +285,16 @@ struct OrcaRootView: View {
         .overlay {
             if isSlicing {
                 VStack(spacing: 14) {
-                    ProgressView().tint(OrcaTheme.accent)
+                    if let plate = engine.slicingPlate {
+                        Text("Slicing plate \(plate + 1)").font(.headline)
+                    }
+                    ProgressView(value: Double(min(100, max(0, engine.slicePercent))), total: 100)
+                        .tint(OrcaTheme.accent).frame(maxWidth: 220)
                     Text(engine.slicePhase.isEmpty ? "Starting…" : engine.slicePhase)
                         .foregroundStyle(OrcaTheme.text)
                     Button("Cancel slicing") { engine.cancelSlice() }
                         .foregroundStyle(OrcaTheme.accent)
-                        .disabled(engine.slicePercent < 5)
+                        .disabled(!engine.sliceRunning || engine.slicePhase == "Cancelling…")
                 }
                 .padding(24)
                 .background(OrcaTheme.panel)
@@ -2487,6 +2491,11 @@ struct OrcaRootView: View {
                     if let button { NativeProjectMenu.share(url, from: button) }
                 })
             }
+            if engine.gcodeURL != nil && !engine.previewFromFile {
+                project.append(UIAction(title: String(localized: "Export sliced file (.gcode.3mf)…")) { [weak button] _ in
+                    exportSlicedProject(from: button)
+                })
+            }
             project.append(UIAction(title: "Calibration…") { _ in showCalibration = true })
             return UIMenu(children: [models, UIMenu(options: .displayInline, children: presets),
                                     UIMenu(options: .displayInline, children: project)])
@@ -2514,6 +2523,13 @@ struct OrcaRootView: View {
                 }.buttonStyle(.borderedProminent).tint(OrcaTheme.accent)
                     .disabled(!engine.hasModel || isSlicing || engine.sessionBusy)
                     .accessibilityIdentifier("slice-plate")
+                if engine.plateCount > 1 {
+                    Button(action: sliceAll) {
+                        Image(systemName: "square.stack.3d.up").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Slice all plates")
+                    .accessibilityIdentifier("slice-all")
+                }
             }
         }.padding(.horizontal, 8))
     }
@@ -2804,6 +2820,11 @@ struct OrcaRootView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add plate")
                 if engine.plateCount > 1 {
+                    Button("Slice all") {
+                        showPlateInspector = false
+                        sliceAll()
+                    }
+                    .buttonStyle(.bordered)
                     Button {
                         confirmPlateDeletion = true
                     } label: {
@@ -3846,6 +3867,59 @@ struct OrcaRootView: View {
         }.font(.caption.monospacedDigit()).padding(.leading, 16)
     }
 
+    @ViewBuilder
+    private var slicedPlateFiles: some View {
+        if let archive = engine.previewArchive {
+            HStack {
+                Text(archive.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Menu("Plate \(archive.selectedID)") {
+                    ForEach(archive.plateIDs, id: \.self) { id in
+                        Button("Plate \(id)") {
+                            Task { @MainActor in
+                                if await engine.loadSlicedArchive(url: archive.url, plateID: id) {
+                                    fitCameraRequest = .init()
+                                } else { operationError = engine.lastMessage }
+                            }
+                        }.disabled(id == archive.selectedID)
+                    }
+                }.disabled(archive.plateIDs.count < 2)
+            }.accessibilityIdentifier("sliced-archive-plates")
+        }
+        if !engine.slicedPlates.isEmpty {
+            DisclosureGroup("Sliced plates (\(engine.slicedPlates.count))") {
+                ForEach(engine.slicedPlates) { file in
+                    HStack {
+                        Button {
+                            Task { @MainActor in
+                                if await engine.loadGCode(url: file.url) {
+                                    fitCameraRequest = .init()
+                                    showPreviewControls = false
+                                } else {
+                                    operationError = engine.lastMessage
+                                }
+                            }
+                        } label: {
+                            Label("Plate \(file.id + 1)", systemImage: file.url == engine.gcodeURL ? "checkmark.circle.fill" : "eye")
+                        }
+                        .disabled(file.url == engine.gcodeURL)
+                        Spacer()
+                        Text("\(file.layers) layers · \(GCodePreviewStatistics.duration(Double(file.seconds)))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ShareLink(item: file.url) {
+                            Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Export plate \(file.id + 1)")
+                    }
+                }
+                ShareLink(items: engine.slicedPlates.map(\.url)) {
+                    Label("Export all G-code files", systemImage: "square.and.arrow.up.on.square")
+                }
+            }
+            .accessibilityIdentifier("sliced-plate-files")
+        }
+    }
+
     private var layerScrubber: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -3859,9 +3933,15 @@ struct OrcaRootView: View {
             }.pickerStyle(.menu).labelsHidden()
             }
 
+            slicedPlateFiles
+            if engine.gcodeURL != nil && !engine.previewFromFile {
+                Button { exportSlicedProject() } label: {
+                    Label("Export sliced file (.gcode.3mf)", systemImage: "shippingbox")
+                }.accessibilityIdentifier("export-sliced-project")
+            }
             if engine.gcodeGeometry == nil { Text("Slice the plate to preview toolpaths.") }
             else {
-                if engine.previewFromFile, let url = engine.gcodeURL { Text(url.lastPathComponent).font(.headline) }
+                if engine.previewFromFile, engine.previewArchive == nil, engine.slicedPlates.isEmpty, let url = engine.gcodeURL { Text(url.lastPathComponent).font(.headline) }
                 Text(engine.lastSliceStatsText).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 if engine.previewIsReduced {
                     Text("Toolpaths are reduced to fit available memory.").font(.caption).foregroundStyle(.secondary)
@@ -4353,17 +4433,31 @@ struct OrcaRootView: View {
         .buttonStyle(.plain)
     }
 
-    private func sliceNow() {
-        guard !isSlicing else { return }
+    private func exportSlicedProject(from source: UIView? = nil) {
+        Task { @MainActor in
+            if let file = await engine.exportSlicedProject() {
+                NativeProjectMenu.share(file, from: source)
+            } else {
+                operationError = engine.lastMessage
+            }
+        }
+    }
+
+    private func sliceNow() { startSlice(allPlates: false) }
+    private func sliceAll() { startSlice(allPlates: true) }
+
+    private func startSlice(allPlates: Bool) {
+        guard !isSlicing, !engine.sessionBusy, !engine.presetsLoading, !engine.sliceRunning else { return }
         status = ""
         isSlicing = true
         Task {
-            let msg = await engine.slice()
+            let msg = await engine.slice(allPlates: allPlates)
             await MainActor.run {
                 status = msg
                 isSlicing = false
                 if engine.gcodeURL != nil {
                     mainTab = .preview
+                    if allPlates { showPreviewControls = true }
                 } else if engine.slicePhase != "Cancelled" {
                     operationError = msg
                 }
@@ -4387,6 +4481,17 @@ struct OrcaRootView: View {
             try? engine.presetRelaunchSmokeTest(save: false).write(
                 to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-preset-restore-smoke.txt"),
                 atomically: true, encoding: .utf8)
+            if ProcessInfo.processInfo.arguments.contains("--test-sliced-project") {
+                Task { @MainActor in
+                    let result = await engine.slicedProjectSmokeTest()
+                    if result.hasPrefix("PASS:") {
+                        mainTab = .preview
+                        showPreviewControls = true
+                    }
+                    try? result.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-sliced-project-smoke.txt"),
+                                      atomically: true, encoding: .utf8)
+                }
+            }
             return
         }
         #endif
@@ -4450,7 +4555,12 @@ struct OrcaRootView: View {
             switch document.kind {
             case .automatic: break // Resolved before staging.
             case .toolpath:
-                success = await engine.loadGCode(url: document.url)
+                if DocumentImportStore.isSlicedArchive(document.url) {
+                    success = await engine.loadSlicedArchive(url: document.url)
+                    if success, let archive = engine.previewArchive { showPreviewControls = archive.plateIDs.count > 1 }
+                } else {
+                    success = await engine.loadGCode(url: document.url)
+                }
                 status = engine.lastMessage
                 if success { fitCameraRequest = .init(); engine.rememberRecent(url: document.url) }
             case .model(let append):

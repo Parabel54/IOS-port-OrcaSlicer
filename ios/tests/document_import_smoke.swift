@@ -63,7 +63,7 @@ struct DocumentImportSmoke {
             }
             try fm.removeItem(at: imported.url.deletingLastPathComponent())
         }
-        for ext in ["gcode", "gco", "g"] {
+        for ext in ["gcode", "gco", "g", "gcode.3mf", "GCODE.3MF"] {
             let source = root.appendingPathComponent("toolpaths." + ext)
             try bytes.write(to: source)
             inbox.receive(source, kind: .model(append: true))
@@ -75,7 +75,7 @@ struct DocumentImportSmoke {
             precondition(staged == bytes)
             try fm.removeItem(at: imported.url.deletingLastPathComponent())
         }
-        print("PASS: G-code aliases route to the read-only preview from Open/Add")
+        print("PASS: G-code aliases and sliced 3MF archives route to the read-only preview from Open/Add")
         print("PASS: JSON and Orca/ZIP bundles route to settings even from Open model")
         print("PASS: coordinated document imports, source preservation, same-name isolation, reopen and failure handling")
     }

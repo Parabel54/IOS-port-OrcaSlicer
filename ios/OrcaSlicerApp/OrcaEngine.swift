@@ -147,7 +147,40 @@ final class OrcaEngine: ObservableObject {
     // MARK: Multi-plate (slot-based; each plate stores model+config as 3MF)
     @Published private(set) var plateCount = 1
     @Published private(set) var currentPlateIndex = 0
+    // Calibration is applied through Print::set_calib_params and is not a
+    // print-config option. Carry it next to each native model snapshot.
+    private struct CalibrationSweep {
+        let mode: Int
+        let start: Double
+        let end: Double
+        let step: Double
+
+        #if ORCA_LINKED
+        func apply(to worker: OpaquePointer) -> Bool {
+            orca_session_set_calib(worker, Int32(mode), start, end, step) == 0
+        }
+        #endif
+    }
+    private var calibration: CalibrationSweep? {
+        didSet {
+            calibMode = calibration?.mode ?? 0
+            calibSummary = calibration.map {
+                Self.calibLabel(mode: $0.mode, start: $0.start, end: $0.end, step: $0.step)
+            } ?? ""
+        }
+    }
+    #if ORCA_LINKED
+    private func restoreCalibration(_ saved: CalibrationSweep?, in worker: OpaquePointer) {
+        if let saved, saved.apply(to: worker) {
+            calibration = saved
+        } else {
+            _ = orca_session_clear_calib(worker)
+            calibration = nil
+        }
+    }
+    #endif
     private struct PlateSlot {
+        var calibration: CalibrationSweep?
         var snapshot: URL?
         var name: String?
         var selection = -1
@@ -270,6 +303,39 @@ final class OrcaEngine: ObservableObject {
         return save ? "PASS: saved personal printer, process and filament" :
             "PASS: personal printer, process, filament and edited values survived cold relaunch"
     }
+
+    /// Run after the cold-launch preset check in a fresh simulator session.
+    @MainActor
+    func slicedProjectSmokeTest() async -> String {
+        guard requireIdleSession(), !hasModel, plateCount == 1,
+              addPrimitive(kind: 0, x: 8, y: 8, z: 8),
+              await addPlate(), !hasModel, await addPlate(),
+              addPrimitive(kind: 0, x: 12, y: 12, z: 12) else {
+            return "FAIL: prepare batch plates · " + lastMessage
+        }
+        let report = await slice(allPlates: true)
+        guard slicedPlates.map(\.id) == [0, 2], slicedPlates[0].url != slicedPlates[1].url,
+              slicedPlates[0].layers > 0, slicedPlates[1].layers > slicedPlates[0].layers,
+              let current = gcodeURL, current == slicedPlates[1].url, !previewFromFile,
+              currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
+            return "FAIL: batch outputs or active plate · " + report
+        }
+        guard await loadGCode(url: slicedPlates[0].url), previewFromFile, slicedPlates.count == 2,
+              await loadGCode(url: current), !previewFromFile, let archive = await exportSlicedProject(),
+              await loadSlicedArchive(url: archive), previewArchive?.plateIDs == [1],
+              previewFromFile, let extracted = gcodeURL, gcodeGeometry != nil,
+              FileManager.default.contentsEqual(atPath: current.path, andPath: extracted.path),
+              currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
+            return "FAIL: sliced project round trip · " + lastMessage
+        }
+        undo()
+        guard !hasModel, gcodeURL == nil, previewArchive == nil else { return "FAIL: stale preview after Undo" }
+        redo()
+        guard hasModel, canUndo else { return "FAIL: cannot redo after archive preview" }
+        _ = await slice(allPlates: true)
+        guard slicedPlates.count == 2, gcodeGeometry != nil else { return "FAIL: cannot reslice after Redo" }
+        return "PASS: distinct batch plates, skipped empty plate, preview switch, exact sliced 3MF bytes, preserved edit history"
+    }
     #endif
 
     /// Integration fixture only: exercise public commands under each worker
@@ -364,6 +430,8 @@ final class OrcaEngine: ObservableObject {
         previewGeneration = UUID()
         previewBuilding = false
         gcodeURL = nil
+        slicedPlates = []
+        previewArchive = nil
         gcodeGeometry = nil
         previewLayerHeights = []
         gcodePathNode = nil
@@ -375,6 +443,10 @@ final class OrcaEngine: ObservableObject {
         lastSliceTimeSec = 0
         lastSliceFilamentMm3 = 0
         lastSliceLayers = 0
+        lastInitialLayerTimeSec = 0
+        lastAvgLayerTimeSec = 0
+        lastSupportMm3 = 0
+        lastWipeTowerMm3 = 0
     }
 
     /// A memory warning must not turn a successful slice into an unsliced plate.
@@ -621,6 +693,8 @@ final class OrcaEngine: ObservableObject {
             return false
         }
         // Compatible process/filament lists rebuilt in C after update_compatible
+        invalidateSlice()
+        optionReadCache.removeAll()
         refreshPresetLists()
         selectedPrinter = name
         if let c = orca_session_selected_process(s) {
@@ -653,7 +727,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "select_process failed"
             return false
         }
-        _ = orca_session_apply_presets(s)
+        guard orca_session_apply_presets(s) == 0 else {
+            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "Cannot apply preset"
+            return false
+        }
+        optionReadCache.removeAll()
         invalidateSlice()
         selectedProcess = name
         activeProcessProfile = name
@@ -677,7 +755,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "select_filament failed"
             return false
         }
-        _ = orca_session_apply_presets(s)
+        guard orca_session_apply_presets(s) == 0 else {
+            lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "Cannot apply preset"
+            return false
+        }
+        optionReadCache.removeAll()
         invalidateSlice()
         selectedFilament = name
         refreshObjectFilamentColors()
@@ -719,6 +801,7 @@ final class OrcaEngine: ObservableObject {
                 ?? String(localized: "Could not save the printer preset.")
             return false
         }
+        invalidateSlice()
         refreshPresetLists()
         readBedSize()
         refreshCoverAndBedTexture()
@@ -746,6 +829,7 @@ final class OrcaEngine: ObservableObject {
             lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "save user process failed"
             return false
         }
+        invalidateSlice()
         refreshPresetLists()
         activeProcessProfile = selectedProcess
         persistSelection()
@@ -772,6 +856,7 @@ final class OrcaEngine: ObservableObject {
             lastMessage = orca_session_last_error(s).map { String(cString: $0) } ?? "save user filament failed"
             return false
         }
+        invalidateSlice()
         refreshPresetLists()
         persistSelection()
         lastMessage = "Saved user filament “\(trimmed)”"
@@ -1239,6 +1324,7 @@ final class OrcaEngine: ObservableObject {
             return lastMessage
         }
         lastModelImportSucceeded = true
+        if !append { restoreCalibration(nil, in: s) }
         modelName = append
             ? "\(objectCount + 1) objects · last \(url.lastPathComponent)"
             : url.lastPathComponent
@@ -2062,6 +2148,7 @@ final class OrcaEngine: ObservableObject {
         #if ORCA_LINKED
         guard let s = session else { return }
         _ = orca_session_clear_model(s)
+        restoreCalibration(nil, in: s)
         hasModel = false
         modelName = nil
         objectNames = []
@@ -2263,8 +2350,7 @@ final class OrcaEngine: ObservableObject {
             return false
         }
         invalidateSlice()
-        calibMode = mode
-        calibSummary = Self.calibLabel(mode: mode, start: start, end: end, step: step)
+        calibration = CalibrationSweep(mode: mode, start: start, end: end, step: step)
         lastMessage = "Calibration: \(calibSummary)"
         return true
         #else
@@ -2280,8 +2366,7 @@ final class OrcaEngine: ObservableObject {
         guard let s = session else { return false }
         _ = orca_session_clear_calib(s)
         invalidateSlice()
-        calibMode = 0
-        calibSummary = ""
+        calibration = nil
         lastMessage = "Calibration cleared"
         return true
         #else
@@ -2393,7 +2478,7 @@ final class OrcaEngine: ObservableObject {
         guard sliceRunning, let s = session else { return }
         sliceCancelRequested = true
         postProcessingTask?.cancel()
-        orca_session_cancel_slice(s)
+        orca_session_cancel_slice(sliceWorkerSession ?? s)
         slicePhase = "Cancelling…"
         #endif
     }
@@ -2402,13 +2487,37 @@ final class OrcaEngine: ObservableObject {
     private var postProcessingTask: Task<ProcessedPreview?, Error>?
     private var sliceCancelRequested = false
 
+    struct SlicedPlate: Identifiable {
+        let id: Int
+        let url: URL
+        let seconds: Float
+        let layers: Int
+    }
+    @Published private(set) var slicedPlates: [SlicedPlate] = []
+    @Published private(set) var slicingPlate: Int?
+    private var sliceWorkerSession: OpaquePointer?
+    private var sliceProgressTicket: UUID?
+    private struct SliceError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Process saved plates one at a time. The active plate stays resident and
+    /// runs last, so Preview can take its native move buffer without re-parsing.
     @MainActor
-    func slice() async -> String {
+    func slice(allPlates: Bool = false) async -> String {
         #if ORCA_LINKED
         guard let s = session else { return "No session" }
-        guard !sliceRunning else { return "A slice is already running" }
-        guard !presetsLoading else { return "Wait for printer profiles to finish loading" }
-        guard !sessionBusy else { return "Wait for the current model operation to finish" }
+        guard requireIdleSession() else { return lastMessage }
+        var queue = allPlates ? plates.indices.filter {
+            $0 != currentPlateIndex && plates[$0].snapshot?.pathExtension == "3mf"
+        } : []
+        if hasModel { queue.append(currentPlateIndex) }
+        invalidateSlice()
+        guard !queue.isEmpty else {
+            slicePhase = "Failed"
+            return String(localized: "Add a model to a plate before slicing.")
+        }
         let defaultWidth: Float = {
             if let width = getOptionFirst("line_width").flatMap(Float.init), width > 0.05 { return width }
             return (getOptionFirst("nozzle_diameter").flatMap(Float.init) ?? 0.4) * 1.1
@@ -2416,29 +2525,114 @@ final class OrcaEngine: ObservableObject {
         let densities = (getOption("filament_density") ?? "1.24").split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
         sliceCancelRequested = false
         sliceRunning = true
-        defer { sliceRunning = false }
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("plate_\(UUID().uuidString).gcode")
-        // A failed attempt must never expose the previous job as its result.
-        invalidateSlice()
-        await MainActor.run {
-            self.slicePercent = 0
-            self.slicePhase = "Starting"
+        defer { sliceRunning = false; slicingPlate = nil; sliceProgressTicket = nil }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var results: [SlicedPlate] = []
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for index in queue {
+                try Task.checkCancellation()
+                guard !sliceCancelRequested else { throw CancellationError() }
+                slicingPlate = allPlates ? index : nil
+                slicePhase = "Starting"
+                slicePercent = 0
+                // Keep a unique basename as well as a unique directory. Saved
+                // printer jobs may use the basename as their remote identity.
+                let out = directory.appendingPathComponent("plate_\(index + 1)_\(directory.lastPathComponent).gcode")
+                let active = index == currentPlateIndex
+                let worker: OpaquePointer
+                if active {
+                    worker = s
+                } else {
+                    guard let snapshot = plates[index].snapshot else { throw SliceError(message: "Missing snapshot") }
+                    slicePhase = String(localized: "Reading plate…")
+                    let sweep = plates[index].calibration
+                    let bits = try await Task.detached(priority: .userInitiated) {
+                        // Resources were initialized once by the main session.
+                        guard let other = orca_session_create(nil) else { throw SliceError(message: "Cannot create a slicing session") }
+                        guard snapshot.path.withCString({ orca_session_restore_snapshot(other, $0) }) == 0 else {
+                            let message = orca_session_last_error(other).map { String(cString: $0) } ?? "Cannot read plate"
+                            orca_session_destroy(other)
+                            throw SliceError(message: message)
+                        }
+                        if let sweep, !sweep.apply(to: other) {
+                            orca_session_destroy(other)
+                            throw SliceError(message: "Cannot restore plate calibration")
+                        }
+                        return UInt(bitPattern: other)
+                    }.value
+                    worker = OpaquePointer(bitPattern: bits)!
+                }
+                sliceWorkerSession = worker
+                let result: Result<SlicedPlate, Error>
+                do {
+                    guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
+                    result = .success(try await slicePlate(worker, index: index, out: out, previewPlate: active,
+                                                          defaultWidth: defaultWidth, densities: densities))
+                } catch {
+                    result = .failure(error)
+                }
+                sliceWorkerSession = nil
+                if !active {
+                    let bits = UInt(bitPattern: worker)
+                    await Task.detached { orca_session_destroy(OpaquePointer(bitPattern: bits)) }.value
+                }
+                results.append(try result.get())
+            }
+            // An empty selected plate stays empty. Show the first completed
+            // plate as a file preview without replacing the editing session.
+            if !hasModel, let first = results.first {
+                guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
+                sliceRunning = false
+                guard await loadGCode(url: first.url) else { throw SliceError(message: lastMessage) }
+            }
+            if allPlates {
+                slicedPlates = results.sorted { $0.id < $1.id }
+                return String(localized: "Sliced \(results.count) plates. Open Preview controls for the files.")
+            }
+            return lastSliceStatsText.isEmpty ? "G-code written" : "Sliced · \(lastSliceStatsText)"
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            invalidateSlice()
+            if error is CancellationError || sliceCancelRequested {
+                slicePhase = "Cancelled"
+                return "Cancelled"
+            }
+            slicePhase = "Failed"
+            let prefix = slicingPlate.map { "Plate \($0 + 1) · " } ?? ""
+            return prefix + error.localizedDescription
         }
+        #else
+        return "Link orca_ios_api + libslic3r to slice"
+        #endif
+    }
+
+    #if ORCA_LINKED
+    @MainActor
+    private func slicePlate(_ s: OpaquePointer, index: Int, out: URL, previewPlate: Bool,
+                            defaultWidth: Float, densities: [Float]) async throws -> SlicedPlate {
         // Progress bridge: C callback → main-thread published fields
         final class ProgressBox: @unchecked Sendable {
             weak var engine: OrcaEngine?
-            init(_ e: OrcaEngine) { engine = e }
+            let ticket: UUID
+            init(_ e: OrcaEngine, ticket: UUID) {
+                engine = e
+                self.ticket = ticket
+            }
         }
-        let box = ProgressBox(self)
+        let ticket = UUID()
+        sliceProgressTicket = ticket
+        let box = ProgressBox(self, ticket: ticket)
         let boxPtr = Unmanaged.passRetained(box).toOpaque()
         orca_session_set_progress_callback(s, { pct, msg, user in
             guard let user else { return }
             let b = Unmanaged<ProgressBox>.fromOpaque(user).takeUnretainedValue()
             let phase = msg.map { String(cString: $0) } ?? ""
             DispatchQueue.main.async {
-                b.engine?.slicePercent = Int(pct)
-                b.engine?.slicePhase = phase
+                guard let engine = b.engine, engine.sliceProgressTicket == b.ticket,
+                      !engine.sliceCancelRequested else { return }
+                engine.slicePercent = Int(pct)
+                engine.slicePhase = phase
             }
         }, boxPtr)
         defer {
@@ -2452,11 +2646,12 @@ final class OrcaEngine: ObservableObject {
             let sess = OpaquePointer(bitPattern: sessionBits)!
             return outPath.withCString { orca_session_slice_to_gcode(sess, $0) }
         }.value
+        sliceProgressTicket = nil
+        guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
         if rc != 0 {
-            try? FileManager.default.removeItem(at: out)
-            slicePhase = rc == -7 ? "Cancelled" : "Failed"
+            if rc == -7 { throw CancellationError() }
             let err = orca_session_last_error(s).map { String(cString: $0) } ?? "slice failed"
-            return "slice rc=\(rc): \(err)"
+            throw SliceError(message: err)
         }
         let commands = (0..<orca_session_post_process_count(s)).compactMap { index in
             orca_session_post_process_script(s, index).map { String(cString: $0) }
@@ -2467,10 +2662,11 @@ final class OrcaEngine: ObservableObject {
             guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
             slicePhase = "Post-processing"
             let processing = Task.detached(priority: .userInitiated) { () throws -> ProcessedPreview? in
-                let source = GCodePreviewSource(url: out)
+                let source = previewPlate ? GCodePreviewSource(url: out) : nil
                 try Task.checkCancellation()
                 try NativePostProcessing.run(file: out, commands: commands)
                 try Task.checkCancellation()
+                guard previewPlate else { return nil }
                 await MainActor.run { if !self.sliceCancelRequested { self.slicePhase = "Preparing preview" } }
                 return Self.processedPreview(sessionBits: sessionBits, defaultWidth: defaultWidth, densities: densities, source: source)
             }
@@ -2482,26 +2678,14 @@ final class OrcaEngine: ObservableObject {
                 processing.cancel()
             }
             guard !processing.isCancelled, !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
-            publishPreview(preview, url: out)
-        } catch is CancellationError {
-            try? FileManager.default.removeItem(at: out)
-            self.slicePhase = "Cancelled"
-            return "Cancelled"
-        } catch {
-            try? FileManager.default.removeItem(at: out)
-            self.slicePhase = "Post-processing failed"
-            return error.localizedDescription
+            if previewPlate { publishPreview(preview, url: out) }
         }
-
-        let stats = await MainActor.run { self.lastSliceStatsText }
-        if stats.isEmpty {
-            return "G-code written: \(out.lastPathComponent) (Print::export_gcode)"
-        }
-        return "Sliced \(out.lastPathComponent) · \(stats)"
-        #else
-        return "Link orca_ios_api + libslic3r to slice"
-        #endif
+        var seconds: Float = 0
+        var layers: Int32 = 0
+        _ = orca_session_last_slice_stats(s, &seconds, nil, &layers)
+        return SlicedPlate(id: index, url: out, seconds: seconds, layers: Int(layers))
     }
+    #endif
 
     private typealias ProcessedPreview = (geometry: GCodePathGeometry, layers: [Float], reduced: Bool,
         bed: SIMD2<Float>?, statistics: GCodePreviewStatistics?, source: GCodePreviewJobSource?)
@@ -2512,6 +2696,64 @@ final class OrcaEngine: ObservableObject {
         let statistics: GCodePreviewStatistics?
     }
 
+    struct PreviewArchive {
+        let url: URL
+        let plateIDs: [Int]
+        let selectedID: Int
+    }
+    @Published private(set) var previewArchive: PreviewArchive?
+
+    /// A sliced Orca archive may have no model triangles, or a sparse set
+    /// of plate numbers. Extract just the selected plate to an app-owned path.
+    @MainActor
+    func loadSlicedArchive(url: URL, plateID: Int? = nil) async -> Bool {
+        guard requireIdleSession() else { return false }
+        #if ORCA_LINKED
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Reading sliced project…")
+        do {
+            let (archive, file) = try await Task.detached(priority: .userInitiated) { () throws -> (PreviewArchive, URL) in
+                let count = url.path.withCString { orca_sliced_3mf_read($0, nil, 0) }
+                guard count > 0 && count <= 1024 else {
+                    throw SliceError(message: String(localized: "No readable G-code plates were found in this sliced file."))
+                }
+                var ids = [Int32](repeating: 0, count: Int(count))
+                let read = url.path.withCString { orca_sliced_3mf_read($0, &ids, count) }
+                let available = ids.map { Int($0) }
+                let selected = plateID ?? available[0]
+                guard read == count, available.contains(selected) else {
+                    throw SliceError(message: String(localized: "The selected plate is no longer available."))
+                }
+                let file = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("plate_\(selected)_\(UUID().uuidString).gcode")
+                let rc = url.path.withCString { path in
+                    file.path.withCString { orca_sliced_3mf_extract(path, Int32(selected), $0) }
+                }
+                if rc == -5 { throw SliceError(message: String(localized: "Free more space before opening this plate.")) }
+                guard rc == 0 else {
+                    throw SliceError(message: String(localized: "Cannot extract plate \(selected). Check the archive and available storage."))
+                }
+                return (PreviewArchive(url: url, plateIDs: available, selectedID: selected), file)
+            }.value
+            sessionBusy = false
+            guard await loadGCode(url: file) else {
+                try? FileManager.default.removeItem(at: file)
+                return false
+            }
+            previewArchive = archive
+            lastMessage = String(localized: "Opened \(url.lastPathComponent) · Plate \(archive.selectedID)")
+            return true
+        } catch {
+            sessionBusy = false
+            lastMessage = error.localizedDescription
+            return false
+        }
+        #else
+        lastMessage = "Engine not linked"
+        return false
+        #endif
+    }
+
     @MainActor
     func loadGCode(url: URL) async -> Bool {
         guard !sessionBusy, !presetsLoading, !sliceRunning else { return false }
@@ -2520,7 +2762,15 @@ final class OrcaEngine: ObservableObject {
         defer { sessionBusy = false }
         #if ORCA_LINKED
         guard let session else { lastMessage = "No session"; return false }
-        let bits = UInt(bitPattern: session)
+        let member = slicedPlates.first { $0.url == url }
+        // Loading external G-code replaces the session's native slice metadata.
+        // Browse sibling outputs in a disposable reader so that returning to
+        // the active plate still permits sliced-project export.
+        let scratch = member == nil ? nil : orca_session_create(nil)
+        if member != nil && scratch == nil { lastMessage = "Cannot create a preview session"; return false }
+        defer { if let scratch { orca_session_destroy(scratch) } }
+        let reader = scratch ?? session
+        let bits = UInt(bitPattern: reader)
         let result = await Task.detached(priority: .userInitiated) {
             let session = OpaquePointer(bitPattern: bits)!
             let rc = url.path.withCString { orca_session_load_gcode(session, $0) }
@@ -2529,13 +2779,16 @@ final class OrcaEngine: ObservableObject {
             return (rc, preview)
         }.value
         guard result.0 == 0, let preview = result.1 else {
-            lastMessage = orca_session_last_error(session).map { String(cString: $0) } ?? "G-code preview could not be loaded"
+            lastMessage = orca_session_last_error(reader).map { String(cString: $0) } ?? "G-code preview could not be loaded"
             return false
         }
-        previewFromFile = true
+        let batch = member != nil ? slicedPlates : []
+        invalidateSlice()
+        slicedPlates = batch
+        previewFromFile = member?.id != currentPlateIndex
         previewShowShell = false
         previewBedSize = preview.bed
-        publishPreview(preview, url: url)
+        publishPreview(preview, url: url, reader: reader)
         lastMessage = "Opened G-code \(url.lastPathComponent)"
         return true
         #else
@@ -2546,8 +2799,8 @@ final class OrcaEngine: ObservableObject {
 
     #if ORCA_LINKED
     @MainActor
-    private func publishPreview(_ preview: ProcessedPreview?, url: URL) {
-        guard let sess = session else { return }
+    private func publishPreview(_ preview: ProcessedPreview?, url: URL, reader: OpaquePointer? = nil) {
+        guard let sess = reader ?? session else { return }
         gcodeURL = url
         slicePercent = 100
         slicePhase = "Done"
@@ -2720,6 +2973,38 @@ final class OrcaEngine: ObservableObject {
     }
     #endif
 
+    /// Keep the exact successfully post-processed bytes in the sliced project.
+    @MainActor
+    func exportSlicedProject() async -> URL? {
+        guard requireIdleSession() else { return nil }
+        #if ORCA_LINKED
+        guard let session, hasModel, let gcodeURL, !previewFromFile else {
+            lastMessage = String(localized: "Slice the current plate before exporting a sliced project.")
+            return nil
+        }
+        sessionBusy = true
+        sessionBusyMessage = String(localized: "Saving sliced project…")
+        defer { sessionBusy = false }
+        let output = gcodeURL.deletingPathExtension().appendingPathExtension("gcode.3mf")
+        let bits = UInt(bitPattern: session)
+        let code = await Task.detached(priority: .userInitiated) {
+            gcodeURL.path.withCString { source in
+                output.path.withCString { orca_session_export_sliced_3mf(OpaquePointer(bitPattern: bits), source, $0) }
+            }
+        }.value
+        guard code == 0 else {
+            lastMessage = orca_session_last_error(session).map { String(cString: $0) }
+                ?? String(localized: "Unable to save sliced project.")
+            return nil
+        }
+        lastMessage = String(localized: "Saved sliced project.")
+        return output
+        #else
+        lastMessage = "Engine not linked"
+        return nil
+        #endif
+    }
+
     /// Save plate + config as 3MF via official store_3mf.
     func saveProject3MF() -> URL? {
         #if ORCA_LINKED
@@ -2806,12 +3091,13 @@ final class OrcaEngine: ObservableObject {
             for entry in undoStack + redoStack { try? FileManager.default.removeItem(at: entry.url) }
             plates.remove(at: old)
         } else {
-            plates[old] = PlateSlot(snapshot: dest, name: modelName, selection: selectedObjectIndex,
+            plates[old] = PlateSlot(calibration: calibration, snapshot: dest, name: modelName, selection: selectedObjectIndex,
                                     undo: undoStack, redo: redoStack)
         }
         if adding { plates.append(target) }
         currentPlateIndex = removing && index > old ? index - 1 : index
         plateCount = plates.count
+        restoreCalibration(target.calibration, in: session)
         undoStack = target.undo
         redoStack = target.redo
         refreshUndoFlags()
@@ -2860,6 +3146,7 @@ final class OrcaEngine: ObservableObject {
     // MARK: - wx-parity: undo stack (3MF snapshots) + per-object settings
 
     private struct UndoEntry {
+        var calibration: CalibrationSweep?
         let url: URL
         let label: String
     }
@@ -2951,7 +3238,7 @@ final class OrcaEngine: ObservableObject {
     }
 
     private func recordUndoSnapshot(_ url: URL, label: String) {
-        undoStack.append(UndoEntry(url: url, label: label))
+        undoStack.append(UndoEntry(calibration: calibration, url: url, label: label))
         while undoStack.count > maxUndo {
             let old = undoStack.removeFirst()
             try? FileManager.default.removeItem(at: old.url)
@@ -2978,9 +3265,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = String(localized: "Could not save the current state for Redo. The model was not changed.")
             return
         }
+        let previousSweep = calibration
         if applySnapshotFile(entry.url) {
+            restoreCalibration(entry.calibration, in: s)
             undoStack.removeLast()
-            redoStack.append(UndoEntry(url: redoURL, label: entry.label))
+            redoStack.append(UndoEntry(calibration: previousSweep, url: redoURL, label: entry.label))
             lastMessage = "Undo · \(entry.label) · \(undoStack.count) left"
             try? FileManager.default.removeItem(at: entry.url)
         } else {
@@ -3006,9 +3295,11 @@ final class OrcaEngine: ObservableObject {
             lastMessage = String(localized: "Could not save the current state for Undo. The model was not changed.")
             return
         }
+        let previousSweep = calibration
         if applySnapshotFile(entry.url) {
+            restoreCalibration(entry.calibration, in: s)
             redoStack.removeLast()
-            undoStack.append(UndoEntry(url: undoURL, label: entry.label))
+            undoStack.append(UndoEntry(calibration: previousSweep, url: undoURL, label: entry.label))
             lastMessage = "Redo · \(entry.label)"
             try? FileManager.default.removeItem(at: entry.url)
         } else {
@@ -3162,9 +3453,10 @@ final class OrcaEngine: ObservableObject {
         // Delete the middle plate, append another one and ensure that their
         // snapshots and Undo stacks cannot collide even after renumbering.
         guard await addPlate(), !hasModel, !canUndo, addPrimitive(kind: 0, x: 5, y: 5, z: 5),
-              await addPlate(), !hasModel, !canUndo, addPrimitive(kind: 0, x: 8, y: 8, z: 8),
-              await selectPlate(1), canUndo, abs(modelVolumeMm3 - 125) < 0.5,
-              await removeCurrentPlate(), currentPlateIndex == 1, abs(modelVolumeMm3 - 512) < 0.5,
+              setCalib(mode: 6, start: 200, end: 220, step: 5),
+              await addPlate(), calibMode == 0, !hasModel, !canUndo, addPrimitive(kind: 0, x: 8, y: 8, z: 8),
+              await selectPlate(1), calibMode == 6, canUndo, abs(modelVolumeMm3 - 125) < 0.5,
+              await removeCurrentPlate(), calibMode == 0, currentPlateIndex == 1, abs(modelVolumeMm3 - 512) < 0.5,
               await addPlate(), !canUndo, addPrimitive(kind: 0, x: 10, y: 10, z: 10),
               await selectPlate(1), canUndo, abs(modelVolumeMm3 - 512) < 0.5 else {
             return "FAIL: multiple plate snapshots or edit histories collided"
@@ -3908,7 +4200,10 @@ final class OrcaEngine: ObservableObject {
         else if result.0 >= 0, case .split(let objects, _, _) = edit, objects { selectedObjectIndex = -1 }
         refreshObjectList()
         hasModel = objectCount > 0
-        if !hasModel { modelName = nil; selectedObjectIndex = -1; clearPaintOverlay() }
+        if !hasModel {
+            modelName = nil; selectedObjectIndex = -1; clearPaintOverlay()
+            restoreCalibration(nil, in: session)
+        }
         refreshMesh(); refreshBounds(); refreshModelInfo()
         if result.0 < 0 {
             lastMessage = result.1 + (result.2 ? " The previous model could not be restored; its snapshot is available in Undo." : "")

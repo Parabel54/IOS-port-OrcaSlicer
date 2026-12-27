@@ -143,7 +143,7 @@ xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
 codesign --force --sign - "$TEST_DIR/engine_smoke"
 # Preserve the app sandbox while forcing a new process and C++ session.
 ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
-ios_test_run 120 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-restore-presets
+ios_test_run 120 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-restore-presets --test-sliced-project
 python3 - "$APP_DATA" "$TEST_DIR" <<'PYRESTORE'
 from pathlib import Path
 import sys
@@ -159,8 +159,20 @@ result = marker.read_text()
 if not result.startswith('PASS:'):
     raise SystemExit(result)
 print(result)
+marker = marker.with_name('orca-sliced-project-smoke.txt')
+deadline = time.monotonic() + 240
+while not marker.is_file() and time.monotonic() < deadline:
+    time.sleep(1)
+if not marker.is_file():
+    raise SystemExit('No result for Slice all and the sliced project round trip')
+result = marker.read_text()
+(Path(sys.argv[2]) / marker.name).write_text(result)
+if not result.startswith('PASS:'):
+    raise SystemExit(result)
+print(result)
+time.sleep(2)
 PYRESTORE
-ios_test_run 60 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/preset-relaunch.png"
+ios_test_run 60 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/batch-preview-after-relaunch.png"
 ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
 # Run the dense import separately so its allocations are released before later tests.
 ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --dense-mesh \

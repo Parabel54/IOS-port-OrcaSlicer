@@ -48,6 +48,8 @@ fi
 # calls and the full native target builds keep the complete validation default.
 if [[ "${ORCA_IOS_SKIP_HOST_FIXTURES:-0}" == 1 ]]; then exit 0; fi
 
+bash "$ROOT/scripts/test_ios_sliced_archive.sh"
+
 # Run storage and credential-isolation checks with injected secrets on the Mac host.
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
