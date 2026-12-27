@@ -81,7 +81,7 @@ struct CrealityPrintSmoke {
         let sourceDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: sourceDir) }
-        let source = sourceDir.appendingPathComponent("calibration é+#%.gcode")
+        let source = sourceDir.appendingPathComponent("calibration e\u{301}+#%.gcode")
         try Data("G28\nG1 X5\n".utf8).write(to: source)
         let filename = "calibration_é+#%.gcode"
         let list = LoopbackCrealitySocket([
@@ -97,7 +97,7 @@ struct CrealityPrintSmoke {
         let info = try await client.connect()
         verify(info.model == "F001" && !info.supportsCFS)
         let job = try await client.upload(source: source, folder: "prints")
-        verify(job.filename == filename && job.remotePath == "prints/" + filename)
+        verify(job.filename.utf8.elementsEqual(filename.utf8) && job.remotePath == "prints/" + filename)
         verify(list.frames.isEmpty && start.frames.isEmpty)
         verify(job.matches(endpoint: endpoint, source: source))
         verify(CrealityPrintClient.webSocketURL(for: URL(string: address + "/k1")) == nil)

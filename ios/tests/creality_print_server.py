@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import struct
+import sys
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,6 +64,8 @@ class Fixture(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         length = int(self.headers.get("Content-Length", "0"))
         if not 0 < length < 8192:
+            print(f"Creality fixture: invalid upload length {length}; transfer encoding "
+                  f"{self.headers.get('Transfer-Encoding', 'none')}", file=sys.stderr, flush=True)
             self.json_reply(400, {"error": "invalid length"})
             return
         body = self.rfile.read(length)
@@ -89,15 +92,19 @@ class Fixture(BaseHTTPRequestHandler):
         path_field = fields.get("path")
         valid_path = path_field is None if folder is None else path_field is not None and path_field.get_payload() == folder
         expected_segment = "calibration_%C3%A9%2B%23%25.gcode"
-        valid = (
-            self.headers.get("Authorization") == key
-            and valid_path
-            and path == prefix + expected_segment
-            and "file" in fields
-            and fields["file"].get_filename() == filename
-            and fields["file"].get_payload(decode=True) == b"G28\nG1 X5\n"
-        )
-        if not valid:
+        file = fields.get("file")
+        checks = {
+            "bearer scope": self.headers.get("Authorization") == key,
+            "destination folder": valid_path,
+            "encoded URL segment": path == prefix + expected_segment,
+            "multipart filename": file is not None and file.get_filename() == filename,
+            "G-code bytes": file is not None and file.get_payload(decode=True) == b"G28\nG1 X5\n",
+        }
+        failed = [name for name, passed in checks.items() if not passed]
+        if failed:
+            print(f"Creality fixture: failed {', '.join(failed)}; "
+                  f"URL segment {path.removeprefix(prefix)!a}, multipart filename "
+                  f"{(file.get_filename() if file else None)!a}", file=sys.stderr, flush=True)
             self.json_reply(400, {"error": "upload contract"})
             return
         self.remember("upload " + prefix + filename)

@@ -234,7 +234,9 @@ struct CrealityPrintClient: Sendable {
         let folder = try PrinterHostHTTP.uploadFolder(folder)
         let info = try await connect()
         guard !info.supportsCFS || folder.isEmpty else { throw CrealityPrintError.folder }
-        let filename = source.lastPathComponent.replacingOccurrences(of: " ", with: "_")
+        // Apple file URLs can expose decomposed names. Use one stable wire name for
+        // the URL segment, multipart filename, and subsequent file-list lookup.
+        let filename = source.lastPathComponent.precomposedStringWithCanonicalMapping.replacingOccurrences(of: " ", with: "_")
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let segment = filename.addingPercentEncoding(withAllowedCharacters: unreserved) else {
             throw PrinterFileTransferError.invalidFile
