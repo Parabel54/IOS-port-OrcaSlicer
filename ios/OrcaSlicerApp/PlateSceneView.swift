@@ -634,13 +634,13 @@ struct PlateSceneView: UIViewRepresentable {
             let actual = view.defaultCameraController.target
             guard simd_distance(SIMD3(actual.x, actual.y, actual.z), center) < 0.001 else { return fail("frame target \(target)") }
         }
-        guard prepareModesSmokeTest() else { return fail("Prepare surface analysis, wireframe or X-Ray") }
+        guard prepareModesSmokeTest(fail: fail) else { return false }
         guard prepareOutlineSmokeTest() else { return fail("Prepare selection outline") }
         return (!includePaint || filamentPaintSmokeTest()) && (!includePreview || GCodePathGeometry.previewSmokeTest())
 
     }
 
-    private static func prepareModesSmokeTest() -> Bool {
+    private static func prepareModesSmokeTest(fail: (String, Int) -> Bool) -> Bool {
         let settings = PrepareOverhangSettings { _ in nil }
         let overlap = PrepareOverhangSettings { key in
             ["support_threshold_angle": "0", "nozzle_diameter": "0.8,0.4", "outer_wall_filament_id": "2"][key]
@@ -648,16 +648,22 @@ struct PlateSceneView: UIViewRepresentable {
         let tree = PrepareOverhangSettings { key in ["support_threshold_angle": "0", "support_type": "tree(auto)"][key] }
         guard abs(settings.normalLimit + cos(Float.pi * 31 / 180)) < 0.0001,
               abs(overlap.normalLimit + sqrt(0.5)) < 0.0001,
-              abs(tree.normalLimit + cos(Float.pi / 6)) < 0.0001 else { return false }
+              abs(tree.normalLimit + cos(Float.pi / 6)) < 0.0001 else {
+            return fail("Prepare overhang normal limits: default \(settings.normalLimit), overlap \(overlap.normalLimit), tree \(tree.normalLimit)", #line)
+        }
         let mesh = MeshGeometry(positions: [0,0,1, 1,0,1, 0,1,1, 0,0,0, 1,0,0, 0,1,0, 0,0,2],
             indices: [0,1,2, 0,2,1, 3,4,5, 0,1,6], min: .zero, max: SIMD3(1, 1, 2))
         let faces = settings.facets(in: mesh)
-        guard faces.overhangs == [0,2,1], faces.contacts == [3,4,5] else { return false }
+        guard faces.overhangs == [0,2,1], faces.contacts == [3,4,5] else {
+            return fail("Prepare classified overhang indices \(faces.overhangs), contact indices \(faces.contacts)", #line)
+        }
         let object = mesh.makeNode(color: .systemTeal)
-        guard let geometry = object.geometry else { return false }
+        guard let geometry = object.geometry else { return fail("Prepare mesh has no SceneKit geometry", #line) }
         let analysis = Coordinator.overhangNode(geometry, faces: faces, color: .systemTeal)
         guard analysis.childNodes.count == 2,
-              analysis.childNodes.allSatisfy({ $0.geometry?.elements.first?.primitiveCount == 1 }) else { return false }
+              analysis.childNodes.allSatisfy({ $0.geometry?.elements.first?.primitiveCount == 1 }) else {
+            return fail("Prepare analysis expected one triangle for each of the two face groups", #line)
+        }
         let viewport = Coordinator()
         let model = SCNNode()
         model.addChildNode(object)
@@ -668,16 +674,22 @@ struct PlateSceneView: UIViewRepresentable {
         guard let wire = object.childNode(withName: "prepare-wireframe", recursively: false), !wire.isHidden,
               wire.geometry?.firstMaterial?.fillMode == .lines,
               wire.geometry?.elements.first?.primitiveCount == geometry.elements.first?.primitiveCount,
-              geometry.firstMaterial?.writesToDepthBuffer == false else { return false }
+              geometry.firstMaterial?.writesToDepthBuffer == false else {
+            return fail("Prepare expected a visible full-mesh wireframe and disabled X-Ray depth writes", #line)
+        }
         prefs.paintMode = true
         viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
-        guard geometry.firstMaterial?.writesToDepthBuffer == true, !wire.isHidden else { return false }
+        guard geometry.firstMaterial?.writesToDepthBuffer == true, !wire.isHidden else {
+            return fail("Paint mode should restore depth writes and keep wireframe visible", #line)
+        }
         prefs.paintMode = false
         prefs.showGCode = true
         viewport.updatePrepareModes(model, view: prefs, rebuilt: false)
-        guard geometry.firstMaterial?.writesToDepthBuffer == true, wire.isHidden else { return false }
+        guard geometry.firstMaterial?.writesToDepthBuffer == true, wire.isHidden else {
+            return fail("G-code mode should restore depth writes and hide wireframe", #line)
+        }
 
-        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+        guard let device = MTLCreateSystemDefaultDevice() else { return fail("X-Ray fixture has no Metal device", #line) }
         let scene = SCNScene()
         scene.background.contents = UIColor.black
         for (z, color) in [(Float(0), UIColor.green), (Float(0.5), UIColor.red)] {
@@ -700,17 +712,23 @@ struct PlateSceneView: UIViewRepresentable {
         renderer.scene = scene
         renderer.pointOfView = camera
         let size = 32
-        guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .none).cgImage else { return false }
+        guard let image = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .none).cgImage else {
+            return fail("X-Ray renderer produced no image", #line)
+        }
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
         return pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
                 bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
+                return fail("X-Ray fixture could not create an RGBA readback context", #line)
+            }
             context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
             let center = (size * size / 2 + size / 2) * 4
             let r = Int(bytes[center]), g = Int(bytes[center + 1]), b = Int(bytes[center + 2])
-            NSLog("Prepare X-Ray GPU center: %ld, %ld, %ld", r, g, b)
-            return (20...205).contains(r) && (20...205).contains(g) && b < 20
+            guard (20...205).contains(r), (20...205).contains(g), b < 20 else {
+                return fail("X-Ray overlap RGB (\(r), \(g), \(b)) expected red and green in 20...205 and blue below 20", #line)
+            }
+            return true
         }
     }
 
@@ -1570,7 +1588,8 @@ struct PlateSceneView: UIViewRepresentable {
                 #pragma transparent
                 #pragma body
                 float orcaXRayFacing = abs(dot(normalize(_surface.normal), normalize(_surface.view)));
-                _output.color.a *= 0.65 - 0.53 * orcaXRayFacing * orcaXRayFacing;
+                // SceneKit blends premultiplied output, so attenuate RGB and alpha together.
+                _output.color *= 0.65 - 0.53 * orcaXRayFacing * orcaXRayFacing;
                 """] : nil
         }
 
