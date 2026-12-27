@@ -8,6 +8,7 @@ on:
       - 'scripts/audit_ios_app.py'
       - 'resources/data/hints.ini'
       - 'scripts/check_ios_swift.sh'
+      - 'scripts/run_ios_host_fixture.py'
       - 'scripts/prepare_ios_plugins.py'
       - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'sandboxes/orca_dock_panel_plugin_any.py'

@@ -74,28 +74,8 @@ if [[ "$SDK" != macosx ]]; then
     if [[ "${ORCA_IOS_SKIP_HOST_FIXTURES:-0}" == 1 ]]; then exit 0; fi
 fi
 
-# Each fixture may launch a local HTTP or TCP child. Bound both startup
-# and teardown, and stop the whole group on timeout so no server survives.
 run_host_fixture() {
-    python3 - "$@" <<'PYFIXTURE'
-import os, signal, subprocess, sys
-
-name = os.path.basename(sys.argv[1])
-print(f"Running host fixture {name}", flush=True)
-proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True)
-try:
-    code = proc.wait(timeout=180)
-except subprocess.TimeoutExpired:
-    print(f"Host fixture {name} timed out after 180s", file=sys.stderr)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    proc.wait()
-    sys.exit(124)
-if code:
-    sys.exit(f"Host fixture {name} exited with status {code}")
-PYFIXTURE
+    python3 "$ROOT/scripts/run_ios_host_fixture.py" "$@"
 }
 
 bash "$ROOT/scripts/test_ios_sliced_archive.sh"
