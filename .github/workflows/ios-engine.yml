@@ -12,6 +12,7 @@ on:
       - 'scripts/*ios*'
       - 'scripts/bundle_engine_libs.sh'
       - 'scripts/tests/test_ios_project.py'
+      - 'scripts/tests/test_ios_package.py'
       - 'resources/**'
       - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'sandboxes/orca_dock_panel_plugin_any.py'
@@ -141,6 +142,7 @@ jobs:
         run: bash scripts/test_ios_simulator.sh "${{ matrix.arch }}"
       - name: Package unsigned app
         env:
+          ORCA_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IOS_SDK: ${{ matrix.sdk }}
         run: |
           mkdir -p build-artifacts
@@ -150,12 +152,13 @@ jobs:
             package_dir="$RUNNER_TEMP/orca-unsigned-package"
             mkdir -p "$package_dir/Payload"
             ditto "$app" "$package_dir/Payload/OrcaSlicer.app"
-            ditto -c -k --sequesterRsrc --keepParent "$package_dir/Payload" \
-              build-artifacts/OrcaSlicer-iphoneos-unsigned.ipa
+            package=build-artifacts/OrcaSlicer-iphoneos-unsigned.ipa
+            ditto -c -k --sequesterRsrc --keepParent "$package_dir/Payload" "$package"
           else
-            ditto -c -k --sequesterRsrc --keepParent "$app" \
-              "build-artifacts/OrcaSlicer-${IOS_SDK}.zip"
+            package="build-artifacts/OrcaSlicer-${IOS_SDK}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$package"
           fi
+          python3 scripts/check_ios_package.py "$package" "$app" "$IOS_SDK"
       - name: Preserve unsigned app
         uses: actions/upload-artifact@v4
         with:
