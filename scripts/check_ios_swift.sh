@@ -22,6 +22,7 @@ xcrun --sdk "$SDK" swiftc -typecheck -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/ProcessOptions.swift" \
   "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
   "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/OrcaSlicerApp/ElegooLinkClient.swift" \
   "$ROOT/ios/OrcaSlicerApp/ConnectionsPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \
   "$ROOT/ios/OrcaSlicerApp/StartupRecoveryView.swift" \
@@ -78,6 +79,13 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
   "$ROOT/ios/tests/creality_print_smoke.swift" -o "$TEST_DIR/creality-print"
 "$TEST_DIR/creality-print" "$ROOT/ios/tests/creality_print_server.py"
+
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+  "$ROOT/ios/OrcaSlicerApp/PrinterConnections.swift" \
+  "$ROOT/ios/OrcaSlicerApp/CrealityPrintClient.swift" \
+  "$ROOT/ios/OrcaSlicerApp/ElegooLinkClient.swift" \
+  "$ROOT/ios/tests/elegoo_link_smoke.swift" -o "$TEST_DIR/elegoo-link"
+"$TEST_DIR/elegoo-link" "$ROOT/ios/tests/elegoo_link_server.py"
 
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
   "$ROOT/ios/OrcaSlicerApp/StartupRecovery.swift" \

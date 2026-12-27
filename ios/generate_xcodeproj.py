@@ -46,7 +46,7 @@ def uid(key):
 IDs = {k: uid(k) for k in [
     "project", "target", "sources", "resources", "frameworks", "product",
     "swift_app", "swift_engine", "swift_preview_data", "swift_toolpath_obj", "swift_measure", "swift_plate", "swift_process", "swift_connections", "swift_connections_panel", "swift_startup", "swift_documentimport", "swift_nativedocumentpicker", "swift_orcacloudapi", "swift_nativecloudsignin", "swift_orcacloudaccount", "swift_cloudaccountpanel", "swift_flashforge", "swift_flashforge_tcp", "swift_option_reader", "swift_postprocessing", "swift_startup_view", "logo", "assets",
-    "swift_creality_print", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
+    "swift_creality_print", "swift_elegoo_link", "process_profile", "process_profile_fine", "profiles_folder", "calib_folder", "scenekit_fw",
     "config_list_proj", "config_list_tgt",
     "debug_proj", "release_proj", "debug_tgt", "release_tgt",
     "group_main", "group_app", "group_products",
@@ -257,6 +257,7 @@ pbx = f'''// !$*UTF8*$!
 		{IDs["swift_flashforge_tcp"]} /* FlashforgeTCPClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000001B /* FlashforgeTCPClient.swift */; }};
 		{IDs["swift_option_reader"]} /* NativeOptionReader.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000001C /* NativeOptionReader.swift */; }};
 		{IDs["swift_creality_print"]} /* CrealityPrintClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */; }};
+		{IDs["swift_elegoo_link"]} /* ElegooLinkClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A1000000000000000000003D /* ElegooLinkClient.swift */; }};
 		{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000017 /* CloudAccountPanel.swift */; }};
 		{IDs["swift_orcacloudaccount"]} /* OrcaCloudAccount.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000016 /* OrcaCloudAccount.swift */; }};
 		{IDs["swift_nativecloudsignin"]} /* NativeCloudSignIn.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000015 /* NativeCloudSignIn.swift */; }};
@@ -292,6 +293,7 @@ pbx = f'''// !$*UTF8*$!
 		A1000000000000000000001B /* FlashforgeTCPClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashforgeTCPClient.swift; sourceTree = "<group>"; }};
 		A1000000000000000000001C /* NativeOptionReader.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOptionReader.swift; sourceTree = "<group>"; }};
 		6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrealityPrintClient.swift; sourceTree = "<group>"; }};
+		A1000000000000000000003D /* ElegooLinkClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElegooLinkClient.swift; sourceTree = "<group>"; }};
 		A10000000000000000000017 /* CloudAccountPanel.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPanel.swift; sourceTree = "<group>"; }};
 		A10000000000000000000016 /* OrcaCloudAccount.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrcaCloudAccount.swift; sourceTree = "<group>"; }};
 		A10000000000000000000015 /* NativeCloudSignIn.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCloudSignIn.swift; sourceTree = "<group>"; }};
@@ -333,6 +335,7 @@ pbx = f'''// !$*UTF8*$!
 				A1000000000000000000001B /* FlashforgeTCPClient.swift */,
 				A1000000000000000000001C /* NativeOptionReader.swift */,
 				6210885AA8645EA7AE0B7C88 /* CrealityPrintClient.swift */,
+				A1000000000000000000003D /* ElegooLinkClient.swift */,
 				A10000000000000000000017 /* CloudAccountPanel.swift */,
 				A10000000000000000000016 /* OrcaCloudAccount.swift */,
 				A10000000000000000000015 /* NativeCloudSignIn.swift */,
@@ -454,6 +457,7 @@ pbx = f'''// !$*UTF8*$!
 				{IDs["swift_flashforge_tcp"]} /* FlashforgeTCPClient.swift in Sources */,
 				{IDs["swift_option_reader"]} /* NativeOptionReader.swift in Sources */,
 				{IDs["swift_creality_print"]} /* CrealityPrintClient.swift in Sources */,
+				{IDs["swift_elegoo_link"]} /* ElegooLinkClient.swift in Sources */,
 				{IDs["swift_cloudaccountpanel"]} /* CloudAccountPanel.swift in Sources */,
 				{IDs["swift_orcacloudaccount"]} /* OrcaCloudAccount.swift in Sources */,
 				{IDs["swift_nativecloudsignin"]} /* NativeCloudSignIn.swift in Sources */,

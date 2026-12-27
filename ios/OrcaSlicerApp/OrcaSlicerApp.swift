@@ -527,6 +527,7 @@ struct OrcaRootView: View {
                 confirmHostStart = false
             }
             if let job = crealityPrintUploadedJob, job.source != source { invalidateCrealityPrintUpload() }
+            if let job = elegooUploadedJob, job.source != source { invalidateElegooUpload() }
         }
         .onChange(of: documents.pending.count) { _ in importPendingDocuments() }
         .onChange(of: engine.presetsLoading) { loading in
@@ -660,6 +661,8 @@ struct OrcaRootView: View {
         case astrobox = "AstroBox"
         case flashair = "FlashAir"
         case crealityPrint = "Creality Print"
+        case elegooLink = "ElegooLink"
+        case elegooLinkCC2 = "ElegooLink (CC2)"
         case mks = "MKS"
         case esp3d = "ESP3D"
         case flashforge = "Flashforge"
@@ -677,6 +680,8 @@ struct OrcaRootView: View {
             case .astrobox: return "AstroBox host"
             case .flashair: return "FlashAir card address"
             case .crealityPrint: return "Creality Print host"
+            case .elegooLink: return "Elegoo SDCP printer host"
+            case .elegooLinkCC2: return "Elegoo Centauri Carbon 2 host"
             case .mks: return "MKS host"
             case .esp3d: return "ESP3D host"
             case .flashforge: return "Flashforge AD5X / Adventurer 5M host (port 8898)"
@@ -695,6 +700,7 @@ struct OrcaRootView: View {
             case .astrobox: return "astrobox.local"
             case .flashair: return "flashair.local"
             case .crealityPrint: return "creality.local"
+            case .elegooLink, .elegooLinkCC2: return "elegoo.local"
             case .mks: return "mks.local"
             case .esp3d: return "esp3d.local"
             case .flashforge: return "http://192.168.1.100:8898"
@@ -709,6 +715,7 @@ struct OrcaRootView: View {
             case .obico: return "Obico access token"
             case .astrobox: return "AstroBox API key (optional)"
             case .crealityPrint: return "Creality Print API key (optional)"
+            case .elegooLinkCC2: return "Centauri Carbon 2 access code"
             case .flashforge: return "Flashforge LAN access code"
             default: return "API key (optional)"
             }
@@ -716,6 +723,7 @@ struct OrcaRootView: View {
 
         var hasCredential: Bool { PrinterConnection.hasCredential(kind: rawValue) }
         var serialKind: SerialPrintHostKind? { SerialPrintHostKind(rawValue: rawValue) }
+        var elegooMode: ElegooLinkMode? { ElegooLinkMode(rawValue: rawValue) }
     }
 
     @State private var hostType: PrinterHostType = .moonraker
@@ -733,6 +741,9 @@ struct OrcaRootView: View {
     @State private var serialHostUploadedJob: SerialPrintHostUploadedJob?
     @State private var serialHostConfirmedJobID: UUID?
     @State private var crealityPrintUploadedJob: CrealityPrintUploadedJob?
+    @State private var elegooUploadedJob: ElegooLinkUploadedJob?
+    @State private var elegooOptions = ElegooLinkStartOptions()
+    @State private var elegooConfirmation: (jobID: UUID, options: ElegooLinkStartOptions)?
     @State private var crealityPrintStartPlan: CrealityPrintStartPlan?
     @State private var repetierQueues: [RepetierQueue] = []
     @State private var repetierQueueSlug = ""
@@ -1005,6 +1016,11 @@ struct OrcaRootView: View {
                 }
 
                 if hostType == .flashforge { flashforgeConnectionOptions }
+                if hostType == .elegooLink { elegooStartOptions }
+                if hostType == .elegooLinkCC2 {
+                    Text("Upload G-code to Centauri Carbon 2, then start it from the printer.")
+                        .font(.caption).foregroundStyle(OrcaTheme.muted)
+                }
                 if hostType == .repetier { repetierQueueOptions }
                 if hostType == .obico { obicoConnectionOptions }
                 if hostType == .prusalink { prusaLinkStoragePicker }
@@ -1109,6 +1125,8 @@ struct OrcaRootView: View {
                             } else if let job = duetUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             } else if let job = serialHostUploadedJob {
+                                Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
+                            } else if let job = elegooUploadedJob {
                                 Text("Print \(job.filename) on \(job.endpoint.absoluteString)?")
                             }
                         }
@@ -1215,7 +1233,12 @@ struct OrcaRootView: View {
     }
 
     private var canStartPrint: Bool {
-        if hostType == .flashair { return false }
+        if hostType == .flashair || hostType == .elegooLinkCC2 { return false }
+        if hostType == .elegooLink {
+            let endpoint = PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue)
+            return ElegooLinkClient.webSocketURL(for: endpoint) != nil
+                && elegooUploadedJob?.matches(endpoint: endpoint, source: engine.gcodeURL, mode: .sdcp) == true
+        }
         if hostType == .crealityPrint {
             let endpoint = PrinterConnection.validatedAddress(printerHost, kind: CrealityPrintClient.kind)
             return CrealityPrintClient.webSocketURL(for: endpoint) != nil
@@ -1244,7 +1267,7 @@ struct OrcaRootView: View {
         guard engine.gcodeURL != nil else { return false }
         if hostType == .repetier { return selectedRepetierQueue != nil }
         if hostType == .obico { return selectedObicoPrinter != nil }
-        if hostType == .astrobox || hostType == .flashair || hostType == .crealityPrint || hostType.serialKind != nil {
+        if [.astrobox, .flashair, .crealityPrint, .elegooLink, .elegooLinkCC2].contains(hostType) || hostType.serialKind != nil {
             return PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue) != nil
         }
         return true
@@ -1289,6 +1312,9 @@ struct OrcaRootView: View {
         serialHostConfirmedJobID = nil
         crealityPrintUploadedJob = nil
         crealityPrintStartPlan = nil
+        elegooUploadedJob = nil
+        elegooConfirmation = nil
+        elegooOptions = ElegooLinkStartOptions()
         repetierQueues = []
         repetierQueueSlug = ""
         repetierPrintRequest = nil
@@ -1350,6 +1376,7 @@ struct OrcaRootView: View {
         case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
+        case .elegooLink, .elegooLinkCC2: await connectElegooLink()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await connectFlashforge()
         case .flashforgeTCP: await connectFlashforgeTCP()
@@ -1368,6 +1395,7 @@ struct OrcaRootView: View {
         case .obico: await sendObicoGCode()
         case .astrobox, .flashair: await transferStorageHostGCode()
         case .crealityPrint: await uploadGCodeToCrealityPrint()
+        case .elegooLink, .elegooLinkCC2: await uploadGCodeToElegoo()
         case .mks, .esp3d: await uploadGCodeToSerialHost()
         case .flashforge: await uploadGCodeToFlashforge()
         case .flashforgeTCP: await uploadGCodeToFlashforgeTCP()
@@ -1403,6 +1431,11 @@ struct OrcaRootView: View {
             } catch { printerStatus = error.localizedDescription }
         case .flashair: return
         case .crealityPrint: await prepareCrealityPrintStart()
+        case .elegooLinkCC2: return
+        case .elegooLink:
+            guard canStartPrint, let job = elegooUploadedJob else { return }
+            elegooConfirmation = (job.id, elegooOptions)
+            confirmHostStart = true
         case .mks, .esp3d:
             guard canStartPrint, let job = serialHostUploadedJob else { return }
             serialHostConfirmedJobID = job.id
@@ -1417,7 +1450,7 @@ struct OrcaRootView: View {
         switch hostType {
         case .moonraker: await cancelMoonrakerPrint()
         case .flashforge: await cancelFlashforgePrint()
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2: return
         case .octoprint: await cancelOctoPrint()
         case .prusalink: await cancelPrusaLinkPrint()
         }
@@ -1432,6 +1465,7 @@ struct OrcaRootView: View {
         case .obico: await refreshObicoPrinters()
         case .astrobox, .flashair: await connectStorageHost()
         case .crealityPrint: await connectCrealityPrint()
+        case .elegooLink, .elegooLinkCC2: await connectElegooLink()
         case .mks, .esp3d: await connectSerialHost()
         case .flashforge: await refreshFlashforgeStatus()
         case .flashforgeTCP: await connectFlashforgeTCP()
@@ -1748,6 +1782,8 @@ struct OrcaRootView: View {
         } else if hostType == .astrobox, let request = astroBoxPrintRequest {
             astroBoxPrintRequest = nil
             await transferStorageHostGCode(confirmed: request)
+        } else if hostType == .elegooLink {
+            await startElegooPrint()
         } else if hostType.serialKind != nil {
             await startSerialHostPrint()
         }
@@ -1933,6 +1969,73 @@ struct OrcaRootView: View {
                 lastUploadedFilename = filename
                 printerStatus = String(localized: "Uploaded \(filename)")
             }
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private var elegooStartOptions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Heated bed leveling", isOn: $elegooOptions.calibrate)
+            Toggle("Record timelapse", isOn: $elegooOptions.recordTimelapse)
+            Picker("Build plate", selection: $elegooOptions.pcBuildPlate) {
+                Text("Textured build plate (Side A)").tag(false)
+                Text("Smooth build plate (Side B)").tag(true)
+            }
+            Text("Start requires a direct printer address with WebSocket port 3030 reachable.")
+                .font(.caption).foregroundStyle(OrcaTheme.muted)
+        }
+        .disabled(isConnecting || isJobBusy)
+    }
+
+    private func invalidateElegooUpload() {
+        elegooUploadedJob = nil
+        elegooConfirmation = nil
+        confirmHostStart = false
+        lastUploadedFilename = nil
+    }
+
+    private func connectElegooLink() async {
+        guard let mode = hostType.elegooMode else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do {
+            try await ElegooLinkClient(address: printerHost, mode: mode, apiKey: octoApiKey).connect()
+            printerStatus = String(localized: "Connected to ElegooLink")
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func uploadGCodeToElegoo() async {
+        guard let mode = hostType.elegooMode, let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateElegooUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try ElegooLinkClient(address: printerHost, mode: mode, apiKey: octoApiKey)
+            let job = try await client.upload(source: source)
+            let endpoint = PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue)
+            guard job.matches(endpoint: endpoint, source: engine.gcodeURL, mode: hostType.elegooMode) else {
+                throw ElegooLinkError.fileChanged
+            }
+            elegooUploadedJob = job
+            lastUploadedFilename = job.filename
+            printerStatus = String(localized: "Uploaded \(job.filename)")
+            engine.recordHostJob(host: job.endpoint.absoluteString, file: job.filename, hostType: mode.rawValue)
+        } catch { printerStatus = error.localizedDescription }
+    }
+
+    private func startElegooPrint() async {
+        guard !isConnecting, !isJobBusy, canStartPrint, let job = elegooUploadedJob,
+              let confirmation = elegooConfirmation, job.id == confirmation.jobID,
+              let source = engine.gcodeURL else { return }
+        isJobBusy = true
+        invalidateElegooUpload()
+        defer { isJobBusy = false }
+        do {
+            let client = try ElegooLinkClient(address: printerHost, mode: .sdcp, apiKey: octoApiKey)
+            try await client.start(job, source: source, options: confirmation.options) {
+                job.matches(endpoint: PrinterConnection.validatedAddress(printerHost, kind: hostType.rawValue),
+                            source: engine.gcodeURL, mode: hostType.elegooMode)
+            }
+            printerStatus = String(localized: "The printer confirmed the start of \(job.filename).")
         } catch { printerStatus = error.localizedDescription }
     }
 
@@ -2463,7 +2566,7 @@ struct OrcaRootView: View {
     /// Poll live nozzle/bed temps when host supports it.
     private func refreshLiveTemps() async {
         switch hostType {
-        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint: return
+        case .flashforgeTCP, .duet, .repetier, .obico, .astrobox, .flashair, .mks, .esp3d, .crealityPrint, .elegooLink, .elegooLinkCC2: return
         case .flashforge: await refreshFlashforgeStatus()
         case .moonraker:
             // Temps already folded into refreshMoonrakerJobStatus; also allow standalone poll
