@@ -6985,8 +6985,11 @@ int orca_session_prepare_temperature_tower(orca_session_t *s, int start, int end
             ? std::tan(Geometry::deg2rad(std::abs(angle->value))) : 0.0;
         double cursor = 20.0;
         for (ModelObject *object : model.objects) {
-            if (std::abs(scale - 1.0) > EPSILON)
-                object->scale(scale, scale, scale);
+            if (std::abs(scale - 1.0) > EPSILON) {
+                // Instance scaling also scales the offsets between engraved volumes.
+                object->instances.front()->set_scaling_factor(Vec3d::Constant(scale));
+                object->invalidate_bounding_box();
+            }
             object->ensure_on_bed();
             if (resize) object->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle / 2));
             object->config.set_key_value("enable_support", new ConfigOptionBool(false));
