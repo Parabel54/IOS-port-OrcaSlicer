@@ -63,12 +63,23 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           missing=()
-          for tool in cmake autoconf automake glibtoolize pkg-config ccache; do
+          for tool in cmake autoconf automake glibtoolize pkg-config; do
             if ! command -v "$tool" >/dev/null; then
               if [[ "$tool" == glibtoolize ]]; then missing+=(libtool); else missing+=("$tool"); fi
             fi
           done
           if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
+          # Intel Homebrew builds the entire ccache dependency chain from
+          # source. Use the upstream universal binary, pinned by digest.
+          if ! command -v ccache >/dev/null; then
+            cd "$RUNNER_TEMP" || exit 1
+            curl --proto '=https' --fail --location --retry 3 --max-time 180 \
+              https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz -o ccache.tar.gz
+            echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  ccache.tar.gz" | shasum -a 256 -c -
+            tar -xzf ccache.tar.gz ccache-4.14.4-darwin/ccache
+            ./ccache-4.14.4-darwin/ccache --version
+            echo "$RUNNER_TEMP/ccache-4.14.4-darwin" >> "$GITHUB_PATH"
+          fi
       - name: Restore SDK dependencies
         if: steps.engine-cache.outputs.cache-hit != 'true'
         id: deps-cache
