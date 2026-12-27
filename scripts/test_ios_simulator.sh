@@ -79,7 +79,7 @@ ios_test_run 240 xcrun simctl install "$DEVICE" "$APP_BUNDLE"
 APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.ios data)"
 mkdir -p "$APP_DATA/Documents"
 cp "$TEST_DIR/orca-project.3mf" "$APP_DATA/Documents/ios-import-smoke.3mf"
-ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history --test-bundled-plugin \
+ios_test_run 90 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-view-metadata --test-document-import --test-session-gate --test-instance-history --test-bundled-plugin --test-save-presets \
   | tee "$TEST_DIR/app-launch.log"
 # Wait for the app's full profile startup, not just its initial process spawn.
 python3 - "$APP_DATA" <<'PYREADY'
@@ -121,6 +121,10 @@ if (Path(sys.argv[2]) / 'Frameworks/Python.framework/Python').is_file():
     if not plugin.is_file() or not plugin.read_text().startswith('PASS:'):
         raise SystemExit('Bundled post-processing plugin or Zmod verification failed')
     print(plugin.read_text())
+saved = root / 'orca-preset-save-smoke.txt'
+if not saved.is_file() or not saved.read_text().startswith('PASS:'):
+    raise SystemExit(saved.read_text() if saved.is_file() else 'Missing app preset save result')
+print(saved.read_text())
 camera = root / 'orca-camera-smoke.txt'
 if not camera.is_file() or not camera.read_text().startswith('PASS:'):
     raise SystemExit('Camera pan/orbit/zoom smoke test failed')
@@ -137,7 +141,27 @@ xcrun --sdk iphonesimulator clang++ -std=c++17 -arch "$ARCH" \
   -framework Security -framework SystemConfiguration -framework UIKit \
   -framework SceneKit -framework Network -o "$TEST_DIR/engine_smoke"
 codesign --force --sign - "$TEST_DIR/engine_smoke"
-ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
+# Preserve the app sandbox while forcing a new process and C++ session.
+ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
+ios_test_run 120 xcrun simctl launch "$DEVICE" com.orcaslicer.ios --test-restore-presets
+python3 - "$APP_DATA" "$TEST_DIR" <<'PYRESTORE'
+from pathlib import Path
+import sys
+import time
+marker = Path(sys.argv[1]) / 'tmp/orca-preset-restore-smoke.txt'
+deadline = time.monotonic() + 180
+while not marker.is_file() and time.monotonic() < deadline:
+    time.sleep(1)
+if not marker.is_file():
+    raise SystemExit('The second app process did not report restored preset values')
+result = marker.read_text()
+(Path(sys.argv[2]) / marker.name).write_text(result)
+if not result.startswith('PASS:'):
+    raise SystemExit(result)
+print(result)
+PYRESTORE
+ios_test_run 60 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/preset-relaunch.png"
+ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.ios
 # Run the dense import separately so its allocations are released before later tests.
 ios_test_run 90 xcrun simctl spawn "$DEVICE" "$TEST_DIR/engine_smoke" "$TEST_DIR" "$APP_BUNDLE" --dense-mesh \
   2>&1 | tee "$TEST_DIR/dense-mesh.log"

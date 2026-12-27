@@ -236,6 +236,33 @@ final class OrcaEngine: ObservableObject {
         return true
     }
 
+    #if targetEnvironment(simulator)
+    /// Save and restore must run in different app processes. The restore
+    /// branch only reads state established by the regular startup path.
+    @MainActor
+    func presetRelaunchSmokeTest(save: Bool) -> String {
+        let printer = "Flashforge AD5X 0.4 nozzle"
+        let process = "Mobile relaunch process"
+        let filament = "Mobile relaunch filament"
+        guard startupFinished, presetsLoaded, requireIdleSession() else { return "FAIL: presets not ready" }
+        if save {
+            guard selectPrinter(printer),
+                  applyConfigOption(key: "wall_loops", value: "5"),
+                  saveUserProcess(name: process),
+                  applyConfigOption(key: "filament_flow_ratio", value: "0.93"),
+                  saveUserFilament(name: filament) else { return "FAIL: " + lastMessage }
+        }
+        guard selectedPrinter == printer else { return "FAIL: printer selection" }
+        guard userProcessNames.contains(process), selectedProcess == process,
+              getOptionFirst("wall_loops") == "5" else { return "FAIL: process selection or wall count" }
+        guard userFilamentNames.contains(filament), selectedFilament == filament,
+              let flow = getOptionFirst("filament_flow_ratio").flatMap(Double.init),
+              abs(flow - 0.93) < 0.00001 else { return "FAIL: filament selection or flow ratio" }
+        return save ? "PASS: saved AD5X and personal process and filament" :
+            "PASS: AD5X, personal process, filament and edited values survived cold relaunch"
+    }
+    #endif
+
     /// Integration fixture only: exercise public commands under each worker
     /// owner without scheduling concurrent native access in the test itself.
     @MainActor

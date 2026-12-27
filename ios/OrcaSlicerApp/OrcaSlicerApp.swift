@@ -4302,6 +4302,16 @@ struct OrcaRootView: View {
     }
 
     private func testDocumentPickerWhenReady() {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--test-restore-presets"), engine.startupFinished,
+           !engine.presetsLoading, !didTestImport {
+            didTestImport = true
+            try? engine.presetRelaunchSmokeTest(save: false).write(
+                to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-preset-restore-smoke.txt"),
+                atomically: true, encoding: .utf8)
+            return
+        }
+        #endif
         guard ProcessInfo.processInfo.arguments.contains("--test-document-import"), !didTestImport,
               engine.startupFinished, !engine.presetsLoading else { return }
         didTestImport = true
@@ -4398,6 +4408,13 @@ struct OrcaRootView: View {
                         to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-session-gate-smoke.txt"),
                         atomically: true, encoding: .utf8)
                 }
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--test-save-presets") {
+                    try? engine.presetRelaunchSmokeTest(save: true).write(
+                        to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-preset-save-smoke.txt"),
+                        atomically: true, encoding: .utf8)
+                }
+                #endif
                 try? "PASS: app document inbox imported a 3MF model".write(
                     to: FileManager.default.temporaryDirectory.appendingPathComponent("orca-document-import-smoke.txt"),
                     atomically: true, encoding: .utf8)
