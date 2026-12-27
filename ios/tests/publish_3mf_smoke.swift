@@ -54,6 +54,7 @@ struct Publish3MFSmoke {
         try expect(selection.mayContainCustomGCode(options: options), "Explicit custom G-code should trigger review")
         selection.keys.remove("machine_start_gcode")
         selection.materials[0, default: .init()].publishType = true
+        selection.materials[1, default: .init()].enabled = true
         selection.materials[1, default: .init()].publishColor = true
         let partial = selection.request(options: options)
         try expect(partial.materials.count == 2, "Type and color can publish without selected keys")
@@ -76,6 +77,16 @@ struct Publish3MFSmoke {
         try expect(selection.request(options: options).materials.first?.keys == ["nozzle_temperature#0"],
                    "Disabling the mix should restore the component's selective choices")
 
+        selection.materials[0]?.enabled = false
+        try expect(selection.request(options: options).materials.map(\.slot) == [1], "Disabled filament must omit saved choices")
+        selection.selectAll(true, options: options)
+        try expect(selection.request(options: options).materials.count == 3 && selection.keys.count == 3,
+                   "All includes settings, physical filaments and the mix")
+        selection.selectAll(false, options: options)
+        try expect(selection.request(options: options).materials.isEmpty && selection.keys.isEmpty, "None clears dependencies")
+        try expect(options.settings.map(\.scope) == [0, 2, 0] && Publish3MFFilter.selected.includes(true) &&
+                   !Publish3MFFilter.selected.includes(false) && Publish3MFFilter.unselected.includes(false) &&
+                   !Publish3MFFilter.unselected.includes(true), "Desktop tabs and selection filters")
         try expect(Publish3MFSelection.fileStem(" Café.3MF ") == "Café", "Valid Unicode filename should be preserved")
         try expect(Publish3MFSelection.fileStem("") == "Published Plate", "Filename is optional")
         for name in ["../../private", ".", ".3mf", "plate.gcode.3mf", "line\nbreak", "dir\\name", "a:b"] {

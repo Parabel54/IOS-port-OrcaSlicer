@@ -9,6 +9,7 @@ struct Publish3MFOptions: Decodable, Sendable {
         let dirty: Bool
 
         var id: String { key }
+        var scope: Int { group == "Printer" || group.hasPrefix("Printer · ") ? 2 : 0 }
         var isCustomGCode: Bool { key.localizedCaseInsensitiveContains("gcode") || key == "post_process" }
 
         func matches(_ query: String) -> Bool {
@@ -33,9 +34,17 @@ struct Publish3MFOptions: Decodable, Sendable {
     let includesPlateCode: Bool?
 }
 
+enum Publish3MFFilter: Hashable {
+    case all, selected, unselected
+    func includes(_ checked: Bool) -> Bool {
+        self == .all || (self == .selected) == checked
+    }
+}
+
 struct Publish3MFSelection {
     struct Material: Sendable {
         var keys: Set<String> = []
+        var enabled = false
         var full = false
         var publishType = false
         var publishColor = false
@@ -67,7 +76,17 @@ struct Publish3MFSelection {
         keys = Self.modifiedKeys(options.settings)
         materials = [:]
         for material in options.materials where !material.isMix {
-            materials[material.slot] = Material(keys: Self.modifiedKeys(material.settings))
+            let selected = Self.modifiedKeys(material.settings)
+            materials[material.slot] = Material(keys: selected, enabled: !selected.isEmpty)
+        }
+    }
+
+    mutating func selectAll(_ include: Bool, options: Publish3MFOptions) {
+        keys = include ? Set(options.settings.map(\.key)) : []
+        for item in options.materials {
+            materials[item.slot] = Material(keys: include ? Set(item.settings.map(\.key)) : [],
+                enabled: include, full: include && item.isMix,
+                publishType: include && !item.type.isEmpty, publishColor: include && !item.color.isEmpty)
         }
     }
 
@@ -85,6 +104,7 @@ struct Publish3MFSelection {
         let required = requiredComponentSlots(options: options)
         let selected = options.materials.compactMap { option -> Request.Material? in
             let choice = materials[option.slot] ?? Material()
+            guard option.isMix || choice.enabled || required.contains(option.slot) else { return nil }
             let full = choice.full || required.contains(option.slot)
             let keys = full || option.isMix ? [] : choice.keys.sorted()
             let publishType = !option.isMix && !option.type.isEmpty && (full || choice.publishType)
@@ -100,7 +120,7 @@ struct Publish3MFSelection {
         if requested.materials.contains(where: \.full) { return true }
         if options.settings.contains(where: { $0.isCustomGCode && keys.contains($0.key) }) { return true }
         return options.materials.contains { option in
-            guard let selected = materials[option.slot] else { return false }
+            guard let selected = materials[option.slot], selected.enabled else { return false }
             return option.settings.contains { $0.isCustomGCode && selected.keys.contains($0.key) }
         }
     }
@@ -126,6 +146,8 @@ struct Publish3MFPanel: View {
     @State private var options: Publish3MFOptions?
     @State private var selection: Publish3MFSelection?
     @State private var query = ""
+    @State private var scope = 2
+    @State private var filter: Publish3MFFilter = .all
     @State private var fileName = ""
     @State private var loading = true
     @State private var writing = false
@@ -143,21 +165,8 @@ struct Publish3MFPanel: View {
                     ProgressView("Reading publishable settings…")
                 } else if let options, let selection {
                     exportDetails
-                    let settings = options.settings.filter { $0.matches(search) }
-                    if !settings.isEmpty {
-                        Section("Process and printer settings") { settingGroups(settings) }
-                    }
-                    let required = selection.requiredComponentSlots(options: options)
-                    ForEach(options.materials) { material in
-                        let settings = material.settings.filter { $0.matches(search) }
-                        if search.isEmpty || !settings.isEmpty || material.name.localizedStandardContains(search)
-                            || material.type.localizedStandardContains(search) {
-                            materialSection(material, matching: settings, required: required.contains(material.slot))
-                        }
-                    }
-                    if !search.isEmpty && settings.isEmpty && !options.materials.contains(where: materialMatches) {
-                        Text("No matching settings.").foregroundStyle(.secondary)
-                    }
+                    settingsSelector(options)
+                    settingsContents(options, selection)
                 }
                 if let error { Text(error).foregroundStyle(.secondary) }
             }
@@ -237,6 +246,66 @@ struct Publish3MFPanel: View {
         }
     }
 
+    private func settingsSelector(_ options: Publish3MFOptions) -> some View {
+        Section {
+            Picker("Settings", selection: $scope) {
+                Text("Printer").tag(2)
+                Text("Filament").tag(1)
+                Text("Process").tag(0)
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Button("All") { self.selection?.selectAll(true, options: options) }
+                Button("None") { self.selection?.selectAll(false, options: options) }
+                Spacer()
+                Picker("Filter", selection: $filter) {
+                    Text("All settings").tag(Publish3MFFilter.all)
+                    Text("Selected").tag(Publish3MFFilter.selected)
+                    Text("Unselected").tag(Publish3MFFilter.unselected)
+                }.labelsHidden()
+            }
+            .buttonStyle(.borderless)
+            .disabled(writing)
+        }
+    }
+
+    private func matching(_ rows: [Publish3MFOptions.Setting], in selection: Publish3MFSelection,
+                          slot: Int? = nil, required: Bool = false) -> [Publish3MFOptions.Setting] {
+        let material = slot.flatMap { selection.materials[$0] }
+        return rows.filter { setting in
+            let selected = slot == nil ? selection.keys.contains(setting.key) :
+                required || (material?.enabled == true && (material?.full == true || material?.keys.contains(setting.key) == true))
+            return filter.includes(selected) && (setting.matches(search) || location(setting).group.localizedStandardContains(search))
+        }
+    }
+
+    private func location(_ setting: Publish3MFOptions.Setting) -> DesktopSettings.Location {
+        let base = setting.key.split(separator: "#", maxSplits: 1).first.map(String.init) ?? setting.key
+        return DesktopSettings.locations["\(scope):\(base)"] ??
+            DesktopSettings.Location(page: "", group: setting.group, order: 10000)
+    }
+
+    @ViewBuilder
+    private func settingsContents(_ options: Publish3MFOptions, _ selection: Publish3MFSelection) -> some View {
+        if scope == 1 {
+            let required = selection.requiredComponentSlots(options: options)
+            ForEach(options.materials) { material in
+                let included = required.contains(material.slot)
+                let settings = matching(material.settings, in: selection, slot: material.slot, required: included)
+                if search.isEmpty || !settings.isEmpty || materialMatches(material) {
+                    materialSection(material, matching: settings, required: included)
+                }
+            }
+        } else {
+            let rows = matching(options.settings.filter { $0.scope == scope }, in: selection)
+            if rows.isEmpty {
+                Text("No matching settings.").foregroundStyle(.secondary)
+            } else {
+                Section { settingGroups(rows) }
+            }
+        }
+    }
+
     private func materialMatches(_ material: Publish3MFOptions.Material) -> Bool {
         material.settings.contains { $0.matches(search) }
             || material.name.localizedStandardContains(search) || material.type.localizedStandardContains(search)
@@ -254,6 +323,9 @@ struct Publish3MFPanel: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
+                Toggle("Enable filament", isOn: materialFlag(material.slot, \.enabled, required: required)).disabled(required)
+            }
+            if !material.isMix && (required || selection?.materials[material.slot]?.enabled == true) {
                 Toggle("Include full filament preset", isOn: materialFlag(material.slot, \.full, required: required))
                     .disabled(required)
                 if required {
@@ -272,10 +344,22 @@ struct Publish3MFPanel: View {
         } header: { Text("Filament \(material.slot + 1)") }
     }
 
+    private func groupTitle(_ row: Publish3MFOptions.Setting) -> String {
+        let position = location(row)
+        return position.page.isEmpty || position.page == position.group ? position.group :
+            position.page + " · " + position.group
+    }
+
+    private func orderedGroupNames(_ ordered: [Publish3MFOptions.Setting]) -> [String] {
+        var seen = Set<String>()
+        return ordered.map(groupTitle).filter { seen.insert($0).inserted }
+    }
+
     @ViewBuilder
     private func settingGroups(_ settings: [Publish3MFOptions.Setting], slot: Int? = nil) -> some View {
-        let groups = Dictionary(grouping: settings, by: \.group)
-        ForEach(groups.keys.sorted(), id: \.self) { name in
+        let ordered = settings.sorted { location($0).order < location($1).order }
+        let groups = Dictionary(grouping: ordered, by: groupTitle)
+        ForEach(orderedGroupNames(ordered), id: \.self) { name in
             if let rows = groups[name] {
                 if search.isEmpty {
                     DisclosureGroup(name) { settingRows(rows, slot: slot) }
