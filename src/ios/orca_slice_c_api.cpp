@@ -698,7 +698,7 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
 namespace {
 // A short-lived view of the object currently being sliced. Polygon handles
 // are indices into the current region's results, never addresses in Python.
-struct InsetLayerView {
+struct BundledLayerView {
     Print &print;
     PrintObject &object;
     Layer *layer = nullptr;
@@ -707,7 +707,85 @@ struct InsetLayerView {
     std::vector<SurfaceType> types;
     std::exception_ptr error;
 
-    InsetLayerView(Print &print, PrintObject &object) : print(print), object(object) {}
+    double fuzzy_min_step;
+    // Limit work before the unmodified Python sampler enters a long vertex
+    // loop. The budget also bounds the number of Python objects per ring.
+    static constexpr size_t max_ring_points = 262144;
+
+    BundledLayerView(Print &print, PrintObject &object, double fuzzy_min_step) :
+        print(print), object(object), fuzzy_min_step(fuzzy_min_step) {}
+
+    ExPolygon &polygon(int64_t surface)
+    {
+        if (!region || surface < 0)
+            throw std::out_of_range("No layer surface selected");
+        return region->slices.surfaces.at(size_t(surface)).expolygon;
+    }
+
+    int64_t read(int64_t surface, int64_t ring, int64_t *xy, size_t capacity)
+    {
+        if (print.canceled()) throw CanceledException();
+        auto &ex = polygon(surface);
+        if (ring < 0) return -1;
+        const auto &points = ring == 0 ? ex.contour.points : ex.holes.at(size_t(ring - 1)).points;
+        if (points.size() > max_ring_points)
+            throw std::runtime_error("A slice ring exceeds the fuzzy plugin's point limit");
+        if (!xy) {
+            double perimeter = 0;
+            if (points.size() >= 3) {
+                Vec2d previous = points.back().cast<double>();
+                for (const auto &point : points) {
+                    const Vec2d next = point.cast<double>();
+                    perimeter += (next - previous).norm();
+                    previous = next;
+                }
+            }
+            if (!std::isfinite(perimeter) || perimeter > fuzzy_min_step * max_ring_points)
+                throw std::runtime_error("Increase fuzzy point distance for this slice ring");
+        } else {
+            if (capacity != 2 * points.size()) return -1;
+            for (const auto &point : points) {
+                *xy++ = int64_t(point.x());
+                *xy++ = int64_t(point.y());
+            }
+        }
+        return int64_t(2 * points.size());
+    }
+
+    static Polygon replacement_ring(const int64_t *xy, size_t count, bool hole)
+    {
+        if (count < 6 || count % 2 || count / 2 > max_ring_points)
+            throw std::runtime_error("Invalid fuzzy slice ring");
+        Polygon ring;
+        ring.points.reserve(count / 2);
+        for (size_t i = 0; i < count; i += 2) {
+            const auto fits_coordinate = [](int64_t v) {
+                return v >= std::numeric_limits<coord_t>::min() && v <= std::numeric_limits<coord_t>::max();
+            };
+            if (!fits_coordinate(xy[i]) || !fits_coordinate(xy[i + 1]))
+                throw std::runtime_error("Fuzzy slice coordinate out of range");
+            ring.points.emplace_back(coord_t(xy[i]), coord_t(xy[i + 1]));
+        }
+        if (!std::isfinite(ring.area()) || ring.area() == 0)
+            throw std::runtime_error("Fuzzy slice collapsed a contour");
+        if (hole)
+            ring.make_clockwise();
+        else if (!ring.is_counter_clockwise())
+            throw std::runtime_error("Fuzzy slice reversed a contour; reduce thickness");
+        return ring;
+    }
+
+    static int64_t read_ring(void *ctx, int64_t surface, int64_t ring, int64_t *xy, size_t capacity) noexcept
+    {
+        auto &view = *static_cast<BundledLayerView *>(ctx);
+        try {
+            if (view.error) return -1;
+            return view.read(surface, ring, xy, capacity);
+        } catch (...) {
+            view.error = std::current_exception();
+            return -1;
+        }
+    }
 
     int64_t call(const std::string &op, int64_t index, int64_t value, const int64_t *ids, size_t count)
     {
@@ -736,6 +814,28 @@ struct InsetLayerView {
             return int64_t(region->slices.surfaces.size());
         }
         if (!region) return -1;
+        if (op == "hole_count")
+            return int64_t(polygon(index).holes.size());
+        if (op == "contour" && ids) {
+            polygon(index).contour = replacement_ring(ids, count, false);
+            return 0;
+        }
+        if (op == "holes" && ids && count) {
+            auto &target = polygon(index).holes;
+            if (ids[0] < 0 || size_t(ids[0]) != target.size()) return -1;
+            Polygons holes;
+            holes.reserve(target.size());
+            size_t next = 1;
+            for (size_t i = 0; i < target.size(); ++i) {
+                if (next >= count || ids[next] < 0 || size_t(ids[next]) > count - next - 1) return -1;
+                const size_t size = size_t(ids[next++]);
+                holes.emplace_back(replacement_ring(ids + next, size, true));
+                next += size;
+            }
+            if (next != count) return -1;
+            target = std::move(holes);
+            return 0;
+        }
         if (op == "type" || op == "offset") {
             const auto &surface = region->slices.surfaces.at(size_t(index));
             if (op == "type") return int64_t(surface.surface_type);
@@ -767,7 +867,7 @@ struct InsetLayerView {
     static int64_t invoke(void *ctx, const char *op, int64_t index, int64_t value,
                           const int64_t *ids, size_t count) noexcept
     {
-        auto &view = *static_cast<InsetLayerView *>(ctx);
+        auto &view = *static_cast<BundledLayerView *>(ctx);
         try {
             if (view.error || !op) return -1;
             return view.call(op, index, value, ids, count);
@@ -1663,6 +1763,12 @@ int orca_session_slice_to_gcode(orca_session_t *s, const char *gcode_out_path)
 int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path, const char *library,
                                   double mm, orca_inset_runner runner)
 {
+    return orca_session_slice_with_layer_plugins(s, gcode_out_path, library, mm, runner, nullptr, nullptr);
+}
+
+int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_out_path, const char *library,
+    double inset_mm, orca_inset_runner inset, const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy)
+{
     if (!s || !gcode_out_path)
         return -1;
     try {
@@ -1738,19 +1844,34 @@ int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path,
             print.cancel();
         if (print.canceled())
             throw CanceledException();
-        if (runner || library || mm != 0.0) {
-            if (!runner || !library || !*library || !std::isfinite(mm) || mm < 0.01 || mm > 10.0)
-                throw std::invalid_argument("Inset Every Slice: invalid plugin or inset distance");
+        if (inset || fuzzy || library || inset_mm != 0.0 || fuzzy_settings) {
+            if (!library || !*library || (!inset && !fuzzy))
+                throw std::invalid_argument("Missing bundled layer plugin resources");
+            if ((inset && (!std::isfinite(inset_mm) || inset_mm < 0.01 || inset_mm > 10.0)) ||
+                (!inset && inset_mm != 0.0))
+                throw std::invalid_argument("Inset Every Slice: invalid inset distance");
+            if (bool(fuzzy) != bool(fuzzy_settings))
+                throw std::invalid_argument("Fuzzy Slices: missing plugin settings");
+            const orca_fuzzy_settings_t settings = fuzzy_settings ? *fuzzy_settings : orca_fuzzy_settings_t{};
+            if (fuzzy && (!(settings.thickness_mm >= 0.01 && settings.thickness_mm <= 1.0) ||
+                !(settings.point_distance_mm >= 0.1 && settings.point_distance_mm <= 10.0) ||
+                (settings.fuzz_holes != 0 && settings.fuzz_holes != 1) ||
+                (settings.skip_first_layer != 0 && settings.skip_first_layer != 1)))
+                throw std::invalid_argument("Fuzzy Slices: invalid thickness, point distance or ring options");
+
             print.set_job_pipeline_hook([=](Print &job, const PrintObject *object, SlicingPipelineStepPlugin step) {
                 if (step != SlicingPipelineStepPlugin::posSlice || !object) return;
-                InsetLayerView view(job, *const_cast<PrintObject *>(object));
-                orca_layer_plugin api{&view, SCALING_FACTOR, &InsetLayerView::invoke};
+                BundledLayerView view(job, *const_cast<PrintObject *>(object), 0.75 * settings.point_distance_mm / SCALING_FACTOR);
+                orca_layer_plugin api{&view, SCALING_FACTOR, &BundledLayerView::invoke, &BundledLayerView::read_ring};
                 char error[512]{};
-                const int rc = runner(library, mm, &api, error, sizeof(error));
-                if (view.error) std::rethrow_exception(view.error);
-                if (job.canceled()) throw CanceledException();
-                if (rc != 0)
-                    throw std::runtime_error(std::string("Inset Every Slice: ") + (error[0] ? error : "plugin failed"));
+                auto check = [&](const char *name, int rc) {
+                    if (view.error) std::rethrow_exception(view.error);
+                    if (job.canceled()) throw CanceledException();
+                    if (rc != 0)
+                        throw std::runtime_error(std::string(name) + ": " + (error[0] ? error : "plugin failed"));
+                };
+                if (inset) check("Inset Every Slice", inset(library, inset_mm, &api, error, sizeof(error)));
+                if (fuzzy) check("Fuzzy Slices", fuzzy(library, &settings, &api, error, sizeof(error)));
             });
         }
         print.process();

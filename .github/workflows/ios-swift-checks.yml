@@ -12,6 +12,7 @@ on:
       - 'sandboxes/orca_gcode_stamp_plugin_any.py'
       - 'sandboxes/orca_dock_panel_plugin_any.py'
       - 'sandboxes/orca_inset_plugin_any.py'
+      - 'sandboxes/orca_fuzzy_slices_plugin_any.py'
       - 'scripts/test_ios_preview.sh'
       - 'scripts/check_ios_preview_receipt.py'
       - 'scripts/test_ios_workspace_layout.sh'

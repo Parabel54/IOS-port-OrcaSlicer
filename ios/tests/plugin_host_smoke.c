@@ -1,5 +1,6 @@
 #include "PluginHost.h"
 #include "../../src/ios/orca_layer_plugin.h"
+#include "../../src/ios/orca_slice_c_api.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,7 +105,7 @@ static int64_t operate(void *data, const char *op, int64_t index, int64_t value,
 static int test_inset(const char *library)
 {
     struct test_layer state = {0};
-    const struct orca_layer_plugin layer = {&state, 0.0002, operate};
+    const struct orca_layer_plugin layer = {&state, 0.0002, operate, NULL};
     char error[512];
     if (orca_run_bundled_inset(library, 0.25, &layer, error, sizeof(error)) ||
         state.sets != 2 || state.appends != 2 || state.merges != 2) {
@@ -121,11 +122,69 @@ static int test_inset(const char *library)
     return 1;
 }
 
+static int64_t fuzzy_operation(void *data, const char *op, int64_t index, int64_t value,
+                               const int64_t *points, size_t count)
+{
+    (void)value;
+    struct test_layer *state = data;
+    if (!strcmp(op, "layers")) return 2;
+    if (!strcmp(op, "cancelled")) return state->cancel;
+    if (!strcmp(op, "layer")) {
+        state->layer = (int)index;
+        return 1;
+    }
+    if (!strcmp(op, "region")) return 1;
+    if (!strcmp(op, "hole_count")) return 1;
+    if (state->layer != 1) return -1;
+    if (!strcmp(op, "contour") && count > 8 && count % 2 == 0) {
+        ++state->sets;
+        return 0;
+    }
+    if (!strcmp(op, "holes") && points && count > 8 && points[0] == 1 && (size_t)points[1] == count - 2) {
+        ++state->appends;
+        return 0;
+    }
+    if (!strcmp(op, "merge")) {
+        ++state->merges;
+        return 0;
+    }
+    return -1;
+}
+
+static int64_t fuzzy_ring(void *data, int64_t surface, int64_t ring, int64_t *xy, size_t count)
+{
+    (void)data;
+    if (surface != 0 || ring < 0 || ring > 1 || (xy && count != 8)) return -1;
+    const int64_t contour[] = {0, 0, 10000, 0, 10000, 10000, 0, 10000};
+    const int64_t hole[] = {2000, 2000, 2000, 6000, 6000, 6000, 6000, 2000};
+    if (xy) memcpy(xy, ring == 0 ? contour : hole, sizeof(contour));
+    return 8;
+}
+
+static int test_fuzzy(const char *library)
+{
+    struct test_layer state = {0};
+    const struct orca_layer_plugin layer = {&state, 0.001, fuzzy_operation, fuzzy_ring};
+    orca_fuzzy_settings_t settings = {0.3, 0.8, 1, 1};
+    char error[512];
+    if (orca_run_bundled_fuzzy(library, &settings, &layer, error, sizeof(error)) ||
+        state.sets != 1 || state.appends != 1 || state.merges != 1) {
+        fprintf(stderr, "Fuzzy Slices bridge failed: %s\n", error);
+        return 0;
+    }
+    state.cancel = 1;
+    if (orca_run_bundled_fuzzy(library, &settings, &layer, error, sizeof(error)) || state.merges != 1) return 0;
+    settings.point_distance_mm = 0.0;
+    if (!orca_run_bundled_fuzzy(library, &settings, &layer, error, sizeof(error))) return 0;
+    puts("PASS: bundled Fuzzy Slices contour and hole replacement, skipped first layer and cancellation");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     const char *library = argv[1], *file = argv[2], *target = argv[3];
-    if (!test_dock_panel(library) || !test_inset(library)) return 1;
+    if (!test_dock_panel(library) || !test_inset(library) || !test_fuzzy(library)) return 1;
     char error[512], output[512] = {0};
     FILE *writer = fopen(file, "wb");
     if (!writer) return 2;

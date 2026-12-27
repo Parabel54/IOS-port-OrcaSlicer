@@ -2160,6 +2160,11 @@ struct NativeProcessingPanel: View {
     #if ORCA_BUNDLED_PLUGINS
     @AppStorage(NativePostProcessing.insetEnabledKey) private var insetEnabled = false
     @AppStorage(NativePostProcessing.insetDistanceKey) private var insetMM = 1.0
+    @AppStorage(NativePostProcessing.fuzzyEnabledKey) private var fuzzyEnabled = false
+    @AppStorage(NativePostProcessing.fuzzyThicknessKey) private var fuzzyThickness = 0.3
+    @AppStorage(NativePostProcessing.fuzzyDistanceKey) private var fuzzyDistance = 0.8
+    @AppStorage(NativePostProcessing.fuzzyHolesKey) private var fuzzyHoles = true
+    @AppStorage(NativePostProcessing.fuzzySkipFirstKey) private var fuzzySkipFirst = true
     @AppStorage(NativePostProcessing.stampEnabledKey) private var stampEnabled = false
     @AppStorage(NativePostProcessing.stampTextKey) private var stampText = ""
     #endif
@@ -2206,6 +2211,26 @@ struct NativeProcessingPanel: View {
                     .onChange(of: insetMM) { _ in engine.layerPluginChanged() }
                 }
                 Text("Shrinks the sliced contours of every part before walls and infill. Thin features can disappear. This applies to all plates and presets on this device. Check Preview before printing.")
+            }
+            Section("Fuzzy Slices") {
+                Toggle("Fuzzy Slices", isOn: $fuzzyEnabled)
+                    .accessibilityIdentifier("plugin-fuzzy-slices")
+                    .onChange(of: fuzzyEnabled) { _ in engine.layerPluginChanged() }
+                if fuzzyEnabled {
+                    Stepper(value: $fuzzyThickness, in: 0.01...1.0, step: 0.01) {
+                        Text("Thickness \(fuzzyThickness, specifier: "%.2f") mm")
+                    }
+                    .onChange(of: fuzzyThickness) { _ in engine.layerPluginChanged() }
+                    Stepper(value: $fuzzyDistance, in: 0.1...10.0, step: 0.1) {
+                        Text("Point distance \(fuzzyDistance, specifier: "%.1f") mm")
+                    }
+                    .onChange(of: fuzzyDistance) { _ in engine.layerPluginChanged() }
+                    Toggle("Fuzz hole contours", isOn: $fuzzyHoles)
+                        .onChange(of: fuzzyHoles) { _ in engine.layerPluginChanged() }
+                    Toggle("Skip first layer", isOn: $fuzzySkipFirst)
+                        .onChange(of: fuzzySkipFirst) { _ in engine.layerPluginChanged() }
+                }
+                Text("Jitters the slice contours before walls and infill on all plates. Review Preview before printing.")
             }
             Section("Bundled plugins") {
                 Toggle("G-code Stamp", isOn: $stampEnabled)

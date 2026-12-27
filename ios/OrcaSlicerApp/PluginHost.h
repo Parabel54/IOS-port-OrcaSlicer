@@ -26,3 +26,7 @@ void orca_free_plugin_response(char *response);
 struct orca_layer_plugin;
 int orca_run_bundled_inset(const char *library, double mm, const struct orca_layer_plugin *view,
                            char *error, size_t capacity);
+
+struct orca_fuzzy_settings;
+int orca_run_bundled_fuzzy(const char *library, const struct orca_fuzzy_settings *settings,
+                           const struct orca_layer_plugin *view, char *error, size_t capacity);

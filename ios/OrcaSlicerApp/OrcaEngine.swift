@@ -471,10 +471,14 @@ final class OrcaEngine: ObservableObject {
         let distanceKey = NativePostProcessing.insetDistanceKey
         let previousInset = defaults.object(forKey: insetKey)
         let previousDistance = defaults.object(forKey: distanceKey)
+        let fuzzyKey = NativePostProcessing.fuzzyEnabledKey
+        let previousFuzzy = defaults.object(forKey: fuzzyKey)
         defaults.set(false, forKey: insetKey)
+        defaults.set(false, forKey: fuzzyKey)
         defer {
             defaults.set(previousInset, forKey: insetKey)
             defaults.set(previousDistance, forKey: distanceKey)
+            defaults.set(previousFuzzy, forKey: fuzzyKey)
         }
         #endif
         let report = await slice(allPlates: true)
@@ -519,6 +523,13 @@ final class OrcaEngine: ObservableObject {
             plate.totals.meters > 0 && plate.totals.meters < before
         }), abs(modelVolumeMm3 - 1728) < 0.5 else {
             return "FAIL: Inset Every Slice must reduce both cube toolpaths and preserve the source mesh"
+        }
+        defaults.set(false, forKey: insetKey)
+        defaults.set(true, forKey: fuzzyKey)
+        let fuzzyReport = await slice()
+        guard let fuzzy = slicedPlates.first, fuzzy.id == 2, fuzzy.layers >= 2, gcodeGeometry != nil,
+              abs(fuzzy.totals.meters - originalLengths[1]) > 0.001, abs(modelVolumeMm3 - 1728) < 0.5 else {
+            return "FAIL: Fuzzy Slices must change toolpaths while preserving the source cube · " + fuzzyReport
         }
         #endif
         return "PASS: distinct batch plates, skipped empty plate, preview switch, exact sliced 3MF bytes, preserved edit history and reslice"
@@ -3447,6 +3458,7 @@ final class OrcaEngine: ObservableObject {
             // Capture a single app-approved plugin setting for the whole job.
             // No imported printer or project may select an interpreter module.
             let inset: Double?
+            let fuzzy: orca_fuzzy_settings_t?
             #if ORCA_BUNDLED_PLUGINS
             if UserDefaults.standard.bool(forKey: NativePostProcessing.insetEnabledKey) {
                 let mm = UserDefaults.standard.object(forKey: NativePostProcessing.insetDistanceKey) as? Double ?? 1.0
@@ -3455,8 +3467,20 @@ final class OrcaEngine: ObservableObject {
                 }
                 inset = mm
             } else { inset = nil }
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: NativePostProcessing.fuzzyEnabledKey) {
+                let thickness = defaults.object(forKey: NativePostProcessing.fuzzyThicknessKey) as? Double ?? 0.3
+                let distance = defaults.object(forKey: NativePostProcessing.fuzzyDistanceKey) as? Double ?? 0.8
+                guard (0.01...1.0).contains(thickness), (0.1...10.0).contains(distance) else {
+                    throw SliceError(message: String(localized: "Choose a thickness from 0.01 to 1 mm and distance from 0.1 to 10 mm."))
+                }
+                fuzzy = orca_fuzzy_settings_t(thickness_mm: thickness, point_distance_mm: distance,
+                    fuzz_holes: (defaults.object(forKey: NativePostProcessing.fuzzyHolesKey) as? Bool ?? true) ? 1 : 0,
+                    skip_first_layer: (defaults.object(forKey: NativePostProcessing.fuzzySkipFirstKey) as? Bool ?? true) ? 1 : 0)
+            } else { fuzzy = nil }
             #else
             inset = nil
+            fuzzy = nil
             #endif
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for index in queue {
@@ -3497,7 +3521,7 @@ final class OrcaEngine: ObservableObject {
                 do {
                     guard !sliceCancelRequested, !Task.isCancelled else { throw CancellationError() }
                     result = .success(try await slicePlate(worker, index: index, out: out, previewPlate: active,
-                                                          defaultWidth: defaultWidth, densities: densities, inset: inset))
+                                                          defaultWidth: defaultWidth, densities: densities, inset: inset, fuzzy: fuzzy))
                 } catch {
                     result = .failure(error)
                 }
@@ -3539,7 +3563,8 @@ final class OrcaEngine: ObservableObject {
     #if ORCA_LINKED
     @MainActor
     private func slicePlate(_ s: OpaquePointer, index: Int, out: URL, previewPlate: Bool,
-                            defaultWidth: Float, densities: [Float], inset: Double?) async throws -> SlicedPlate {
+                            defaultWidth: Float, densities: [Float], inset: Double?,
+                            fuzzy: orca_fuzzy_settings_t?) async throws -> SlicedPlate {
         // Progress bridge: C callback → main-thread published fields
         final class ProgressBox: @unchecked Sendable {
             weak var engine: OrcaEngine?
@@ -3573,16 +3598,22 @@ final class OrcaEngine: ObservableObject {
         let outPath = out.path
         #if ORCA_BUNDLED_PLUGINS
         let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil)?.path
-        if inset != nil && library == nil {
+        if (inset != nil || fuzzy != nil) && library == nil {
             throw SliceError(message: String(localized: "The bundled slicing plugin is missing."))
         }
         #endif
         let rc = await Task.detached {
             let sess = OpaquePointer(bitPattern: sessionBits)!
             #if ORCA_BUNDLED_PLUGINS
-            if let inset, let library {
+            if let library, inset != nil || fuzzy != nil {
                 return outPath.withCString { dest in
-                    library.withCString { orca_session_slice_with_inset(sess, dest, $0, inset, orca_run_bundled_inset) }
+                    library.withCString { modules in
+                        if var settings = fuzzy {
+                            return orca_session_slice_with_layer_plugins(sess, dest, modules, inset ?? 0,
+                                inset == nil ? nil : orca_run_bundled_inset, &settings, orca_run_bundled_fuzzy)
+                        }
+                        return orca_session_slice_with_inset(sess, dest, modules, inset ?? 0, orca_run_bundled_inset)
+                    }
                 }
             }
             #endif

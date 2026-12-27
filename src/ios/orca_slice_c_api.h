@@ -88,6 +88,18 @@ typedef int (*orca_inset_runner)(const char *library, double mm, const struct or
                                  char *error, size_t capacity);
 ORCA_API int orca_session_slice_with_inset(orca_session_t *s, const char *gcode_out_path, const char *library,
                                            double mm, orca_inset_runner runner);
+typedef struct orca_fuzzy_settings {
+    double thickness_mm;
+    double point_distance_mm;
+    int fuzz_holes;
+    int skip_first_layer;
+} orca_fuzzy_settings_t;
+typedef int (*orca_fuzzy_runner)(const char *library, const orca_fuzzy_settings_t *settings,
+                                 const struct orca_layer_plugin *view, char *error, size_t capacity);
+/** Run the reviewed, app-enabled layer plugins on live slices before perimeters. */
+ORCA_API int orca_session_slice_with_layer_plugins(orca_session_t *s, const char *gcode_out_path,
+    const char *library, double inset_mm, orca_inset_runner inset,
+    const orca_fuzzy_settings_t *fuzzy_settings, orca_fuzzy_runner fuzzy);
 
 /** Package the current locally sliced plate as an Orca .gcode.3mf archive.
  * Use the slice output path after host post-processing and a separate destination.

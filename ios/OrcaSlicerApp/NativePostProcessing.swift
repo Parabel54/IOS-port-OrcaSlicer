@@ -88,6 +88,11 @@ enum NativePostProcessing {
     // No code is loaded from the account, model, presets or user storage.
     static let insetEnabledKey = "orca.plugins.inset.enabled"
     static let insetDistanceKey = "orca.plugins.inset.mm"
+    static let fuzzyEnabledKey = "orca.plugins.fuzzy-slices.enabled"
+    static let fuzzyThicknessKey = "orca.plugins.fuzzy-slices.thickness-mm"
+    static let fuzzyDistanceKey = "orca.plugins.fuzzy-slices.distance-mm"
+    static let fuzzyHolesKey = "orca.plugins.fuzzy-slices.holes"
+    static let fuzzySkipFirstKey = "orca.plugins.fuzzy-slices.skip-first-layer"
     static let stampEnabledKey = "orca.plugins.gcode-stamp.enabled"
     static let stampTextKey = "orca.plugins.gcode-stamp.text"
 

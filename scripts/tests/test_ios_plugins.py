@@ -27,7 +27,8 @@ class PluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             runtime = Path(root) / 'OrcaPython'
             packager.stage_library(Path(sysconfig.get_path('stdlib')), runtime)
-            expected = {'orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py'}
+            expected = {'orca_gcode_stamp_plugin_any.py', 'orca_dock_panel_plugin_any.py',
+                        'orca_inset_plugin_any.py', 'orca_fuzzy_slices_plugin_any.py'}
             self.assertEqual({p.name for p in runtime.glob('*_plugin_*.py')}, expected)
             for plugin in expected:
                 self.assertEqual((runtime / plugin).read_bytes(), (ROOT / 'sandboxes' / plugin).read_bytes())
@@ -103,6 +104,65 @@ assert post(new_id, 'refresh', large)['messages'] == [{'command': 'objects', 'ob
 assert dispatch('close', panel_id=new_id)['closed']
 """
             subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code, str(runtime)], check=True)
+
+    def test_fuzzy_slices_runs_original_script_with_live_rings(self):
+        with tempfile.TemporaryDirectory() as root:
+            runtime = Path(root) / 'OrcaPython'
+            packager.stage_library(Path(sysconfig.get_path('stdlib')), runtime)
+            code = """import sys
+sys.path[:] = [sys.argv[1], sys.argv[2]]
+import orca
+
+class Job:
+    def __init__(self):
+        self.layer = 0
+        self.edits = []
+        self.stop = False
+
+    def call(self, operation, index=0, value=0, coordinates=None):
+        if operation == "cancelled":
+            return self.stop
+        if operation == "layers":
+            return 3
+        if operation == "layer":
+            self.layer = index
+            return 1
+        if operation == "region":
+            return 1
+        if operation == "hole_count":
+            return 1
+        assert operation in {"contour", "holes", "merge"}, operation
+        self.edits.append((self.layer, operation, coordinates))
+        return 0
+
+    @staticmethod
+    def read(surface, ring):
+        assert surface == 0
+        if ring:
+            return [(2000, 2000), (2000, 6000), (6000, 6000), (6000, 2000)]
+        return [(0, 0), (10000, 0), (10000, 10000), (0, 10000)]
+
+job = Job()
+assert orca.dispatch_fuzzy(job.call, job.read, 0.001, 0.3, 0.8, 1, 1)
+assert [(layer, op) for layer, op, _ in job.edits] == [
+    (1, "contour"), (1, "holes"), (1, "merge"), (2, "contour"), (2, "holes"), (2, "merge")]
+assert len(job.edits[0][2]) > 10 and job.edits[1][2][0] == 1
+repeat = Job()
+assert orca.dispatch_fuzzy(repeat.call, repeat.read, 0.001, 0.3, 0.8, 1, 1)
+assert job.edits == repeat.edits
+assert job.edits[0][2] != job.edits[3][2]
+no_holes = Job()
+assert orca.dispatch_fuzzy(no_holes.call, no_holes.read, 0.001, 0.3, 0.8, 0, 0)
+assert [entry[0] for entry in no_holes.edits] == [0, 0, 1, 1, 2, 2]
+assert all(entry[1] != "holes" for entry in no_holes.edits)
+cancelled = Job()
+cancelled.stop = True
+assert orca.dispatch_fuzzy(cancelled.call, cancelled.read, 0.001, 0.3, 0.8, 1, 0)
+assert not cancelled.edits
+assert not hasattr(orca.slicing, "unscale")
+"""
+            shared = sysconfig.get_config_var('DESTSHARED') or sysconfig.get_path('stdlib')
+            subprocess.run([sys.executable, '-I', '-S', '-B', '-c', code, str(runtime), shared], check=True)
 
     def test_mobile_stamp_preserves_export_bytes_at_any_file_size(self):
         comment = b'; Orca press pause (host=File)'

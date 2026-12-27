@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "PluginHost.h"
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <limits.h>
+#endif
 
 static pthread_mutex_t plugin_lock = PTHREAD_MUTEX_INITIALIZER;
 static int owns_python;
@@ -25,6 +29,18 @@ static int init_runtime(const char *library, char *error, size_t capacity)
     config.configure_c_stdio = 0;
     config.module_search_paths_set = 1;
     PyStatus status = PyConfig_SetBytesString(&config, &config.home, library);
+#ifdef __APPLE__
+    // CPython's AppleFrameworkLoader resolves .fwork paths relative to the
+    // executable. Keep that base at the app bundle, never the Python home.
+    char executable[PATH_MAX];
+    uint32_t size = (uint32_t)sizeof(executable);
+    if (!PyStatus_Exception(status)) {
+        if (_NSGetExecutablePath(executable, &size) != 0)
+            status = PyStatus_Error("Cannot find the application executable");
+        else
+            status = PyConfig_SetBytesString(&config, &config.executable, executable);
+    }
+#endif
     if (!PyStatus_Exception(status))
         status = PyWideStringList_Append(&config.module_search_paths, config.home);
     if (!PyStatus_Exception(status))
@@ -121,6 +137,7 @@ void orca_free_plugin_response(char *response)
 }
 
 #include "../../src/ios/orca_layer_plugin.h"
+#include "../../src/ios/orca_slice_c_api.h"
 #include <math.h>
 
 static PyObject *layer_operation(PyObject *capsule, PyObject *args)
@@ -173,6 +190,75 @@ int orca_run_bundled_inset(const char *library, double mm, const struct orca_lay
     // Tracebacks or reference cycles must not extend the borrowed view's life.
     if (capsule) PyCapsule_SetName(capsule, "orca.expired");
     Py_XDECREF(result);
+    Py_XDECREF(call);
+    Py_XDECREF(capsule);
+    Py_XDECREF(module);
+    PyGILState_Release(state);
+    pthread_mutex_unlock(&plugin_lock);
+    return ok ? 0 : -1;
+}
+
+static PyObject *read_ring(PyObject *capsule, PyObject *args)
+{
+    struct orca_layer_plugin *view = PyCapsule_GetPointer(capsule, "orca.layer");
+    long long surface, ring;
+    if (!view || !PyArg_ParseTuple(args, "LL", &surface, &ring))
+        return NULL;
+    const int64_t count = view->read_ring(view->object, surface, ring, NULL, 0);
+    if (count < 0 || count % 2 || count > 524288) {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot read the selected slice ring");
+        return NULL;
+    }
+    int64_t *xy = count ? PyMem_Malloc((size_t)count * sizeof(int64_t)) : NULL;
+    if (count && !xy) return PyErr_NoMemory();
+    if (count && view->read_ring(view->object, surface, ring, xy, (size_t)count) != count) {
+        PyMem_Free(xy);
+        PyErr_SetString(PyExc_RuntimeError, "Slice ring changed while reading");
+        return NULL;
+    }
+    PyObject *points = PyList_New((Py_ssize_t)count / 2);
+    if (points) {
+        for (int64_t i = 0; i < count; i += 2) {
+            PyObject *point = Py_BuildValue("(LL)", (long long)xy[i], (long long)xy[i + 1]);
+            if (!point) {
+                Py_CLEAR(points);
+                break;
+            }
+            PyList_SET_ITEM(points, (Py_ssize_t)i / 2, point);
+        }
+    }
+    PyMem_Free(xy);
+    return points;
+}
+
+int orca_run_bundled_fuzzy(const char *library, const orca_fuzzy_settings_t *settings,
+                           const struct orca_layer_plugin *view, char *error, size_t capacity)
+{
+    static PyMethodDef operate = {"_layer_operation", layer_operation, METH_VARARGS, NULL};
+    static PyMethodDef read_points = {"_read_ring", read_ring, METH_VARARGS, NULL};
+    if (!error || !capacity) return -1;
+    if (!library || !settings || !view || !view->invoke || !view->read_ring ||
+        !isfinite(view->mm_per_unit) || view->mm_per_unit <= 0.0 ||
+        !(settings->thickness_mm >= 0.01 && settings->thickness_mm <= 1.0) ||
+        !(settings->point_distance_mm >= 0.1 && settings->point_distance_mm <= 10.0) ||
+        (settings->fuzz_holes != 0 && settings->fuzz_holes != 1) ||
+        (settings->skip_first_layer != 0 && settings->skip_first_layer != 1)) {
+        snprintf(error, capacity, "Invalid Fuzzy Slices settings");
+        return -1;
+    }
+    if (!lock_runtime(library, error, capacity)) return -1;
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("orca");
+    PyObject *capsule = module ? PyCapsule_New((void *)view, "orca.layer", NULL) : NULL;
+    PyObject *call = capsule ? PyCFunction_New(&operate, capsule) : NULL;
+    PyObject *read = call ? PyCFunction_New(&read_points, capsule) : NULL;
+    PyObject *result = read ? PyObject_CallMethod(module, "dispatch_fuzzy", "OOdddii", call, read, view->mm_per_unit,
+        settings->thickness_mm, settings->point_distance_mm, settings->fuzz_holes, settings->skip_first_layer) : NULL;
+    const int ok = result == Py_True;
+    if (!ok) report_python_error(error, capacity);
+    if (capsule) PyCapsule_SetName(capsule, "orca.expired");
+    Py_XDECREF(result);
+    Py_XDECREF(read);
     Py_XDECREF(call);
     Py_XDECREF(capsule);
     Py_XDECREF(module);

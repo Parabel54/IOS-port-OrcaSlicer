@@ -97,7 +97,8 @@ class ProjectGenerationTests(unittest.TestCase):
         for name in ('Python.framework/Python', 'Python.framework/Headers/Python.h', 'Python.framework/Info.plist',
                      'OrcaPython/encodings/__init__.py', 'OrcaPython/LICENSE.txt',
                      'OrcaPython/orca.py', 'OrcaPython/orca_gcode_stamp_plugin_any.py',
-                     'OrcaPython/orca_dock_panel_plugin_any.py', 'OrcaPython/orca_inset_plugin_any.py'):
+                     'OrcaPython/orca_dock_panel_plugin_any.py', 'OrcaPython/orca_inset_plugin_any.py',
+                     'OrcaPython/orca_fuzzy_slices_plugin_any.py', 'math.framework/math', '_random.framework/_random'):
             asset = self.root / 'ios/OrcaSlicerApp/Resources' / name
             asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_bytes(b'fixture')
@@ -107,6 +108,8 @@ class ProjectGenerationTests(unittest.TestCase):
         pbx = project.read_text()
         self.assertEqual(pbx.count('ORCA_LINKED ORCA_BUNDLED_PLUGINS'), 2)
         self.assertIn('RemoveHeadersOnCopy', pbx)
+        self.assertIn('Resources/math.framework', pbx)
+        self.assertIn('Resources/_random.framework', pbx)
         self.assertIn('path = PluginHost.c;', pbx)
         self.assertIn('path = BundledDockPanel.swift;', pbx)
         self.assertIn('path = Resources/Python.framework;', pbx)
@@ -330,11 +333,23 @@ class AppResourceAuditTests(unittest.TestCase):
                 'CFBundleIdentifier': 'org.python.python', 'CFBundleExecutable': 'Python'}))
             library = app / 'OrcaPython'
             (library / 'encodings').mkdir(parents=True)
-            for name in ('LICENSE.txt', 'encodings/__init__.py'):
+            for name in ('LICENSE.txt', 'encodings/__init__.py', 'bisect.py', 'random.py'):
                 (library / name).write_text('fixture')
             shutil.copy(SOURCE.parent / 'plugins/orca.py', library)
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_gcode_stamp_plugin_any.py', library)
             shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_inset_plugin_any.py', library)
+            shutil.copy(SOURCE.parents[1] / 'sandboxes/orca_fuzzy_slices_plugin_any.py', library)
+            for module in ('math', '_random'):
+                extension = framework.parent / (module + '.framework')
+                extension.mkdir()
+                (extension / module).write_bytes(b'framework')
+                (extension / 'Info.plist').write_bytes(plistlib.dumps({
+                    'CFBundleExecutable': module,
+                    'CFBundleIdentifier': 'com.orcaslicer.ios.python.' + module.lstrip('_'),
+                }))
+                stub = f'{module}.cpython-313-iphoneos.fwork'
+                (extension / (module + '.origin')).write_text('OrcaPython/' + stub + '\n')
+                (library / stub).write_text(f'Frameworks/{module}.framework/{module}\n')
             platform = 'IOS'
             py_link = ' @rpath/Python.framework/Python (compatibility version 3.13.0)'
             def output(command, text):

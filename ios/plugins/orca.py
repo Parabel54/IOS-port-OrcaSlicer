@@ -1,4 +1,4 @@
-"""Orca API subset for the bundled G-code Stamp, Dock Panel Demo and Inset Every Slice.
+"""Orca API subset for the bundled Stamp, Dock Panel, Inset and Fuzzy Slices plugins.
 
 Only reviewed modules inside the application bundle are on the search path.
 This implements registration and dispatch. It is not a Python sandbox.
@@ -343,6 +343,96 @@ def dispatch_inset(call, mm_per_unit, inset_mm):
 
     instance = InsetEverySlice()
     instance._configuration = json.dumps({"inset_mm": inset_mm})
+    context = SimpleNamespace(step=_Step.posSlice, object=SimpleNamespace(layers=layers),
+                              cancelled=lambda: bool(call("cancelled")))
+    slicing.unscale = lambda coordinate: coordinate * mm_per_unit
+    try:
+        _require_success(instance.execute(context))
+        return True
+    finally:
+        del slicing.unscale
+
+
+class _Point:
+    def __init__(self, x, y):
+        self.x = int(x)
+        self.y = int(y)
+
+
+class _Polygon:
+    def __init__(self, points=()):
+        self.points = [_Point(x, y) for x, y in points]
+
+    def append(self, point):
+        self.points.append(point)
+
+    def coordinates(self):
+        return [component for point in self.points for component in (point.x, point.y)]
+
+
+host.Point = _Point
+host.Polygon = _Polygon
+
+
+class _FuzzyPolygon:
+    def __init__(self, call, read_ring, index):
+        self._call = call
+        self._read = read_ring
+        self._index = index
+        self._holes = None
+
+    @property
+    def contour(self):
+        return _Polygon(self._read(self._index, 0))
+
+    @contour.setter
+    def contour(self, value):
+        self._call("contour", self._index, 0, value.coordinates())
+
+    @property
+    def holes(self):
+        if self._holes is None:
+            count = self._call("hole_count", self._index)
+            self._holes = [_Polygon(self._read(self._index, hole + 1)) for hole in range(count)]
+        return self._holes
+
+    def set_holes(self, holes):
+        coordinates = [len(holes)]
+        for hole in holes:
+            ring = hole.coordinates()
+            coordinates.append(len(ring))
+            coordinates.extend(ring)
+        self._call("holes", self._index, 0, coordinates)
+        self._holes = list(holes)
+
+
+class _FuzzyLayer(_SliceLayer):
+    def __init__(self, call, read_ring, index):
+        super().__init__(call, index)
+        self._read = read_ring
+
+    def regions(self):
+        for index in range(self.count):
+            count = self.call("region", index)
+            surfaces = (SimpleNamespace(expolygon=_FuzzyPolygon(self.call, self._read, surface))
+                        for surface in range(count))
+            yield SimpleNamespace(slices=SimpleNamespace(surfaces=surfaces))
+
+
+def dispatch_fuzzy(call, read_ring, mm_per_unit, thickness, distance, fuzz_holes, skip_first_layer):
+    from orca_fuzzy_slices_plugin_any import FuzzySlices
+    if FuzzySlices not in _registered:
+        raise RuntimeError("Missing Fuzzy Slices capability")
+    if not (0.01 <= thickness <= 1.0 and 0.1 <= distance <= 10.0 and mm_per_unit > 0.0):
+        raise ValueError("Invalid fuzzy thickness, point distance or scale")
+
+    def layers():
+        for index in range(call("layers")):
+            yield _FuzzyLayer(call, read_ring, index)
+
+    instance = FuzzySlices()
+    instance._configuration = json.dumps(dict(thickness_mm=thickness, point_distance_mm=distance,
+                                              fuzz_holes=fuzz_holes, skip_first_layer=skip_first_layer))
     context = SimpleNamespace(step=_Step.posSlice, object=SimpleNamespace(layers=layers),
                               cancelled=lambda: bool(call("cancelled")))
     slicing.unscale = lambda coordinate: coordinate * mm_per_unit

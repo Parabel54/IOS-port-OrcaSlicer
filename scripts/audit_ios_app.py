@@ -42,12 +42,17 @@ def main():
     frameworks = args.app / 'Frameworks'
     python = frameworks / 'Python.framework' / 'Python'
     python_id = '@rpath/Python.framework/Python'
-    unexpected = [f.name for f in args.app.rglob('*.framework') if f != python.parent]
+    extension_names = ('math', '_random')
+    extension_binaries = {module: frameworks / (module + '.framework') / module for module in extension_names}
+    allowed_frameworks = {python.parent, *(binary.parent for binary in extension_binaries.values())}
+    unexpected = [f.name for f in args.app.rglob('*.framework') if f not in allowed_frameworks]
     if unexpected:
         raise SystemExit(f'Unexpected embedded frameworks: {unexpected}')
     has_python = python.is_file()
     if args.require_plugins and not has_python:
         raise SystemExit('Missing embedded Python framework')
+    if not has_python and any(binary.parent.exists() for binary in extension_binaries.values()):
+        raise SystemExit('Python extension without bundled interpreter')
     if has_python:
         if python.is_symlink() or python.parent.is_symlink():
             raise SystemExit('Unexpected Python framework link')
@@ -59,16 +64,34 @@ def main():
             raise SystemExit('Remove Python development headers before packaging')
         library = args.app / 'OrcaPython'
         for file in ('LICENSE.txt', 'encodings/__init__.py', 'orca.py', 'orca_gcode_stamp_plugin_any.py',
-                     'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py'):
+                     'orca_dock_panel_plugin_any.py', 'orca_inset_plugin_any.py', 'orca_fuzzy_slices_plugin_any.py',
+                     'bisect.py', 'random.py'):
             if not (library / file).is_file():
                 raise SystemExit(f'Missing bundled plugin resource: {file}')
         for script, reference in [('orca.py', 'ios/plugins/orca.py'),
                                   ('orca_inset_plugin_any.py', 'sandboxes/orca_inset_plugin_any.py'),
+                                  ('orca_fuzzy_slices_plugin_any.py', 'sandboxes/orca_fuzzy_slices_plugin_any.py'),
                                   ('orca_dock_panel_plugin_any.py', 'sandboxes/orca_dock_panel_plugin_any.py'),
                                   ('orca_gcode_stamp_plugin_any.py', 'sandboxes/orca_gcode_stamp_plugin_any.py')]:
             if (library / script).read_bytes() != (Path(__file__).resolve().parents[1] / reference).read_bytes():
                 raise SystemExit(f'Unreviewed bundled plugin source: {script}')
         binaries.append(python)
+        for module, binary in extension_binaries.items():
+            if not binary.is_file() or binary.is_symlink() or binary.parent.is_symlink():
+                raise SystemExit(f'Missing or linked Python extension: {module}')
+            with (binary.parent / 'Info.plist').open('rb') as stream:
+                extension = plistlib.load(stream)
+            stub = f'{module}.cpython-313-{args.sdk}.fwork'
+            if (extension.get('CFBundleIdentifier') != f'com.orcaslicer.ios.python.{module.lstrip("_")}'
+                    or extension.get('CFBundleExecutable') != module
+                    or (library / stub).read_text().strip() != f'Frameworks/{module}.framework/{module}'
+                    or (binary.parent / (module + '.origin')).read_text().strip() != 'OrcaPython/' + stub):
+                raise SystemExit(f'Unexpected Python extension identity or import stub: {module}')
+            binaries.append(binary)
+        expected_stubs = {f'{module}.cpython-313-{args.sdk}.fwork' for module in extension_names}
+        stubs = list(library.rglob('*.fwork'))
+        if any(stub.is_symlink() for stub in stubs) or {str(stub.relative_to(library)) for stub in stubs} != expected_stubs:
+            raise SystemExit('Unexpected bundled Python extension import stub')
     linked_python = False
     expected = 'IOS' if args.sdk == 'iphoneos' else 'IOSSIMULATOR'
     for binary in binaries:
@@ -86,7 +109,9 @@ def main():
             # The plugin panel must use the callback API in WebKit.framework.
             if Path(dependency).name == 'libswiftWebKit.dylib':
                 raise SystemExit(f'Unsupported Swift WebKit overlay in {binary.name}: {dependency}')
-            if dependency == python_id and has_python and binary in (executable, python):
+            if binary in extension_binaries.values() and dependency == f'@rpath/{binary.parent.name}/{binary.name}':
+                continue
+            if dependency == python_id and has_python and binary in (executable, python, *extension_binaries.values()):
                 linked_python |= binary == executable
                 continue
             if dependency.startswith(('/System/Library/', '/usr/lib/', '@rpath/libswift')):

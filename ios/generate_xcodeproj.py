@@ -86,6 +86,7 @@ has_calib = CALIB_DIR.is_dir() and any(CALIB_DIR.rglob("*"))
 
 # Small engine data tables used by nozzle validation, flush prediction and mixing.
 engine_resource_folders = []
+python_extensions = ("math", "_random")
 if args.with_bundled_plugins:
     if not args.require_engine:
         parser.error("Bundled plugins require a linked engine for one SDK")
@@ -93,7 +94,8 @@ if args.with_bundled_plugins:
     for asset in ("Python.framework/Python", "Python.framework/Headers/Python.h", "Python.framework/Info.plist",
                   "OrcaPython/encodings/__init__.py", "OrcaPython/LICENSE.txt", "OrcaPython/orca.py",
                   "OrcaPython/orca_gcode_stamp_plugin_any.py", "OrcaPython/orca_dock_panel_plugin_any.py",
-                  "OrcaPython/orca_inset_plugin_any.py"):
+                  "OrcaPython/orca_inset_plugin_any.py", "OrcaPython/orca_fuzzy_slices_plugin_any.py",
+                  *(f"{module}.framework/{module}" for module in python_extensions)):
         if not (resources / asset).is_file():
             parser.error(f"Run scripts/prepare_ios_plugins.py first. Missing {asset}")
     engine_resource_folders.append("OrcaPython")
@@ -628,6 +630,15 @@ if args.with_bundled_plugins:
 {host_build} = {{isa = PBXBuildFile; fileRef = {host}; }};
 {link} = {{isa = PBXBuildFile; fileRef = {runtime}; }};
 {copy} = {{isa = PBXBuildFile; fileRef = {runtime}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }}; }};''')
+    extension_copies = []
+    for module in python_extensions:
+        ref_id = uid("python/extension/" + module)
+        copy_id = uid("python/extension-copy/" + module)
+        ui_section("PBXFileReference", f'{ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; '
+                   f'path = Resources/{module}.framework; sourceTree = "<group>"; }};')
+        ui_section("PBXBuildFile", f'{copy_id} = {{isa = PBXBuildFile; fileRef = {ref_id}; '
+                   'settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };')
+        extension_copies.append(copy_id)
     pbx = pbx.replace("A10000000000000000000001 /* OrcaSlicerApp.swift */,",
                       f"A10000000000000000000001 /* OrcaSlicerApp.swift */, {host}, {panel}, {runtime},", 1)
     pbx = pbx.replace(f'{IDs["swift_app"]} /* OrcaSlicerApp.swift in Sources */,',
@@ -635,7 +646,7 @@ if args.with_bundled_plugins:
     pbx = pbx.replace(f'{IDs["resources"]} /* Resources */,', f'{IDs["resources"]} /* Resources */, {phase},', 1)
     pbx = pbx.replace("/* Begin PBXFrameworksBuildPhase section */", f'''/* Begin PBXCopyFilesBuildPhase section */
 {phase} = {{isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10;
-    files = ({copy},); name = "Embed bundled Python"; runOnlyForDeploymentPostprocessing = 0; }};
+    files = ({copy}, {", ".join(extension_copies)},); name = "Embed bundled Python"; runOnlyForDeploymentPostprocessing = 0; }};
 /* End PBXCopyFilesBuildPhase section */
 /* Begin PBXFrameworksBuildPhase section */''', 1)
     start = pbx.index("files = (", pbx.index("/* Begin PBXFrameworksBuildPhase section */"))

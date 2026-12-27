@@ -16,6 +16,13 @@ The per-job dispatcher runs the plugin on each newly sliced print object at the 
 
 The C embedding test uses an instrumented region provider. The linked simulator batch fixture also compares deposited filament on two cubes before and after enabling the plugin and checks source mesh volume. Passing the embedding test alone does not verify linked slicing.
 
+## Fuzzy Slices
+
+Enable **Fuzzy Slices** in **Process → Post-processing plugins**. The unchanged [desktop script](../../sandboxes/orca_fuzzy_slices_plugin_any.py) deterministically jitters slice contours before walls and infill. Set thickness from 0.01 to 1 mm and point distance from 0.1 to 10 mm. Hole jitter and skipping the first layer are enabled by default. If both layer plugins are enabled, Inset Every Slice runs before Fuzzy Slices. The setting is off by default, device-wide, and independent of imported presets.
+
+The pinned CPython build supplies the reviewed `math` and `_random` standard-library modules as fixed iOS frameworks. The app audit checks their platform, architecture, identity, and bundled import paths. Python receives copies of bounded integer rings and returns replacement coordinates through the job-scoped layer bridge.
+
+
 ## G-code execution
 
 The iOS host loads the packaged interpreter on first use by a background worker. Calls are serialized. The isolated interpreter uses only the application's read-only module directory, ignores Python environment variables and site packages, and writes no bytecode. The packaged compatibility module exposes plugin registration, a configuration string, execution results and the G-code post-processing step. Its context supplies the G-code file, output name, File host and empty object and print references. The embedded host check executes the original desktop sample. The app uses a streaming adapter for G-code Stamp that reads its text settings from the original plugin, limits the comment to one line and preserves the original bytes and line endings when inserting the comment after the first line.
@@ -37,4 +44,4 @@ The staging tool verifies SHA-256 against the pinned [BeeWare Python 3.13 iOS su
 
 ## Remaining compatibility
 
-The Python process shares OrcaSlicer's permissions. Isolation of module discovery provides no sandbox for untrusted code. No plugin code can be supplied via a project file, command line from a preset or Cloud download. Downloaded packages, the user's 18 third-party plugins, Python native wheels, desktop wx panels, geometry hooks beyond the bundled inset capability, other plugin SDK APIs, and dependency management remain unverified or unimplemented. Each can require additional host bindings, replacement UI, a compatible compiled dependency or another reviewed distribution path. The [Apple review guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements) address downloaded executable functionality separately from the technical capability to run bundled Python.
+The Python process shares OrcaSlicer's permissions. Isolation of module discovery provides no sandbox for untrusted code. No plugin code can be supplied via a project file, command line from a preset or Cloud download. Downloaded packages, the user's 18 third-party plugins, Python native wheels, desktop wx panels, geometry hooks beyond the two bundled layer capabilities, other plugin SDK APIs, and dependency management remain unverified or unimplemented. Each can require additional host bindings, replacement UI, a compatible compiled dependency or another reviewed distribution path. The [Apple review guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements) address downloaded executable functionality separately from the technical capability to run bundled Python.
