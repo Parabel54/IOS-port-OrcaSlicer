@@ -55,6 +55,14 @@ class SimulatorRuntimeTests(unittest.TestCase):
         self.assertEqual(fallback.returncode, 0, fallback.stderr)
         self.assertEqual(fallback.stdout.strip(), self.runtime('18.6')['identifier'])
 
+    def test_prefers_general_image_to_iphone_specific_runtime(self):
+        general = self.runtime('27.2')
+        specific = dict(general, identifier=general['identifier'] + '-iPhone19-4')
+        for rows in ([general, specific], [specific, general]):
+            selected = self.select('27.2', rows)
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(selected.stdout.strip(), general['identifier'])
+
     def test_ios27_prefers_iphone15_and_logs_an_actual_supported_fallback(self):
         prefix = "com.apple.CoreSimulator.SimDeviceType."
         runtime = self.runtime("27.2")

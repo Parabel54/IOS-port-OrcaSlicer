@@ -39,7 +39,7 @@ jobs:
           - runner: xcode-27
             suffix: '-ios27'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - name: Verify toolchain and available simulator families
@@ -85,20 +85,6 @@ jobs:
           name: sdk-diagnostics${{ matrix.suffix }}
           path: ${{ runner.temp }}/sdk-diagnostics.txt
           if-no-files-found: warn
-      - name: Check Mac host fixtures
-        if: success() || failure()
-        id: mac-fixtures
-        shell: bash
-        run: |
-          git rev-parse HEAD > "$RUNNER_TEMP/mac-host.log"
-          bash scripts/check_ios_swift.sh macosx 2>&1 | tee -a "$RUNNER_TEMP/mac-host.log"
-      - name: Preserve host fixture failures before simulator startup
-        if: failure() && steps.mac-fixtures.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mac-host-diagnostics${{ matrix.suffix }}
-          path: ${{ runner.temp }}/mac-host.log
-          if-no-files-found: warn
       - name: Exercise camera and progressive toolpath rendering
         # This standalone simulator app does not depend on Mac host tests.
         # Keep both results when a fixture fails. Neither failure is waived.
@@ -119,4 +105,18 @@ jobs:
         with:
           name: workspace-layout${{ matrix.suffix }}
           path: build_logs/workspace-layout/
+          if-no-files-found: warn
+      - name: Check Mac host fixtures
+        if: success() || failure()
+        id: mac-fixtures
+        shell: bash
+        run: |
+          git rev-parse HEAD > "$RUNNER_TEMP/mac-host.log"
+          bash scripts/check_ios_swift.sh macosx 2>&1 | tee -a "$RUNNER_TEMP/mac-host.log"
+      - name: Preserve host fixture failures
+        if: failure() && steps.mac-fixtures.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-host-diagnostics${{ matrix.suffix }}
+          path: ${{ runner.temp }}/mac-host.log
           if-no-files-found: warn

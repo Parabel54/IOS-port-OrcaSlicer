@@ -40,7 +40,11 @@ rows = [r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"]
         and r["version"].split(".")[0] == sdk[0]]
 if not rows:
     raise SystemExit("No available simulator runtime matches selected iOS SDK " + sys.argv[1])
-rows.sort(key=lambda r: (r["version"] == sys.argv[1], tuple(map(int, r["version"].split(".")))))
+# Xcode 27 can list a hardware-specific image alongside the same
+# general runtime. Prefer the latter for phone and tablet coverage.
+def general(runtime):
+    return all(part.isdigit() for part in runtime["identifier"].split("iOS-", 1)[1].split("-"))
+rows.sort(key=lambda r: (r["version"] == sys.argv[1], tuple(map(int, r["version"].split("."))), general(r)))
 print(rows[-1]["identifier"])
 ' "$1"
 }

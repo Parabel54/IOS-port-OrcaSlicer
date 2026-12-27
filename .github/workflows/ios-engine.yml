@@ -64,6 +64,8 @@ jobs:
       - name: Check project generation
         run: python3 -m unittest discover -s scripts/tests -p test_ios_project.py -v
       - name: Check Swift and C interface
+        env:
+          ORCA_IOS_SKIP_HOST_FIXTURES: '1'
         run: bash scripts/check_ios_swift.sh "${{ matrix.sdk }}"
       - name: Identify Apple toolchain
         id: toolchain
@@ -182,6 +184,9 @@ jobs:
           name: OrcaSlicer-${{ matrix.sdk }}${{ matrix.suffix }}
           path: build-artifacts/
           if-no-files-found: error
+      - name: Check Mac host fixtures
+        if: success() || failure()
+        run: bash scripts/check_ios_swift.sh macosx
       - name: Preserve build logs
         if: always()
         uses: actions/upload-artifact@v4
