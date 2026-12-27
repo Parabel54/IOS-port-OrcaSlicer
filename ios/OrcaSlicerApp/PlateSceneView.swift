@@ -2412,6 +2412,7 @@ struct GCodePathGeometry {
     var featureNames: [String] = []
     var toolIDs: [Int] = []
     var filamentIDs: [Int] = []
+    var filamentPalette: [Int: UInt32] = [:]
     var centerOfGravity: SCNVector3?
     var boundsMin: SIMD3<Float>?
     var boundsMax: SIMD3<Float>?
@@ -2581,7 +2582,7 @@ struct GCodePathGeometry {
         }
         return GCodePathGeometry(
             segments: out, zMin: zMin, zMax: zMax,
-            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, centerOfGravity: centerOfGravity, boundsMin: boundsMin, boundsMax: boundsMax
+            feedMin: feedMin, feedMax: feedMax, widthRange: widthRange, layerHeightRange: layerHeightRange, defaultWidth: defaultWidth, metricRanges: metricRanges, featureNames: featureNames, toolIDs: toolIDs, filamentIDs: filamentIDs, filamentPalette: filamentPalette, centerOfGravity: centerOfGravity, boundsMin: boundsMin, boundsMax: boundsMax
         )
     }
 
@@ -2826,9 +2827,14 @@ struct GCodePathGeometry {
               clipped.segments.allSatisfy({ $0.points.allSatisfy({ $0.z >= 1 && $0.z <= 1.5 }) }) else { return false }
         let bead = Segment(points: [SCNVector3(0, 0, 1), SCNVector3(10, 0, 1)],
                            feature: "Outer wall", width: 0.45, feedrate: 1200, height: 0.3)
-        let support = Segment(points: [SCNVector3(0, 0, 0.2), SCNVector3(10, 0, 0.2)], feature: "Support", width: 0.4, feedrate: 1200, height: 0.2)
-        let supportPaths = GCodePathGeometry(segments: [support]).filtered(maxZ: 0.2, enabledMoves: [.extrude])
-        guard supportPaths.segments.count == 1,
+        let support = Segment(points: [SCNVector3(0, 0, 0.2), SCNVector3(10, 0, 0.2)], feature: "Support", width: 0.4,
+                              feedrate: 1200, height: 0.2, metrics: Metrics(rgba: 0x15a5d9ff))
+        var supportSource = GCodePathGeometry(segments: [support])
+        supportSource.prepareColorRanges()
+        let supportPaths = supportSource.filtered(maxZ: 0.2, enabledMoves: [.extrude])
+        guard supportPaths.segments.count == 1, supportPaths.filamentPalette == [0: 0x15a5d9ff],
+              supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .filament)),
+              !supportPaths.color(for: support, mode: .summary).isEqual(supportPaths.color(for: support, mode: .feature)),
               !supportPaths.makeNode(color: .white).childNodes.isEmpty,
               !supportPaths.makeNode(color: .white, lightweight: true).childNodes.isEmpty else { return false }
         let compact = GCodePathGeometry(segments: [bead]).makeNode(color: .white, lightweight: true)
@@ -2965,14 +2971,17 @@ struct GCodePathGeometry {
     }
 
     mutating func prepareColorRanges() {
-        var features = Set<String>(), tools = Set<Int>(), filaments = Set<Int>()
+        var features = Set<String>(), tools = Set<Int>()
+        filamentPalette.removeAll(keepingCapacity: true)
         var weighted = SIMD3<Double>.zero, mass = 0.0
         var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var high = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         // Same model-only exclusions as libvgcode's center-of-gravity marker.
         let excluded: Set<String> = ["Skirt", "Brim", "Support", "Support interface", "Support transition", "Prime tower", "Custom"]
         for seg in segments where seg.kind == .extrude {
-            features.insert(seg.feature); tools.insert(seg.metrics.tool); filaments.insert(seg.metrics.colorID)
+            features.insert(seg.feature)
+            tools.insert(seg.metrics.tool)
+            filamentPalette[seg.metrics.colorID] = seg.metrics.rgba
             for p in seg.points {
                 let value = SIMD3<Float>(p.x, p.y, p.z)
                 low = simd_min(low, value); high = simd_max(high, value)
@@ -2985,7 +2994,7 @@ struct GCodePathGeometry {
                 mass += weight
             }
         }
-        featureNames = features.sorted(); toolIDs = tools.sorted(); filamentIDs = filaments.sorted()
+        featureNames = features.sorted(); toolIDs = tools.sorted(); filamentIDs = filamentPalette.keys.sorted()
         boundsMin = low.x <= high.x ? low : nil
         boundsMax = low.x <= high.x ? high : nil
         if mass > 0 {
@@ -3014,17 +3023,24 @@ struct GCodePathGeometry {
         }
     }
 
+    static func filamentSwatch(_ rgba: UInt32) -> UIColor {
+        UIColor(red: CGFloat((rgba >> 24) & 255) / 255,
+                green: CGFloat((rgba >> 16) & 255) / 255,
+                blue: CGFloat((rgba >> 8) & 255) / 255, alpha: 1)
+    }
+
+    static func toolSwatch(_ index: Int) -> UIColor {
+        gradientColor(t: Float(index % 8) / 7)
+    }
+
     func color(for seg: Segment, mode: ColorMode) -> UIColor {
         if seg.kind != .extrude { return Self.color(for: seg.feature) }
         switch mode {
-        case .feature, .summary: return Self.color(for: seg.feature)
-        case .filament:
-            let rgba = seg.metrics.rgba
-            return UIColor(red: CGFloat((rgba >> 24) & 255) / 255,
-                green: CGFloat((rgba >> 16) & 255) / 255,
-                blue: CGFloat((rgba >> 8) & 255) / 255, alpha: 1)
+        case .feature: return Self.color(for: seg.feature)
+        case .summary, .filament:
+            return Self.filamentSwatch(seg.metrics.rgba)
         case .tool:
-            return Self.gradientColor(t: Float(seg.metrics.tool % 8) / 7)
+            return Self.toolSwatch(seg.metrics.tool)
         default: break
         }
         let range = colorRange(for: mode)

@@ -3162,6 +3162,9 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
 
     size_t filament_count = config.filament_diameter.values.size();
     m_result.filaments_count = filament_count;
+    m_result.extruder_colors = config.filament_colour.values;
+    m_result.extruder_colors.resize(filament_count, "#FF8000");
+    std::replace(m_result.extruder_colors.begin(), m_result.extruder_colors.end(), std::string{}, std::string{"#FF8000"});
 
     // On SEMM printers using Type 2 wipe tower with filament ramming (e.g. Prusa MMU),
     // filaments are parked in the cooling tube and oscillate during cooling/stamping/loading.
@@ -3604,26 +3607,10 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
         }
     }
 
-    // BBS
-    const ConfigOptionStrings* filament_colour = config.option<ConfigOptionStrings>("filament_colour");
-    if (filament_colour != nullptr && filament_colour->values.size() == m_result.extruder_colors.size()) {
-        for (size_t i = 0; i < m_result.extruder_colors.size(); ++i) {
-            if (m_result.extruder_colors[i].empty())
-                m_result.extruder_colors[i] = filament_colour->values[i];
-        }
-    }
-
-    if (m_result.extruder_colors.size() < m_result.filaments_count) {
-        for (size_t i = m_result.extruder_colors.size(); i < m_result.filaments_count; ++i) {
-            m_result.extruder_colors.emplace_back(std::string());
-        }
-    }
-
-    // replace missing values with default
-    for (size_t i = 0; i < m_result.extruder_colors.size(); ++i) {
-        if (m_result.extruder_colors[i].empty())
-            m_result.extruder_colors[i] = "#FF8000";
-    }
+    const auto* filament_colour = config.option<ConfigOptionStrings>("filament_colour");
+    m_result.extruder_colors = filament_colour ? filament_colour->values : std::vector<std::string>{};
+    m_result.extruder_colors.resize(m_result.filaments_count, "#FF8000");
+    std::replace(m_result.extruder_colors.begin(), m_result.extruder_colors.end(), std::string{}, std::string{"#FF8000"});
 
     m_extruder_colors.resize(m_result.extruder_colors.size());
     for (size_t i = 0; i < m_result.extruder_colors.size(); ++i) {

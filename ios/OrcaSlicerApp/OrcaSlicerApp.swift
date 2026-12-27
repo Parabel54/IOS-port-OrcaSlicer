@@ -3781,6 +3781,14 @@ struct OrcaRootView: View {
             .accessibilityLabel(visible ? Text("Hide \(name)") : Text("Show \(name)"))
     }
 
+    private func previewSwatchLabel(_ name: LocalizedStringKey, color: UIColor) -> some View {
+        Label { Text(name) } icon: {
+            Circle().fill(Color(uiColor: color))
+                .overlay(Circle().stroke(.secondary, lineWidth: 1))
+                .frame(width: 17, height: 17)
+        }
+    }
+
     private func lineTypeName(_ name: String) -> some View {
         Label { Text(name).lineLimit(2) } icon: {
             Circle().fill(Color(uiColor: GCodePathGeometry.color(for: name))).frame(width: 8, height: 8)
@@ -4015,18 +4023,23 @@ struct OrcaRootView: View {
                 }.accessibilityIdentifier("preview-options")
                 DisclosureGroup("Filaments and tools") {
                     ForEach(geometry.toolIDs, id: \.self) { tool in
-                        Toggle("Tool \(tool + 1)", isOn: Binding(get: { !engine.previewHiddenTools.contains(tool) }, set: { visible in
+                        Toggle(isOn: Binding(get: { !engine.previewHiddenTools.contains(tool) }, set: { visible in
                             if visible { engine.previewHiddenTools.remove(tool) }
                             else { engine.previewHiddenTools.insert(tool) }
                             engine.requestPreviewLayer()
-                        }))
+                        })) {
+                            previewSwatchLabel("Tool \(tool + 1)", color: GCodePathGeometry.toolSwatch(tool))
+                        }
                     }
                     ForEach(geometry.filamentIDs, id: \.self) { filament in
-                        Toggle("Filament \(filament + 1)", isOn: Binding(get: { !engine.previewHiddenFilaments.contains(filament) }, set: { visible in
+                        Toggle(isOn: Binding(get: { !engine.previewHiddenFilaments.contains(filament) }, set: { visible in
                             if visible { engine.previewHiddenFilaments.remove(filament) }
                             else { engine.previewHiddenFilaments.insert(filament) }
                             engine.requestPreviewLayer()
-                        }))
+                        })) {
+                            let color = geometry.filamentPalette[filament].map(GCodePathGeometry.filamentSwatch)
+                            previewSwatchLabel("Filament \(filament + 1)", color: color ?? .secondaryLabel)
+                        }
                     }
                     if let stats = engine.previewStatistics {
                         ForEach(stats.filaments) { filament in

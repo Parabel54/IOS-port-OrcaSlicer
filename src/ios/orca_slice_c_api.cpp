@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include <fstream>
 #include <iterator>
@@ -30,6 +31,7 @@
 #include <string>
 #include <utility>
 
+#include "libslic3r/Color.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Emboss.hpp"
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
@@ -348,6 +350,15 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     std::array<float, erCount> role_times{};
     std::array<bool, erCount> role_present{};
     float vertex_time = 0.f;
+    constexpr uint32_t fallback_color = 0x009688ff;
+    std::vector<uint32_t> colors(result.extruder_colors.size(), fallback_color);
+    const auto color_byte = [](float channel) { return uint32_t(std::lround(channel * 255.f)); };
+    for (size_t i = 0; i < colors.size(); ++i) {
+        ColorRGBA color;
+        if (decode_color(result.extruder_colors[i], color))
+            colors[i] = (color_byte(color.r()) << 24) | (color_byte(color.g()) << 16) |
+                        (color_byte(color.b()) << 8) | color_byte(color.a());
+    }
     // Preserve the desktop processor's complete motion and event stream.
     // SceneKit batches these into shared-material geometry on the Swift side;
     // dropping moves here leaves holes and can erase whole fine-detail layers.
@@ -383,16 +394,7 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
         if (move.type == EMoveType::Noop)
             continue;
         const auto &end = move.position;
-        uint32_t rgba = 0x009688ff;
-        if (size_t(move.cp_color_id) < result.extruder_colors.size()) {
-            const auto &hex = result.extruder_colors[move.cp_color_id];
-            if (hex.size() == 7 && hex.front() == '#') {
-                char *end_hex = nullptr;
-                const auto rgb = std::strtoul(hex.c_str() + 1, &end_hex, 16);
-                if (end_hex == hex.c_str() + hex.size())
-                    rgba = (uint32_t(rgb) << 8) | 0xff;
-            }
-        }
+        const uint32_t rgba = move.cp_color_id < colors.size() ? colors[move.cp_color_id] : fallback_color;
         s->preview_segments.push_back({start.x(), start.y(), start.z(),
             end.x(), end.y(), end.z(), extrusion ? move.width : 0.f,
             move.feedrate * 60.f, int(move.extrusion_role), extrusion ? 0 : 1,
