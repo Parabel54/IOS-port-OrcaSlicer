@@ -28,6 +28,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <mutex>
@@ -5757,6 +5758,16 @@ int orca_session_save_user_printer(orca_session_t *s, const char *name)
     }
 }
 
+static void write_legacy_user_profile(const DynamicPrintConfig &config, const fs::path &path, const std::string &name)
+{
+    // The path overload logs write errors without returning them. Publish a
+    // selection only after the complete preset has reached disk.
+    std::ostringstream contents;
+    config.save_to_json(contents, name, "User", SoftFever_VERSION);
+    if (const std::error_code error = write_file_atomically(path.string(), contents.str()))
+        throw std::system_error(error, "Could not write user preset");
+}
+
 int orca_session_save_user_process(orca_session_t *s, const char *name)
 {
     if (!s || !name || !*name)
@@ -5772,10 +5783,9 @@ int orca_session_save_user_process(orca_session_t *s, const char *name)
             return -2;
         }
         fs::path path = dir / (safe + ".json");
-        // Official DynamicPrintConfig::save_to_json
         DynamicPrintConfig scoped;
         scoped.apply_only(s->config, Preset::print_options(), true);
-        scoped.save_to_json(path.string(), safe, "User", SoftFever_VERSION);
+        write_legacy_user_profile(scoped, path, safe);
         s->scan_user_process_presets();
         s->refresh_name_caches();
         s->selected_process_cache = safe;
@@ -5822,7 +5832,7 @@ int orca_session_save_user_filament(orca_session_t *s, const char *name)
         DynamicPrintConfig scoped;
         scoped.apply_only(s->config, Preset::filament_options(), true);
         normalize_first_filament(scoped, s->config);
-        scoped.save_to_json(path.string(), safe, "User", SoftFever_VERSION);
+        write_legacy_user_profile(scoped, path, safe);
         s->scan_user_filament_presets();
         s->refresh_name_caches();
         s->selected_filament_cache = safe;

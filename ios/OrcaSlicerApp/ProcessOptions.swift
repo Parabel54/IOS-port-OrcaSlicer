@@ -2160,29 +2160,38 @@ struct NativeProcessingPanel: View {
     @ObservedObject var engine: OrcaEngine
     @State private var commands = ""
     @State private var message = ""
+    private func applyScripts() {
+        let lines = commands.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard engine.applyConfigOption(key: "post_process", value: NativePostProcessing.serializeCommands(lines)) else {
+            message = engine.lastMessage
+            return
+        }
+        if engine.userProcessNames.contains(engine.selectedProcess) {
+            _ = engine.saveUserProcess(name: engine.selectedProcess)
+            message = engine.lastMessage
+        } else {
+            message = String(localized: "Applied to this session. Save a user process preset to keep the change.")
+        }
+    }
+
     var body: some View {
         Form {
             Section("G-code post-processing") {
                 Text("Hooks run after slicing, before sharing or sending G-code.")
                 TextField("Scripts (one command per line)", text: $commands, axis: .vertical)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Apply") {
-                    let lines = commands.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    let value = NativePostProcessing.serializeCommands(lines)
-                    if engine.applyConfigOption(key: "post_process", value: value) { message = "Saved to the current process preset." }
-                    else { message = engine.lastMessage }
-                }
+                Button("Apply") { applyScripts() }
                 Button("Use Zmod preprocessing") {
                     commands = "zmod-preprocess.py"
-                    if engine.applyConfigOption(key: "post_process", value: commands) { message = "Zmod enabled. Save the process preset to keep this setting." }
-                    else { message = engine.lastMessage }
+                    applyScripts()
                 }
                 Button("Disable scripts") {
                     commands = ""
-                    _ = engine.applyConfigOption(key: "post_process", value: commands)
-                    message = engine.lastMessage
+                    applyScripts()
                 }
-            }
+                if !message.isEmpty { Text(message).font(.caption) }
+            }.disabled(engine.sessionBusy || engine.presetsLoading || engine.sliceRunning)
             Section("Zmod · native implementation") {
                 Text("Adds MD5 and filament metadata. Object outlines use the upstream 0.2 mm simplification default. Existing Python and compiled Zmod command paths resolve to this implementation.")
                 Text("Supported arguments: --no-simplify-objects, --simplify-objects <mm>.")
@@ -2195,7 +2204,6 @@ struct NativeProcessingPanel: View {
             Section("Desktop plugin compatibility") {
                 Text("Cloud packages, arbitrary scripts and desktop libraries cannot run here. Unsupported script commands stop export with an error.")
             }
-            if !message.isEmpty { Text(message).font(.caption) }
         }.navigationTitle("Post-processing plugins")
             .onAppear { commands = engine.postProcessingScripts().joined(separator: "\n") }
     }

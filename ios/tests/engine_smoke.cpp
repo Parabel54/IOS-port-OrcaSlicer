@@ -3510,11 +3510,38 @@ int main(int argc, char **argv)
     // A filament snapshot must never overwrite process settings, including after
     // recreating the session and reading old on-disk user presets.
     if (!require(orca_session_set_option(session.get(), "layer_height", "0.12") == 0 &&
+                 orca_session_set_option(session.get(), "post_process", "zmod-preprocess.py") == 0 &&
                  orca_session_save_user_process(session.get(), "Mobile+ Fine") == 0, "save process with sanitized name") ||
         !require(std::string(orca_session_selected_process(session.get())) == "Mobile_ Fine", "canonical saved process name") ||
-        !require(orca_session_set_option(session.get(), "layer_height", "0.28") == 0 &&
+        !require(orca_session_set_option(session.get(), "post_process", "") == 0 &&
+                 orca_session_set_option(session.get(), "layer_height", "0.28") == 0 &&
                  orca_session_set_option(session.get(), "nozzle_temperature", "235") == 0 &&
                  orca_session_save_user_filament(session.get(), "Mobile+ PLA") == 0, "save filament independently")) return 17;
+    {
+        const std::filesystem::path root(data_dir + "/user_presets");
+        const auto blocked_process = root / "process" / "Unavailable Process.json";
+        const auto blocked_filament = root / "filament" / "Unavailable Filament.json";
+        // A directory at the final filename causes a deterministic I/O refusal,
+        // even when the integration runner can bypass file permission checks.
+        std::filesystem::create_directory(blocked_process);
+        std::filesystem::create_directory(blocked_filament);
+        const std::string selected_process = orca_session_selected_process(session.get());
+        const std::string selected_filament = orca_session_selected_filament(session.get());
+        const int processes = orca_session_user_process_count(session.get());
+        const int filaments = orca_session_user_filament_count(session.get());
+        if (!require(orca_session_save_user_process(session.get(), "Unavailable Process") < 0 &&
+                     std::string(orca_session_last_error(session.get())).find("Could not write user preset") != std::string::npos &&
+                     selected_process == orca_session_selected_process(session.get()) &&
+                     processes == orca_session_user_process_count(session.get()),
+                     "an unwritable process target reports failure and preserves the selection") ||
+            !require(orca_session_save_user_filament(session.get(), "Unavailable Filament") < 0 &&
+                     std::string(orca_session_last_error(session.get())).find("Could not write user preset") != std::string::npos &&
+                     selected_filament == orca_session_selected_filament(session.get()) &&
+                     filaments == orca_session_user_filament_count(session.get()),
+                     "an unwritable filament target reports failure and preserves the selection")) return 17;
+        std::filesystem::remove(blocked_process);
+        std::filesystem::remove(blocked_filament);
+    }
     if (!require(orca_session_export_config(session.get(),
                  (data_dir + "/user_presets/filament/Legacy Full Filament.json").c_str()) == 0,
                  "write legacy full-snapshot filament fixture")) return 17;
@@ -3554,6 +3581,9 @@ int main(int argc, char **argv)
     char restored_value[4096] = {};
     if (!require(orca_session_get_option(reopened.get(), "printable_height", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value) == "217", "saved printer height survives a fresh session") ||
+        !require(orca_session_post_process_count(reopened.get()) == 1 &&
+                 std::string(orca_session_post_process_script(reopened.get(), 0)) == "zmod-preprocess.py",
+                 "Zmod command survives a fresh session and filament restore") ||
         !require(orca_session_get_option(reopened.get(), "layer_height", restored_value, sizeof(restored_value)) == 0 &&
                  std::string(restored_value) == "0.12", "filament restore preserves process height") ||
         !require(orca_session_get_option(reopened.get(), "nozzle_temperature", restored_value, sizeof(restored_value)) == 0 &&
