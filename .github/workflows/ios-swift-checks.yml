@@ -14,6 +14,8 @@ on:
       - 'sandboxes/orca_inset_plugin_any.py'
       - 'scripts/test_ios_preview.sh'
       - 'scripts/check_ios_preview_receipt.py'
+      - 'scripts/test_ios_workspace_layout.sh'
+      - 'scripts/check_ios_workspace_layout.py'
       - 'scripts/ios_simulator_helpers.sh'
       - 'scripts/tests/test_ios*.py'
       - '.github/workflows/ios-swift-checks.yml'
@@ -83,6 +85,8 @@ jobs:
         # This standalone simulator app does not depend on Mac host tests.
         # Keep both results when a fixture fails. Neither failure is waived.
         if: success() || failure()
+        env:
+          ORCA_IOS_WORKSPACE_LAYOUT: ${{ matrix.runner == 'xcode-27' && '1' || '0' }}
         run: bash scripts/test_ios_preview.sh
       - name: Preserve renderer evidence
         if: always()
@@ -90,4 +94,11 @@ jobs:
         with:
           name: preview-renderer${{ matrix.suffix }}
           path: build_logs/preview-renderer/
+          if-no-files-found: warn
+      - name: Preserve iOS 27 SwiftUI workspace evidence
+        if: always() && matrix.runner == 'xcode-27'
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-layout-ios27
+          path: build_logs/workspace-layout/
           if-no-files-found: warn

@@ -29,6 +29,16 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps({
 PYINFO
 RUNTIME_DIR="$(mktemp -d)"
 trap 'rm -rf "$RUNTIME_DIR"' EXIT
+layout_requested=0
+if [[ "${ORCA_IOS_WORKSPACE_LAYOUT:-0}" == 1 && "$SDK_VERSION" == 27.* ]]; then
+  layout_requested=1
+fi
+# Keep build failures observable without preventing the unlinked workspace
+# from using the same simulator when this opt-in check is requested.
+set +e
+(
+trap - EXIT
+set -e
 ios_test_run 180 python3 "$ROOT/scripts/prepare_ios_plugins.py" iphonesimulator "$ARCH" "$RUNTIME_DIR"
 mkdir -p "$APP/Frameworks"
 ditto "$RUNTIME_DIR/OrcaPython" "$APP/OrcaPython"
@@ -50,6 +60,10 @@ ios_test_run 240 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-ver
 codesign --force --sign - "$APP"
 otool -L "$APP/PreviewSmoke" > "$TEST_DIR/libraries.log"
 python3 "$ROOT/scripts/audit_ios_app.py" "$APP" iphonesimulator --arch "$ARCH" --require-plugins
+)
+renderer_build_status=$?
+set -e
+if (( renderer_build_status != 0 && layout_requested == 0 )); then exit "$renderer_build_status"; fi
 RUNTIME="$(ios_test_runtime "$SDK_VERSION")"
 PHONE="$(ios_test_phone "$RUNTIME")"
 {
@@ -61,6 +75,23 @@ PHONE="$(ios_test_phone "$RUNTIME")"
   uname -m
 } | tee "$TEST_DIR/simulator-target.txt"
 DEVICE="$(ios_test_run 120 xcrun simctl create OrcaPreviewSmoke "$PHONE" "$RUNTIME")"
+record_renderer_failure() {
+  if [[ -n "${APP_DATA:-}" ]]; then
+    for file in preview-renderer.json layered-beads.png "${frames[@]}"; do
+      if [[ -f "$APP_DATA/tmp/$file" ]]; then cp "$APP_DATA/tmp/$file" "$TEST_DIR/" || true; fi
+    done
+  fi
+  ios_test_run 30 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/failure.png" >/dev/null 2>&1 || true
+  ios_test_run 30 xcrun simctl spawn "$DEVICE" log show --last 8m --style compact \
+    --predicate 'eventMessage CONTAINS[c] "PreviewSmoke" OR eventMessage CONTAINS[c] "com.orcaslicer.preview-smoke"' \
+    > "$TEST_DIR/lifecycle.log" 2>&1 || true
+  for report in "$HOME"/Library/Logs/DiagnosticReports/PreviewSmoke*.ips \
+                "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data"/Library/Logs/CrashReporter/PreviewSmoke*.ips; do
+    if [[ -f "$report" && "$report" -nt "$APP/PreviewSmoke" ]]; then cp "$report" "$TEST_DIR/" || true; fi
+  done
+}
+# Registered by the parent EXIT trap. Only the renderer subshell resets its trap.
+# shellcheck disable=SC2329
 cleanup() {
   test_exit=$?
   rm -rf "$RUNTIME_DIR"
@@ -71,20 +102,8 @@ cleanup() {
       if [[ -f "$APP_DATA/tmp/$file" ]]; then cp "$APP_DATA/tmp/$file" "$TEST_DIR/" || true; fi
     done
   fi
-  if [[ "$test_exit" != 0 ]]; then
-    if [[ -n "${APP_DATA:-}" ]]; then
-      for file in preview-renderer.json layered-beads.png "${frames[@]}"; do
-        if [[ -f "$APP_DATA/tmp/$file" ]]; then cp "$APP_DATA/tmp/$file" "$TEST_DIR/" || true; fi
-      done
-    fi
-    ios_test_run 30 xcrun simctl io "$DEVICE" screenshot "$TEST_DIR/failure.png" >/dev/null 2>&1 || true
-    ios_test_run 30 xcrun simctl spawn "$DEVICE" log show --last 8m --style compact \
-      --predicate 'eventMessage CONTAINS[c] "PreviewSmoke" OR eventMessage CONTAINS[c] "com.orcaslicer.preview-smoke"' \
-      > "$TEST_DIR/lifecycle.log" 2>&1 || true
-    for report in "$HOME"/Library/Logs/DiagnosticReports/PreviewSmoke*.ips \
-                  "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data"/Library/Logs/CrashReporter/PreviewSmoke*.ips; do
-      if [[ -f "$report" && "$report" -nt "$APP/PreviewSmoke" ]]; then cp "$report" "$TEST_DIR/" || true; fi
-    done
+  if (( renderer_build_status == 0 && ${renderer_status:-$test_exit} != 0 )) && [[ "${renderer_failure_recorded:-0}" == 0 ]]; then
+    record_renderer_failure
   fi
   ios_test_run 20 xcrun simctl shutdown "$DEVICE" >/dev/null 2>&1 || true
   ios_test_run 20 xcrun simctl delete "$DEVICE" >/dev/null 2>&1 || true
@@ -92,11 +111,21 @@ cleanup() {
 trap cleanup EXIT
 ios_test_run 120 xcrun simctl boot "$DEVICE"
 ios_test_run 360 xcrun simctl bootstatus "$DEVICE" -b 2>&1 | tee "$TEST_DIR/boot.log"
+# Preserve both results when a renderer check fails after the shared boot.
+# Keep errexit enabled inside each test rather than suppressing its failures
+# through a conditional around the renderer commands.
+set +e
+renderer_status="$renderer_build_status"
+if (( renderer_build_status == 0 )); then
+(
+trap - EXIT
+set -e
 ios_test_run 240 xcrun simctl install "$DEVICE" "$APP" 2>&1 | tee "$TEST_DIR/install.log"
 # Resolve the installation while the simulator is idle. Avoid making the
 # renderer receipt depend on another simctl call during a cold Metal launch.
 APP_DATA="$(ios_test_run 120 xcrun simctl get_app_container "$DEVICE" com.orcaslicer.preview-smoke data)"
 [[ -d "$APP_DATA" ]]
+printf '%s\n' "$APP_DATA" > "$RUNTIME_DIR/renderer-container"
 SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 SIMCTL_CHILD_ORCA_GRAPHICS_SOURCE="$SOURCE_COMMIT" \
   ios_test_run 90 xcrun simctl launch --stdout="$APP_DATA/tmp/renderer.out" --stderr="$APP_DATA/tmp/renderer.err" \
@@ -135,3 +164,22 @@ ios_test_run 20 python3 "$ROOT/scripts/check_ios_preview_receipt.py" \
   "$TEST_DIR/preview-renderer.json" "$SOURCE_COMMIT"
 # A receipt must come from a still-running app, not a process that crashed later.
 ios_test_run 90 xcrun simctl terminate "$DEVICE" com.orcaslicer.preview-smoke
+)
+renderer_status=$?
+fi
+if [[ -f "$RUNTIME_DIR/renderer-container" ]]; then
+  APP_DATA="$(cat "$RUNTIME_DIR/renderer-container")"
+fi
+layout_status=0
+if (( layout_requested )); then
+  if (( renderer_status != 0 && renderer_build_status == 0 )); then
+    record_renderer_failure
+    renderer_failure_recorded=1
+    ios_test_run 20 xcrun simctl terminate "$DEVICE" com.orcaslicer.preview-smoke >/dev/null 2>&1 || true
+  fi
+  bash "$ROOT/scripts/test_ios_workspace_layout.sh" "$DEVICE" "$RUNTIME" "$PHONE"
+  layout_status=$?
+fi
+set -e
+if (( renderer_status != 0 )); then exit "$renderer_status"; fi
+exit "$layout_status"

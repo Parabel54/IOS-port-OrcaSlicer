@@ -1786,6 +1786,23 @@ final class OrcaEngine: ObservableObject {
         }
     }
 
+    #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+    @MainActor
+    func installLayoutSmokeModel(_ model: MeshGeometry) {
+        modelName = "Synthetic overhang"
+        objectNames = ["Synthetic overhang"]
+        objectInstanceCounts = [1]
+        objectCount = 1
+        mesh = model
+        objectMeshes = [model]
+        hasModel = true
+        selectedObjectIndex = 0
+        modelMinZ = model.min.z
+        modelMaxZ = model.max.z
+        meshRevision += 1
+    }
+    #endif
+
     @Published private(set) var meshRevision = 0
     private var prepareObjectLabelCache: [PrepareObjectLabel]?
 

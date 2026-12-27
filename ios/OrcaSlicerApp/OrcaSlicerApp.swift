@@ -12,6 +12,9 @@ import UIKit
 @main
 struct OrcaSlicerApp: App {
     init() {
+        #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+        if WorkspaceLayoutSmoke.requested { OrcaEngine.wizardCompleted = true }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("--test-document-import") {
             OrcaEngine.wizardCompleted = true
         }
@@ -126,6 +129,10 @@ struct OrcaRootView: View {
     @State private var status = ""
     @State private var isSlicing = false
     @State private var mainTab: MainTab = .prepare
+    #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+    @State private var layoutSmokeSize: CGSize = .zero
+    @State private var layoutSmokeDeviceSize: CGSize = .zero
+    #endif
     /// Prepare: pan on plate moves selection (disables camera orbit while on)
     @State private var moveMode = false
 
@@ -273,6 +280,15 @@ struct OrcaRootView: View {
                     tabBar.fixedSize(horizontal: false, vertical: true).layoutPriority(2)
                     if mainTab == .device {
                         NavigationStack { devicePlaceholder }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+                            .background {
+                                GeometryReader { deviceSpace in
+                                    Color.clear
+                                        .onAppear { layoutSmokeDeviceSize = deviceSpace.size }
+                                        .onChange(of: deviceSpace.size) { layoutSmokeDeviceSize = $0 }
+                                }
+                            }
+                        #endif
                     } else {
                         HStack(spacing: 0) {
                             // Available bounds also cover iPad split view and Stage Manager.
@@ -345,6 +361,9 @@ struct OrcaRootView: View {
     }
 
     private func recordWorkspaceLayout(_ size: CGSize) {
+        #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+        if WorkspaceLayoutSmoke.requested { layoutSmokeSize = size }
+        #endif
         guard ProcessInfo.processInfo.arguments.contains("--test-view-metadata") else { return }
         let data: [String: Any] = ["width": size.width, "height": size.height,
                                   "sidebar": size.width >= 860 && size.height >= 500 && sidebarVisible]
@@ -614,6 +633,9 @@ struct OrcaRootView: View {
             if phase != .active { engine.pauseToolheadPlayback() }
         }
         .onDisappear { engine.pauseToolheadPlayback() }
+        #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+        .task { await runWorkspaceLayoutSmoke() }
+        #endif
         .task(id: cloudAccount.signedIn) { await cloudAccount.syncWhileSignedIn() }
         .onChange(of: cloudAccount.busy) { busy in if !busy { importCloudPresetsIfReady() } }
         .onChange(of: cloudAccount.profileRevision) { _ in importCloudPresetsIfReady() }
@@ -661,6 +683,51 @@ struct OrcaRootView: View {
             Button("OK", role: .cancel) { operationError = nil; documents.errorMessage = "" }
         } message: { Text(operationError ?? documents.errorMessage) }
     }
+
+    #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+    @MainActor
+    private func runWorkspaceLayoutSmoke() async {
+        guard WorkspaceLayoutSmoke.requested else { return }
+        do {
+            engine.installLayoutSmokeModel(WorkspaceLayoutSmoke.mesh())
+            fitCameraRequest = .init(.content)
+            try await WorkspaceLayoutSmoke.wait(for: "the Prepare viewport") {
+                layoutSmokeSize.width > 0 && layoutSmokeSize.height > 0 &&
+                    sceneBenchmarkSource.layoutSmokeContentSize(named: "model") != nil
+            }
+            try await WorkspaceLayoutSmoke.ready(screen: mainTab.rawValue, size: layoutSmokeSize,
+                content: sceneBenchmarkSource.layoutSmokeContentSize(named: "model") ?? .zero, engine: engine)
+
+            let paths = WorkspaceLayoutSmoke.toolpaths()
+            engine.gcodeURL = try WorkspaceLayoutSmoke.writeSource(for: paths)
+            engine.gcodeGeometry = paths
+            engine.gcodeZMin = paths.zMin
+            engine.gcodeZMax = paths.zMax
+            engine.previewMinZ = paths.zMin
+            engine.previewMaxZ = paths.zMax
+            engine.previewLayerHeights = (1...40).map { Float($0) * 0.4 }
+            engine.applyPreviewLayer()
+            selectWorkspace(.preview)
+            showPreviewControls = true
+            fitCameraRequest = .init(.content)
+            try await WorkspaceLayoutSmoke.wait(for: "the Preview toolpaths") {
+                !engine.previewBuilding && sceneBenchmarkSource.layoutSmokeContentSize(named: "gcode") != nil
+            }
+            try await WorkspaceLayoutSmoke.ready(screen: mainTab.rawValue, size: layoutSmokeSize,
+                content: sceneBenchmarkSource.layoutSmokeContentSize(named: "gcode") ?? .zero, engine: engine)
+
+            selectWorkspace(.device)
+            try await WorkspaceLayoutSmoke.wait(for: "the Device workspace") {
+                layoutSmokeDeviceSize.width >= 100 && layoutSmokeDeviceSize.height >= 100
+            }
+            try await WorkspaceLayoutSmoke.ready(screen: mainTab.rawValue, size: layoutSmokeSize,
+                content: layoutSmokeDeviceSize, engine: engine)
+            WorkspaceLayoutSmoke.finish()
+        } catch {
+            WorkspaceLayoutSmoke.finish(error: error)
+        }
+    }
+    #endif
 
     private func selectWorkspace(_ tab: MainTab) {
         mainTab = tab

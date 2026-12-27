@@ -75,6 +75,16 @@ final class SceneBenchmarkSource {
         preparedToolpaths = nil
     }
 
+    #if targetEnvironment(simulator) && !ORCA_LINKED && ORCA_LAYOUT_SMOKE
+    func layoutSmokeContentSize(named name: String) -> CGSize? {
+        guard let viewport, viewport.window != nil, viewport.bounds.width >= 100, viewport.bounds.height >= 100,
+              let content = viewport.scene?.rootNode.childNode(withName: "content", recursively: false),
+              let subject = content.childNode(withName: name, recursively: false), !subject.isHidden,
+              subject.childNodes.contains(where: { $0.geometry != nil && !$0.isHidden }) else { return nil }
+        return viewport.bounds.size
+    }
+    #endif
+
     fileprivate func capture() throws -> (passes: [SceneBenchmarkPass], notices: [String]) {
         guard let viewport, let liveScene = viewport.scene,
               let content = liveScene.rootNode.childNode(withName: "content", recursively: false),
