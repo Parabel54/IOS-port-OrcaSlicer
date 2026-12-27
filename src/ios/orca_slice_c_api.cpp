@@ -123,6 +123,9 @@ struct orca_session {
     size_t preview_total_segments{0};
     std::string preview_metadata;
     float       last_time_sec{0.f};
+    double      last_total_meters{0.};
+    double      last_total_grams{0.};
+    double      last_total_cost{0.};
     float       last_initial_layer_time_sec{0.f};
     float       last_filament_mm3{0.f};
     float       last_support_mm3{0.f};
@@ -569,11 +572,16 @@ static void capture_processed_gcode(orca_session_t *s, const GCodeProcessorResul
     nlohmann::json metadata = {{"filament_densities", result.filament_densities}};
     if (!belt.is_null())
         metadata["belt"] = std::move(belt);
+    // Batch slices release the session before the next plate. Expose the same
+    // totals without re-decoding per-layer metadata or retaining the preview.
+    s->last_total_meters = total_meters;
+    s->last_total_grams = total_grams;
+    s->last_total_cost = slice_cost.value_or(cost);
     metadata["statistics"] = {
         {"total_seconds", total_time}, {"prepare_seconds", time_mode.prepare_time},
         {"total_filament", {{"meters", total_meters}, {"grams", total_grams}}},
         {"model_filament", {{"meters", model_meters}, {"grams", model_grams}}},
-        {"cost", slice_cost.value_or(cost)}, {"roles", std::move(roles)}, {"moves", std::move(move_rows)},
+        {"cost", s->last_total_cost}, {"roles", std::move(roles)}, {"moves", std::move(move_rows)},
         {"filaments", std::move(filaments)}, {"filament_changes", stats.total_filament_changes},
         {"tool_changes", stats.total_extruder_changes}
     };
@@ -1335,6 +1343,9 @@ int orca_session_load_gcode(orca_session_t *s, const char *path)
         s->preview_total_segments = staged.preview_total_segments;
         s->preview_metadata = std::move(staged.preview_metadata);
         s->last_time_sec = staged.last_time_sec;
+        s->last_total_meters = staged.last_total_meters;
+        s->last_total_grams = staged.last_total_grams;
+        s->last_total_cost = staged.last_total_cost;
         s->last_initial_layer_time_sec = staged.last_initial_layer_time_sec;
         s->last_filament_mm3 = staged.last_filament_mm3;
         s->last_support_mm3 = staged.last_support_mm3;
@@ -3240,6 +3251,16 @@ int orca_session_last_slice_stats(
     if (time_sec) *time_sec = s->last_time_sec;
     if (filament_mm3) *filament_mm3 = s->last_filament_mm3;
     if (layers) *layers = s->last_layers;
+    return 0;
+}
+
+int orca_session_last_slice_totals(orca_session_t *s, double *meters, double *grams, double *cost)
+{
+    if (!s || !s->has_slice_stats)
+        return -1;
+    if (meters) *meters = s->last_total_meters;
+    if (grams) *grams = s->last_total_grams;
+    if (cost) *cost = s->last_total_cost;
     return 0;
 }
 

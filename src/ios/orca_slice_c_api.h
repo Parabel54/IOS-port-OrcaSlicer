@@ -474,6 +474,11 @@ ORCA_API int orca_session_last_slice_stats(
     float *filament_mm3,
     int *layers);
 
+/** All used material, including supports, flush and wipe tower, as in Preview.
+ * Returns zero on success. The cost uses the current profiles' currency unit.
+ */
+ORCA_API int orca_session_last_slice_totals(orca_session_t *s, double *meters, double *grams, double *cost);
+
 /**
  * Extended analysis from last GCodeProcessorResult.
  * initial_layer_time_sec / avg_layer_time_sec (time/layers estimate).

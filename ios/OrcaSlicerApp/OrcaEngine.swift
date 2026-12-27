@@ -363,6 +363,8 @@ final class OrcaEngine: ObservableObject {
         let report = await slice(allPlates: true)
         guard slicedPlates.map(\.id) == [0, 2], slicedPlates[0].url != slicedPlates[1].url,
               slicedPlates[0].layers > 0, slicedPlates[1].layers > slicedPlates[0].layers,
+              allPlateTotals.seconds > slicedPlates[1].totals.seconds,
+              allPlateTotals.meters > 0, allPlateTotals.grams > slicedPlates[1].totals.grams,
               let current = gcodeURL, current == slicedPlates[1].url, !previewFromFile,
               currentPlateIndex == 2, canUndo, abs(modelVolumeMm3 - 1728) < 0.5 else {
             return "FAIL: batch outputs or active plate · " + report
@@ -2586,10 +2588,28 @@ final class OrcaEngine: ObservableObject {
     }
     #endif
 
+    struct PlateTotals {
+        var seconds: Double = 0
+        var meters: Double = 0
+        var grams: Double = 0
+        var cost: Double = 0
+
+        mutating func add(_ plate: PlateTotals) {
+            seconds += plate.seconds
+            meters += plate.meters
+            grams += plate.grams
+            cost += plate.cost
+        }
+    }
+
+    var allPlateTotals: PlateTotals {
+        slicedPlates.reduce(into: PlateTotals()) { $0.add($1.totals) }
+    }
+
     struct SlicedPlate: Identifiable {
         let id: Int
         let url: URL
-        let seconds: Float
+        let totals: PlateTotals
         let layers: Int
         #if ORCA_LINKED
         let record: PlateExportRecord?
@@ -2784,9 +2804,14 @@ final class OrcaEngine: ObservableObject {
         }
         var seconds: Float = 0
         var layers: Int32 = 0
-        _ = orca_session_last_slice_stats(s, &seconds, nil, &layers)
+        var meters = 0.0, grams = 0.0, cost = 0.0
+        guard orca_session_last_slice_stats(s, &seconds, nil, &layers) == 0,
+              orca_session_last_slice_totals(s, &meters, &grams, &cost) == 0 else {
+            throw SliceError(message: "The slicing engine did not return plate statistics.")
+        }
+        let totals = PlateTotals(seconds: Double(seconds), meters: meters, grams: grams, cost: cost)
         let record = slicingPlate == nil ? nil : PlateExportRecord(s, index: index)
-        return SlicedPlate(id: index, url: out, seconds: seconds, layers: Int(layers), record: record)
+        return SlicedPlate(id: index, url: out, totals: totals, layers: Int(layers), record: record)
     }
     #endif
 

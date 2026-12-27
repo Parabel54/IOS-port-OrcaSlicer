@@ -1497,6 +1497,12 @@ int main(int argc, char **argv)
     if (!require(orca_session_load_model(session.get(), broken.c_str()) != 0, "reject invalid 3MF") ||
         !require(orca_session_object_count(session.get()) == 1, "failed import preserves the previous model"))
         return 11;
+    double meters = 0., grams = 0., cost = 0.;
+    if (!require(orca_session_last_slice_totals(session.get(), &meters, &grams, &cost) == 0 &&
+                 meters > 0. && grams > 0. && cost >= 0. &&
+                 orca_session_last_slice_totals(nullptr, &meters, &grams, &cost) != 0,
+                 "plate totals include material for the preserved slice"))
+        return 11;
     float previous_time = 0.f, previous_filament = 0.f;
     int previous_layers = 0;
     if (!require(orca_session_last_slice_stats(session.get(), &previous_time, &previous_filament, &previous_layers) == 0,

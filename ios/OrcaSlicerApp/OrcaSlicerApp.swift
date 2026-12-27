@@ -4235,6 +4235,15 @@ struct OrcaRootView: View {
         }
         if !engine.slicedPlates.isEmpty {
             DisclosureGroup("Sliced plates (\(engine.slicedPlates.count))") {
+                let totals = engine.allPlateTotals
+                let amount = GCodePreviewStatistics.Amount(meters: totals.meters, grams: totals.grams)
+                VStack(spacing: 5) {
+                    LabeledContent("Total time", value: GCodePreviewStatistics.duration(totals.seconds))
+                    LabeledContent("Total filament", value: "\(amount.lengthText) · \(amount.weightText)")
+                    LabeledContent("Cost", value: String.localizedStringWithFormat("%.2f", totals.cost))
+                }
+                .font(.subheadline.monospacedDigit())
+                .accessibilityIdentifier("all-plates-estimation")
                 ForEach(engine.slicedPlates) { file in
                     HStack {
                         Button {
@@ -4251,7 +4260,7 @@ struct OrcaRootView: View {
                         }
                         .disabled(file.url == engine.gcodeURL)
                         Spacer()
-                        Text("\(file.layers) layers · \(GCodePreviewStatistics.duration(Double(file.seconds)))")
+                        Text("\(file.layers) layers · \(GCodePreviewStatistics.duration(file.totals.seconds))")
                             .font(.caption).foregroundStyle(.secondary)
                         ShareLink(item: file.url) {
                             Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
