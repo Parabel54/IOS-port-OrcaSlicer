@@ -192,7 +192,9 @@ struct OrcaRootView: View {
     @AppStorage("orca.realisticView") private var realisticView = false
     @AppStorage("orca.realisticPreview") private var realisticPreview = false
     @AppStorage("orca.realisticGloss") private var realisticGloss = true
-    @AppStorage("orca.realisticShadows") private var realisticShadows = false
+    @AppStorage("orca.realisticShadowMode") private var realisticShadowMode: PlateShadowMode =
+        UserDefaults.standard.bool(forKey: "orca.realisticShadows") ? .fixed : .off
+    @AppStorage("orca.realisticOcclusion") private var realisticOcclusion = false
     @State private var showPrepareWireframe = false
     @State private var showPrepareXRay = false
     @AppStorage("orca.showIMEXToolheads") private var showIMEXToolheads = true
@@ -4965,7 +4967,8 @@ struct OrcaRootView: View {
                 showWireframe: mainTab == .prepare && showPrepareWireframe,
                 showXRay: mainTab == .prepare && showPrepareXRay,
                 realisticView: realisticView && (mainTab == .prepare || realisticPreview),
-                realisticShadows: realisticShadows,
+                realisticShadowMode: realisticShadowMode,
+                realisticOcclusion: realisticOcclusion,
                 overhangSettings: viewportOverhangs,
                 bedTexturePath: mainTab == .preview && engine.previewFromFile ? nil : engine.bedTexturePath,
                 accent: UIColor(red: 0, green: 150 / 255, blue: 136 / 255, alpha: 1),
@@ -5632,8 +5635,15 @@ struct OrcaRootView: View {
                 }
                 Section("Realistic View") {
                     Toggle("Enable in Preview", isOn: $realisticPreview)
+                    Toggle("SSAO ambient occlusion", isOn: $realisticOcclusion)
+                    Picker("Shadows", selection: $realisticShadowMode) {
+                        Text("Off").tag(PlateShadowMode.off)
+                        Text("Static").tag(PlateShadowMode.fixed)
+                        Text("Orbit").tag(PlateShadowMode.orbit)
+                    }
                     Toggle("Glossy toolpaths", isOn: $realisticGloss)
-                    Toggle("Cast shadows", isOn: $realisticShadows)
+                    Text("Static keeps the light over the front left of the plate. Orbit moves it with the camera. Ambient occlusion darkens corners. Both effects can slow down large previews.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Setup") {
                     Button("Show setup wizard again") {

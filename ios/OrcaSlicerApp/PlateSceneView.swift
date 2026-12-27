@@ -566,6 +566,10 @@ final class PaintMask: Sendable {
     init(_ mesh: MeshGeometry) { self.mesh = mesh }
 }
 
+enum PlateShadowMode: String {
+    case off, fixed = "static", orbit
+}
+
 struct PlateSceneView: UIViewRepresentable {
     static let cameraControlsBottomInset: CGFloat = 112
     static let navigationCubeSize: CGFloat = 84
@@ -610,7 +614,8 @@ struct PlateSceneView: UIViewRepresentable {
     var showWireframe = false
     var showXRay = false
     var realisticView = false
-    var realisticShadows = false
+    var realisticShadowMode: PlateShadowMode = .off
+    var realisticOcclusion = false
     var overhangSettings: PrepareOverhangSettings?
     /// Optional machine bed texture / cover PNG path (from system profiles)
     var bedTexturePath: String? = nil
@@ -1082,9 +1087,33 @@ struct PlateSceneView: UIViewRepresentable {
         prefs.realisticView = true
         prefs.updateShadows(in: scene)
         guard !key.castsShadow else { return false }
-        prefs.realisticShadows = true
+        guard let camera = scene.rootNode.childNode(withName: "camera", recursively: false),
+              let lens = camera.camera,
+              let sun = scene.rootNode.childNode(withName: "key-light", recursively: false),
+              lens.screenSpaceAmbientOcclusionIntensity == 0 else { return false }
+        prefs.realisticShadowMode = .fixed
+        prefs.realisticOcclusion = true
         prefs.updateShadows(in: scene)
-        guard key.castsShadow else { return false }
+        guard key.castsShadow, sun.parent === scene.rootNode,
+              lens.screenSpaceAmbientOcclusionIntensity > 0 else { return false }
+        let back = SIMD3<Float>(0, 0, 1)
+        let world = sun.simdWorldOrientation.act(back)
+        camera.simdEulerAngles = SIMD3(0, 0.9, 0)
+        guard simd_distance(world, simd_normalize(SIMD3<Float>(-0.4, 1, 0.6))) < 0.0001,
+              simd_distance(world, sun.simdWorldOrientation.act(back)) < 0.0001 else { return false }
+        prefs.realisticShadowMode = .orbit
+        prefs.updateShadows(in: scene)
+        let beforeOrbit = sun.simdWorldOrientation.act(back)
+        camera.simdEulerAngles = SIMD3(0, -0.4, 0)
+        let expected = camera.simdWorldOrientation.act(simd_normalize(SIMD3<Float>(-0.4574957, 0.4574957, 0.7624929)))
+        guard sun.parent === camera, sun.light === key, key.castsShadow,
+              simd_distance(beforeOrbit, expected) > 0.1,
+              simd_distance(expected, sun.simdWorldOrientation.act(back)) < 0.0001 else { return false }
+        prefs.showXRay = true
+        prefs.updateShadows(in: scene)
+        guard !key.castsShadow, sun.parent === scene.rootNode,
+              lens.screenSpaceAmbientOcclusionIntensity == 0 else { return false }
+        prefs.showXRay = false
 
         let mesh = MeshGeometry(positions: [0,0,0, 1,0,0, 0,1,0], indices: [0,1,2],
             min: .zero, max: SIMD3(1, 1, 0))
@@ -1777,7 +1806,6 @@ struct PlateSceneView: UIViewRepresentable {
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4.5, 0)
         key.position = SCNVector3(0, 400, 200)
         scene.rootNode.addChildNode(key)
-        updateShadows(in: scene)
 
         let fill = SCNNode()
         fill.light = {
@@ -1814,15 +1842,47 @@ struct PlateSceneView: UIViewRepresentable {
         cam.position = SCNVector3(cx + 180, 200, -cy + 220)
         cam.look(at: SCNVector3(cx, 0, -cy))
         scene.rootNode.addChildNode(cam)
-
+        updateShadows(in: scene)
         return scene
     }
 
     private func updateShadows(in scene: SCNScene) {
-        guard let light = scene.rootNode.childNode(withName: "key-light", recursively: false)?.light else { return }
-        // Retain the existing plate lighting in the standard view.
-        let castsShadow = !realisticView || (realisticShadows && !showXRay && !paintMode)
+        let root = scene.rootNode
+        guard let camera = root.childNode(withName: "camera", recursively: false),
+              let key = root.childNode(withName: "key-light", recursively: false) ??
+                  camera.childNode(withName: "key-light", recursively: false),
+              let light = key.light, let lens = camera.camera else { return }
+        let enabled = realisticView && !showXRay && !paintMode
+        let mode: PlateShadowMode = enabled ? realisticShadowMode : .off
+        let castsShadow = !realisticView || mode != .off
         if light.castsShadow != castsShadow { light.castsShadow = castsShadow }
+        // Keep the directional light in camera coordinates for Orbit. It then
+        // follows gestures without observing every frame or allocating lights.
+        let owner = mode == .orbit ? camera : root
+        if key.parent !== owner {
+            key.removeFromParentNode()
+            owner.addChildNode(key)
+        }
+        switch mode {
+        case .off:
+            let original = SIMD3<Float>(-.pi / 3.2, .pi / 4.5, 0)
+            if simd_distance(key.simdEulerAngles, original) > 0.0001 { key.simdEulerAngles = original }
+        case .fixed, .orbit:
+            // Desktop GLCanvas3D static direction, converted from Z-up to
+            // SceneKit Y-up, or its camera-relative light_dir_eye for Orbit.
+            let direction: SIMD3<Float> = mode == .fixed
+                ? SIMD3(-0.4, 1, 0.6) : SIMD3(-0.4574957, 0.4574957, 0.7624929)
+            let rotation = simd_quatf(from: SIMD3(0, 0, 1), to: simd_normalize(direction))
+            if abs(simd_dot(key.simdOrientation.vector, rotation.vector)) < 0.999999 {
+                key.simdOrientation = rotation
+            }
+        }
+        // SceneKit's SSAO radius is expressed in scene units (millimeters).
+        let intensity: CGFloat = enabled && realisticOcclusion ? 0.55 : 0
+        if lens.screenSpaceAmbientOcclusionIntensity != intensity {
+            if intensity > 0 { lens.screenSpaceAmbientOcclusionRadius = 2.5 }
+            lens.screenSpaceAmbientOcclusionIntensity = intensity
+        }
     }
 
     /// Bed in content/Z-up space: SCNPlane is already XY, no extra rotation.
