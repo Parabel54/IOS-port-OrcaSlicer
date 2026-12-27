@@ -79,11 +79,34 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
         diagnostics["bundled_dock_panel"] = dockFailure
         results["bundled_dock_panel"] = dockFailure == nil
         NSLog("%@: bundled_dock_panel", dockFailure == nil ? "PASS" : "FAIL")
+        phase = "bundled_fuzzy_slices"
+        writeReceipt(results, diagnostics: diagnostics, completed: false)
+        let fuzzyFailure = bundledFuzzySlicesFailure()
+        diagnostics["bundled_fuzzy_slices"] = fuzzyFailure
+        results["bundled_fuzzy_slices"] = fuzzyFailure == nil
+        if let fuzzyFailure {
+            NSLog("FAIL: bundled_fuzzy_slices: %@", fuzzyFailure)
+        } else {
+            NSLog("PASS: bundled_fuzzy_slices")
+        }
         #endif
         writeReceipt(results, diagnostics: diagnostics, completed: true)
     }
 
     #if ORCA_BUNDLED_PLUGINS
+    private func bundledFuzzySlicesFailure() -> String? {
+        guard let library = Bundle.main.url(forResource: "OrcaPython", withExtension: nil) else {
+            return "Missing bundled Python resources"
+        }
+        var error = [CChar](repeating: 0, count: 2048)
+        let result = error.withUnsafeMutableBufferPointer { buffer in
+            orca_test_bundled_fuzzy(library.path, buffer.baseAddress, buffer.count)
+        }
+        guard result != 0 else { return nil }
+        let detail = String(cString: error)
+        return detail.isEmpty ? "Fuzzy Slices fixture failed without a Python diagnostic" : detail
+    }
+
     private func bundledDockPanelFailure() async -> String? {
         guard let window, let previous = window.rootViewController else { return "Missing smoke test window" }
         let initial = DockPlateObject(name: "Spool 東京 🐋 <img>", volumes: 3, instances: 2)
@@ -178,7 +201,7 @@ final class PreviewSmokeApp: UIResponder, UIApplicationDelegate {
             "phase": completed ? "finished" : phase,
             "tests": results, "diagnostics": diagnostics, "completed": completed,
             "passed": completed && results.values.allSatisfy { $0 },
-            "scope": "SceneKit camera, geometry, GPU, bundled Python post-processing, and the embedded Dock Panel Demo."
+            "scope": "SceneKit camera, geometry, GPU, and the bundled G-code Stamp, Dock Panel Demo, and Fuzzy Slices plugins."
         ]
         do {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("preview-renderer.json")

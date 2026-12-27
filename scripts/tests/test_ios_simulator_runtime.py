@@ -120,6 +120,16 @@ class RendererReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Renderer tests failed'):
             self.module.validate(receipt, 'current-checkout')
 
+    def test_requires_fuzzy_slices_and_reports_python_failure(self):
+        receipt = self.receipt()
+        self.assertTrue(receipt['tests'].pop('bundled_fuzzy_slices'))
+        with self.assertRaisesRegex(ValueError, 'missing required tests'):
+            self.module.validate(receipt, 'current-checkout')
+        receipt['tests']['bundled_fuzzy_slices'] = False
+        receipt['diagnostics'] = {'bundled_fuzzy_slices': "No module named '_random'"}
+        with self.assertRaisesRegex(ValueError, "bundled_fuzzy_slices: No module named '_random'"):
+            self.module.validate(receipt, 'current-checkout')
+
     def test_requires_the_frame_written_by_this_renderer_run(self):
         with tempfile.TemporaryDirectory() as directory:
             receipt = Path(directory) / 'preview-renderer.json'

@@ -42,15 +42,19 @@ set -e
 ios_test_run 180 python3 "$ROOT/scripts/prepare_ios_plugins.py" iphonesimulator "$ARCH" "$RUNTIME_DIR"
 mkdir -p "$APP/Frameworks"
 ditto "$RUNTIME_DIR/OrcaPython" "$APP/OrcaPython"
-ditto "$RUNTIME_DIR/Python.framework" "$APP/Frameworks/Python.framework"
-rm -rf "$APP/Frameworks/Python.framework/Headers"
-codesign --force --sign - "$APP/Frameworks/Python.framework"
+for framework in Python math _random; do
+  ditto "$RUNTIME_DIR/$framework.framework" "$APP/Frameworks/$framework.framework"
+  if [[ "$framework" == Python ]]; then rm -rf "$APP/Frameworks/Python.framework/Headers"; fi
+  codesign --force --sign - "$APP/Frameworks/$framework.framework"
+done
 ios_test_run 90 xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK_PATH" \
   -I "$RUNTIME_DIR/Python.framework/Headers" -c "$ROOT/ios/OrcaSlicerApp/PluginHost.c" -o "$RUNTIME_DIR/PluginHost.o"
+ios_test_run 90 xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios16.0-simulator" -isysroot "$SDK_PATH" \
+  -c "$ROOT/ios/tests/PluginHostFixture.c" -o "$RUNTIME_DIR/PluginHostFixture.o"
 ios_test_run 240 xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 \
   -sdk "$SDK_PATH" -target "$ARCH-apple-ios16.0-simulator" \
-  -D ORCA_BUNDLED_PLUGINS -import-objc-header "$ROOT/ios/OrcaSlicerApp/PluginHost.h" \
-  "$RUNTIME_DIR/PluginHost.o" -F "$RUNTIME_DIR" -framework Python -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+  -D ORCA_BUNDLED_PLUGINS -import-objc-header "$ROOT/ios/tests/PluginHostFixture.h" \
+  "$RUNTIME_DIR/PluginHost.o" "$RUNTIME_DIR/PluginHostFixture.o" -F "$RUNTIME_DIR" -framework Python -Xlinker -rpath -Xlinker @executable_path/Frameworks \
   "$ROOT/ios/OrcaSlicerApp/NativePostProcessing.swift" "$ROOT/ios/OrcaSlicerApp/BundledDockPanel.swift" \
   "$ROOT/ios/OrcaSlicerApp/GCodePreviewData.swift" "$ROOT/ios/OrcaSlicerApp/PlateMeasurement.swift" "$ROOT/ios/OrcaSlicerApp/PlateSceneView.swift" "$ROOT/ios/tests/PreviewSmokeApp.swift" \
   "$ROOT/ios/OrcaSlicerApp/SceneBenchmark.swift" \
@@ -154,7 +158,8 @@ while True:
     time.sleep(1)
 shutil.copy2(source, Path(sys.argv[2]) / source.name)
 beads = source.with_name('layered-beads.png')
-shutil.copy2(beads, Path(sys.argv[2]) / beads.name)
+if beads.is_file():
+    shutil.copy2(beads, Path(sys.argv[2]) / beads.name)
 for name in ['prepare-xray.png', 'outline-clear.png', 'outline-left.png', 'outline-right.png', 'painted-filaments.png', 'cursor-half.png', 'cursor-full.png']:
     frame = source.with_name(name)
     if frame.is_file():

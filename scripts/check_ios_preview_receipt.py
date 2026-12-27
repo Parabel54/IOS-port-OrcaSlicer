@@ -7,7 +7,7 @@ from pathlib import Path
 
 EXPECTED_FRAMES = {'outline-right.png', 'prepare-xray.png', 'outline-left.png', 'cursor-full.png', 'outline-clear.png', 'painted-filaments.png', 'cursor-half.png'}
 EXPECTED_TESTS = {
-    "bundled_plugin", "bundled_dock_panel", "camera", "painted_filaments_gpu",
+    "bundled_plugin", "bundled_dock_panel", "bundled_fuzzy_slices", "camera", "painted_filaments_gpu",
     "realistic_view", "realistic_toolpaths", "toolpath_obj_selection",
     "collision_volume_overlay", "imex_toolhead_overlay",
     "progressive_ranges", "progressive_gpu", "layered_beads_gpu", "preview_geometry", "scene_benchmark",
@@ -22,7 +22,14 @@ def validate(result, source):
     tests = result.get("tests")
     if not isinstance(tests, dict) or not EXPECTED_TESTS.issubset(tests):
         raise ValueError("Renderer receipt is missing required tests")
-    if result.get("passed") is not True or any(value is not True for value in tests.values()):
+    failed = sorted(name for name, passed in tests.items() if passed is not True)
+    if failed:
+        diagnostics = result.get("diagnostics")
+        if not isinstance(diagnostics, dict):
+            diagnostics = {}
+        details = [f"{name}: {diagnostics[name]}" if diagnostics.get(name) else name for name in failed]
+        raise ValueError("Renderer tests failed: " + "; ".join(details))
+    if result.get("passed") is not True:
         raise ValueError("Renderer tests failed")
     return tests
 
